@@ -119,8 +119,9 @@ test("harnessEnv resolves no external tool to a real binary outside the harness 
     const optOuts: string[] = [];
     for (const name of (await readdir("scripts")).filter(n => n.endsWith(".mjs") && n !== "harness-env.mjs")) if (/\breal:\s*(\[|REAL\b)/.test(await readFile(join("scripts", name), "utf8"))) optOuts.push(name);
     // check-agent-guidance: the opt-in real-agent check of Follow-up's agent text (Claude, and Codex on a harness-only login).
+    // check-cards-scenarios: the opt-in real-agent check of when agents reach for show_card (Claude, and Codex on a harness-only login).
     // check-progress-proof: the opt-in real-agent check of Follow-up reading a Progress run (Claude).
-    assert.deepEqual(optOuts, ["check-agent-guidance.mjs", "check-progress-proof.mjs", "check-wait-for-checks.mjs", "check-wait.mjs"], "only the opt-in live-model checks keep a real tool");
+    assert.deepEqual(optOuts, ["check-agent-guidance.mjs", "check-cards-scenarios.mjs", "check-progress-proof.mjs", "check-wait-for-checks.mjs", "check-wait.mjs"], "only the opt-in live-model checks keep a real tool");
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
