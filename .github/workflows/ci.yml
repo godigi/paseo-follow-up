@@ -5,8 +5,10 @@ on:
     # labeled/unlabeled: the release note check reads the no-release-note label.
     types: [opened, synchronize, reopened, labeled, unlabeled]
   push:
-    branches: [main]
+    # release/vX.Y.Z: a stable hotfix's branch gets the same checks before its tag (docs/releasing.md "Stable hotfix").
+    branches: [main, "release/**"]
 
+# Read-only token: CI reads the repository and nothing else.
 permissions:
   contents: read
 
@@ -14,11 +16,13 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # CI never pushes: don't leave the token in .git/config.
+          persist-credentials: false
           # tests/changelog.test.ts checks that the notes' image URLs name commits in this branch's history.
           fetch-depth: 0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 24
           cache: npm
@@ -41,8 +45,10 @@ jobs:
   scale-live:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 24
           cache: npm
