@@ -2,6 +2,20 @@
 
 What changed in each version of Follow-up, newest first. Follow-up shows "What's new" after an update that brings new release notes: the curated part of each stable release since you last looked (betas install quietly; Settings → General can turn it off), and every version's notes from Home's version line.
 
+## 2.5.1 (2026-11-28)
+
+One fix for 2.5.0.
+
+- **Follow-up keeps working with Tailscale on.** With Tailscale on, Paseo listens on more than one address and Follow-up's tools failed to connect. Follow-up now uses Paseo's main address.
+
+<details><summary>Full changelog since 2.5.0</summary>
+
+### Fixes
+
+- Fixed Follow-up’s tools failing after turning on Tailscale in Paseo. Follow-up now connects to the main address when the host listens on several addresses.
+
+</details>
+
 ## 2.5.0 (2026-11-26)
 
 Send a task at the time you pick, and read every release in one scroll.
