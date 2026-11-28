@@ -1,3 +1,4 @@
+import { daemonUrl } from "../shared/daemon-url.mjs";
 import { imageSupport, imagesLeftOff } from "./image-support";
 import { taskAgentStates } from "../shared/task-status";
 import { settleWithin, type Deadline } from "./teardown";
@@ -117,7 +118,7 @@ export async function daemonOptions(): Promise<Record<string, unknown>> {
   let url = process.env.PASEO_DAEMON_URL;
   if (!url) {
     const config = JSON.parse(await readFile(join(paseoHome, "config.json"), "utf8"));
-    url = `ws://${config.daemon?.listen ?? "127.0.0.1:6767"}/ws`;
+    url = daemonUrl(config);
   }
   return { url, clientId: "follow-up-worker", clientType: "cli", reconnect: { enabled: false }, connectTimeoutMs: 10_000, suppressSendErrors: true, ...(password ? { password } : {}) };
 }

@@ -107,6 +107,13 @@ Answers that the client polls are kept small:
 
 ## The daemon, seen from the worker
 
+`shared/daemon-url.mjs` (`daemonUrl`, types in `shared/daemon-url.d.mts`) is the worker and bridge's one
+config-to-URL resolver. The bridge imports it in `server/mcp.mjs`; the build inlines it into
+`server/mcp-source.ts`. `PASEO_DAEMON_URL` wins. Like Paseo's `getMainListenAddress`, TCP lists use the
+trimmed first entry; socket and pipe paths keep literal commas and use the client's `ws+unix` transport URL.
+`tests/daemon-url.test.ts` exercises the worker and generated bridge and guards against another direct config reader.
+
+
 Timeline reads parse every entry they fetch, and live entries carry tool output (8 KB is common), so each entry is
 read once (`a-rescan-reads-only-new-entries`, `a-turn-end-reads-the-turn-once`). Discovery rescans a running agent
 every 15 s by reading forward from the cursor it cached (`readSince`, `direction: "after"`, plus a 25-entry overlap),
