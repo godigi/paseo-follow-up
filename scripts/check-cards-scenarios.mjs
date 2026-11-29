@@ -179,6 +179,9 @@ try {
     const model = MODELS[provider];
     const agent = await w.agents.create({ config: { provider: model ? `${provider}/${model}` : provider, modeId: provider === "codex" ? "full-access" : "bypassPermissions" }, title: "Main" });
     await waitUntil(`tracking ${name}`, async () => { try { await call("follow.activate", { workspaceId: w.id }); return true; } catch { return false; } }, { baseMs: 30_000 });
+    // Codex starts its thread at create, before tracking, and the harness login runs no Follow-up hooks to refresh it:
+    // reopen the session so it opens as the tracked workspace's main agent, as a new agent in a tracked workspace does.
+    if (provider === "codex") await daemon.agentManager.reloadAgentSession(agent.id);
     const started = Date.now();
     await client.sendAgentMessage(agent.id, scenario.prompt);
     // Settled: idle, and no new timeline entries for 25 s (Follow-up's turn-end check may start one more turn).
@@ -212,6 +215,7 @@ try {
     const untracked = (await exec("git", ["status", "--porcelain", "--untracked-files=all"], { cwd: dir })).stdout.split("\n").filter(Boolean).map(l => l.slice(3));
     const pages = untracked.filter(p => /\.html?$/i.test(p));
     // Did the main agent get the line? Claude: its transcript (hook context); Codex: its session file.
+    let lineAtStart = provider === "claude" ? null : false;
     const claudeDir = join(liveClaude, "projects", dir.replace(/[^a-zA-Z0-9]/g, "-"));
     const lineReached = provider === "claude"
       ? (launches.get(agent.id) ?? []).some(l => JSON.stringify(l.systemPrompt ?? "").includes(LINE)) || (await exec("grep", ["-rlF", LINE, claudeDir]).then(r => !!r.stdout.trim(), () => false))
@@ -219,7 +223,9 @@ try {
         // This run's Codex session files (they name its folder) move out of the login dir into the evidence.
         let reached = false;
         for (const f of (await exec("grep", ["-rlF", dir, join(harnessCodexLogin, "sessions")]).then(r => r.stdout, () => "")).split("\n").filter(Boolean)) {
-          if ((await fs.readFile(f, "utf8")).includes(LINE)) reached = true;
+          const text = await fs.readFile(f, "utf8");
+          if (text.includes(LINE)) reached = true;
+          for (const l of text.split("\n")) { if (l.includes(scenario.prompt.slice(0, 40))) break; if (/"role": ?"developer"/.test(l) && l.includes(LINE)) lineAtStart = true; }
           await fs.mkdir(join(out, "transcripts", name), { recursive: true }); await fs.copyFile(f, join(out, "transcripts", name, f.split("/").pop())); await fs.rm(f, { force: true });
         }
         return reached;
@@ -234,7 +240,7 @@ try {
       firstValid: shows.length ? !failed(shows[0]) : null, showCalls: shows.length, showErrors: shows.filter(failed).map(i => JSON.stringify(i.error ?? i.detail).slice(0, 600)),
       asked: asks.length, linked: asks.length ? linked : null, pages, untracked,
       cards: cards.cards.map(c => ({ id: c.id, title: c.title, blocks: (c.blocks ?? []).map(b => b.type), question: c.question ?? null })),
-      questions, toolNames: [...new Set(tools.map(i => i.name))], lineReached,
+      questions, toolNames: [...new Set(tools.map(i => i.name))], lineReached, lineAtStart,
       seconds: Math.round((Date.now() - started) / 1000), usage, model: agentSnap?.model ?? agentSnap?.config?.model ?? agentSnap?.runtimeInfo?.model ?? null, finalText: text,
       firstShowInput: shows[0] ? JSON.stringify(shows[0].detail?.input ?? shows[0].detail ?? {}).slice(0, 3000) : null,
     };
