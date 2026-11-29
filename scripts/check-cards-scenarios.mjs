@@ -42,7 +42,7 @@ const MODELS = { claude: arg("--claude-model", "opus"), codex: arg("--codex-mode
 const DUMP = arg("--dump") ? resolve(arg("--dump")) : null;
 const out = resolve(arg("--out", join(tmpdir(), `cards-scenarios-${Date.now()}`)));
 const REAL = PROVIDERS;
-const LINE = "not a chat table or page; link the question to it";
+const LINE = "not chat or a page; link the question to it";
 const exists = path => fs.access(path).then(() => true, () => false);
 const liveClaude = process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude");
 const harnessCodexLogin = join(homedir(), "paseo-harness", "logins", "codex");
