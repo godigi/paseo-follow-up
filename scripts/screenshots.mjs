@@ -6548,7 +6548,7 @@ async function overseerPaneShots({ shoot, call, home }) {
   await fs.writeFile(join(dir, `${sessionId}.jsonl`), lines.map(l => JSON.stringify(l)).join("\n") + "\n");
   await respawnDaemon();
   for (let i = 0; ; i++) { try { await call("follow.inbox-list", {}); break; } catch { if (i > 240) throw new Error("the worker did not come back"); await new Promise(r => setTimeout(r, 250)); } }
-  await all("unloaded", page => page.getByText(/^Saved transcript/));
+  await all("unloaded", page => page.getByText(/^Saved chat/));
 }
 
 function pick(key) { const w = [...NEEDS_YOU_STATES, ...PICK_NOTES, ...MERGE_CLICK_STATES].find(x => x.key === key); return { title: w.title, prompt: w.prompt }; }
