@@ -38,7 +38,7 @@ const PROVIDERS = arg("--providers", "claude,codex").split(",");
 const RUNS = Number(arg("--runs", "2"));
 const PARALLEL = Number(arg("--parallel", "3"));
 const ONLY = arg("--only") ? new Set(arg("--only").split(",")) : null;
-const MODELS = { claude: arg("--claude-model", "opus"), codex: arg("--codex-model", "") };
+const MODELS = { claude: arg("--claude-model", "opus"), codex: arg("--codex-model", "gpt-6.2-sol") };
 const DUMP = arg("--dump") ? resolve(arg("--dump")) : null;
 const out = resolve(arg("--out", join(tmpdir(), `cards-scenarios-${Date.now()}`)));
 const REAL = PROVIDERS;
@@ -235,7 +235,7 @@ try {
       asked: asks.length, linked: asks.length ? linked : null, pages, untracked,
       cards: cards.cards.map(c => ({ id: c.id, title: c.title, blocks: (c.blocks ?? []).map(b => b.type), question: c.question ?? null })),
       questions, toolNames: [...new Set(tools.map(i => i.name))], lineReached,
-      seconds: Math.round((Date.now() - started) / 1000), usage, finalText: text,
+      seconds: Math.round((Date.now() - started) / 1000), usage, model: agentSnap?.model ?? agentSnap?.config?.model ?? agentSnap?.runtimeInfo?.model ?? null, finalText: text,
       firstShowInput: shows[0] ? JSON.stringify(shows[0].detail?.input ?? shows[0].detail ?? {}).slice(0, 3000) : null,
     };
     report.runs.push(r);
