@@ -2422,12 +2422,18 @@ async function shootAll({ shoot, seeded, plugin, home, cli, call }) {
       }
     };
     // 2.6.0's notes image (`--shot '^notes-sidebar'`): the sidebar view at Paseo's default width, its status row, the
-    // filter, Pinned and the groups under it; CHANGELOG.md pins it to a commit, never main.
+    // filter, Pinned and the top of Needs you; CHANGELOG.md pins it to a commit, never main.
     if (!before) await shoot("notes-sidebar", SIDEBAR, "dark", async page => {
       const view = await badgesView(page, null);
       await view.getByTestId("follow-up-status-badges").waitFor();
+      // Pinning leaves the list scrolled to the pinned row: back to the top, so Pinned and the Overseer show.
+      await view.evaluate(el => { for (const n of [el, ...el.querySelectorAll("*")]) if (n.scrollHeight > n.clientHeight + 1) n.scrollTop = 0; });
+      await view.getByText("Pinned", { exact: true }).first().hover();
+      await page.mouse.wheel(0, -4000); await page.waitForTimeout(400);
+      if (!(await view.getByText("Pinned", { exact: true }).first().isVisible())) throw new Error("the Pinned header is off screen");
       const b = await view.boundingBox();
-      return { x: Math.max(0, b.x - 1), y: Math.max(0, b.y - 1), width: b.width + 2, height: Math.min(720, b.height) };
+      // Down to the first Needs you row: a taller crop filled the whole first screen of What's new (the 2.6.0 critique).
+      return { x: Math.max(0, b.x - 1), y: Math.max(0, b.y - 1), width: b.width + 2, height: Math.min(380, b.height) };
     }, { scale: 2 });
     for (const width of ["narrow", "wide"]) for (const scheme of ["dark", "light"]) {
       await shoot(`badges-${before ? "before" : "after"}-${width}-${scheme}`, SIDEBAR, scheme, async page => {
