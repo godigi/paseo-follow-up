@@ -127,7 +127,9 @@ function imageParts(text: string): (string | { alt: string; src: string })[] {
 // ---------- Markdown ----------
 
 /** The code font for inline code and code blocks in agent text. */
-export const monoFamily = Platform.OS === "ios" ? "Menlo" : Platform.OS === "android" ? "monospace" : "ui-monospace, SFMono-Regular, Menlo, monospace";
+// Named Linux fonts before the generic: Chromium on Linux skips ui-monospace, SFMono-Regular and Menlo, and a machine's
+// generic monospace can be a proportional CJK sans (it was on the render VM).
+export const monoFamily = Platform.OS === "ios" ? "Menlo" : Platform.OS === "android" ? "monospace" : 'ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", monospace';
 
 // Web: a code block keeps its line breaks and indentation, and a long line wraps inside the step instead of pushing it wider.
 const preWrap: TextStyle = Platform.OS === "web" ? { whiteSpace: "pre-wrap", overflowWrap: "anywhere", wordBreak: "break-word" } as unknown as TextStyle : {};

@@ -6117,6 +6117,16 @@ async function stepsMarkdownShots({ shoot }) {
         const title = page.locator('[data-testid^="follow-up-view-"]').getByText(/Default for maxBackoffMs/).filter({ visible: true }).first();
         await title.waitFor({ timeout: 60_000 }); await title.scrollIntoViewIfNeeded(); await page.waitForTimeout(600);
         await rawMarks(page, `steps-md-ask-${where}`);
+        // Inline code draws in a real monospace: "iiii" as wide as "MMMM" in the chip's computed font.
+        const mono = await title.evaluate(el => {
+          const chip = [...el.querySelectorAll("*")].find(n => /monospace/.test(getComputedStyle(n).fontFamily));
+          if (!chip) return "no code chip";
+          const cs = getComputedStyle(chip);
+          const width = t => { const s = document.createElement("span"); s.style.cssText = `font-family:${cs.fontFamily};font-size:${cs.fontSize};position:absolute;visibility:hidden;white-space:pre`; s.textContent = t; document.body.append(s); const w = s.getBoundingClientRect().width; s.remove(); return w; };
+          const [i, m] = [width("iiii"), width("MMMM")];
+          return Math.abs(i - m) < 0.5 ? null : `proportional (${cs.fontFamily}: iiii ${i.toFixed(1)} vs MMMM ${m.toFixed(1)})`;
+        });
+        if (mono) throw new Error(`steps-md-ask-${where}: inline code is ${mono}`);
       });
       await shoot(`steps-md-activity-${where}-${theme}`, size, theme, async page => {
         await open(page);
