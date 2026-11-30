@@ -8,7 +8,7 @@ Agents can show you their work right in Follow-up, Follow-up can be your sidebar
 
 - **Follow-up can be your sidebar.** Pick it in Paseo's sidebar settings. It looks like Paseo's own list, with your pins on top and status counts you tap to filter.
 
-![Follow-up as Paseo's sidebar: status counts under the filter, the Overseer and two pinned workspaces on top, then Needs you and Sending](https://raw.githubusercontent.com/tomgrin10/paseo-follow-up/d9105867c1ce3f69be5ebe141cffd4310b406791/docs/screenshots/follow-up-notes-260-sidebar.png#321x720)
+![Follow-up as Paseo's sidebar: status counts under the filter, the Overseer and two pinned workspaces on top, then Needs you](https://raw.githubusercontent.com/tomgrin10/paseo-follow-up/5a795db00752b4ccf116ad2b8e5afe4b72da59ed/docs/screenshots/follow-up-notes-260-sidebar.png#321x380)
 
 - **One workspace view everywhere.** Home's pane, the side panel and its own tab show the same view, laid out for the width. Sections fold, and each agent's chat sits right there with a reply box.
 - **Agents can show you things.** Screenshots, before and after shots, benchmarks, tables or a report show up as cards in the workspace view, next to the question they're about.
