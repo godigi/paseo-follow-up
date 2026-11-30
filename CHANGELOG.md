@@ -13,7 +13,7 @@ Agents can show you their work right in Follow-up, Follow-up can be your sidebar
 - **One workspace view everywhere.** Home's pane, the side panel and its own tab show the same view, laid out for the width. Sections fold, and each agent's chat sits right there with a reply box.
 - **Agents can show you things.** Screenshots, before and after shots, benchmarks, tables or a report show up as cards in the workspace view, next to the question they're about.
 
-![An agent's card in the workspace view: before and after latency as bars for p50, p95 and p99, a table of endpoints with the change, and a link to a flame graph](https://raw.githubusercontent.com/tomgrin10/paseo-follow-up/d9105867c1ce3f69be5ebe141cffd4310b406791/docs/screenshots/follow-up-notes-260-cards.png#550x441)
+![An agent's card in the workspace view: before and after latency as bars for p50, p95 and p99, a table of endpoints with the change, and a link to a flame graph](https://raw.githubusercontent.com/tomgrin10/paseo-follow-up/59d7912ba01d13620324525938efb6df713b4e75/docs/screenshots/follow-up-notes-260-cards.png#550x441)
 
 - **Ask an agent something** from the panel or Home, or with /ask in its chat. The answer stays in Your questions.
 - **See what an agent is up to.** Each agent's line says what it's working on, and resting the pointer on it shows its latest steps. Type / in a reply box for its commands.
