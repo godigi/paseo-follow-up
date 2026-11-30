@@ -163,6 +163,7 @@ Agents can show you their work right in Follow-up, Follow-up can be your sidebar
 - While a workspace's Follow-up tab is showing, the side panel shows one line (its title and "Showing in the tab") instead of a second copy of the view. Behind another tab, the panel shows the full view.
 - The `/` list in a reply box opens as a popover above the box, and typing `/` mid-message opens it too.
 - Code in agent text draws in a monospace font on Linux, where it could fall back to a proportional one.
+- What an agent shows you in the workspace view has a small ? beside its ⋯ menu. Hover or tap it to see which agent made it and that Remove in the ⋯ menu takes it away.
 
 ### Fixes
 
