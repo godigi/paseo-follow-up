@@ -98,6 +98,7 @@ Nothing polls while the app is hidden.
 | `client/home-view.ts` | Home's derived model: sort choice, priorities, titles for search, limits. |
 | `client/home-data.ts` | Paseo's own workspace list, for untracked rows (Quiet) and header buttons; `useHomeModel`, Home's model for every surface that draws it (Home, Catch up, the sidebar view, the sidebar item's badge), built once per store change and shared (`sharedHome`, invariant 141). |
 | `client/sidebar-view.tsx`, `client/sidebar-visibility.ts` | Home's list as Paseo's sidebar (on hosts that support it), and its registration. |
+| `client/tab-showing.ts` | Whether a workspace's Follow-up tab is on screen (`useTabShowing`); the tab reports its root (`useReportTabShowing`, web only), and the side panel then draws one line instead of a second copy (invariant 135). Pure part: `shared/tab-showing.ts`. |
 | `client/open-steps.ts` | Runs a picked row's open steps (`rowOpenSteps`, invariant 135): the workspace view's tab alone, or the agent's chat with the view docked in the side panel; `openRowChat` is Open chat's plan wherever it's offered (the view's More, the tab's Open chat). |
 | `client/row-badges.tsx`, `shared/row-badges.ts` | Paseo 0.17.1+: Follow-up's badges on Paseo's own sidebar workspace rows (`addWorkspaceRowBadgeItem`). One item, "Follow-up: Done" in the sidebar's Show menu: a green Done where Home shows the workspace as Done, read from the live store (no poll of its own). It replaces the worker's Done label there; older hosts register nothing and keep the label (invariant 113). |
 | `client/panel.tsx` | The workspace view (`WorkspaceView`) and its two panels: this workspace only. In more than one column the cards' measured heights and placement live in `Columns`, so a card that changes height (a question picked or closed) redraws the columns and no other card (invariant `a-card-resize-redraws-no-other-card`, `tests/card-resize.test.ts`). |
@@ -366,7 +367,8 @@ pasted survives a fold, leaving, a remount and a reload, and Send clears it.
 
 A section's help sits behind a small ? after its title (`client/hint.tsx`; `Card`'s `hint`), never as text in its
 body or a line under its field: Your questions' "The answer lands here" and More context's note on what happens while
-the agent answers live there too. Where several ? share a screen, each names its section (`label`, "About Your
+the agent answers live there too, and so does each agent card's "who made this" beside its ⋯ (`beside`, `align="end"`,
+docs/cards.md). Where several ? share a screen, each names its section (`label`, "About Your
 questions"). A section whose first content is the field the hint is about draws its bubble above the header
 (`HintBubble` `place="above"`, Your questions), so the bubble never hides that field. Desktop shows it on hover or focus; touch opens it on a tap and closes it on a tap elsewhere. The bubble draws
 under the header, over the section's content, so nothing moves.

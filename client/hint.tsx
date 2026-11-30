@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Platform, View } from "react-native";
+import { Platform, View, type ViewStyle } from "react-native";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { Pressable, Text } from "./text";
 import type { Theme } from "./theme";
@@ -35,11 +35,12 @@ export function useHint(onOpenChange?: (open: boolean) => void) {
 export type HintState = ReturnType<typeof useHint>;
 
 /** The ? itself: muted, 13 px, a 44 px target on touch. Its accessible name says what it is; the hint is its description. */
-export function HintIcon({ hint, text, theme, compact, label = "About this section" }: { hint: HintState; text: string; theme: Theme; compact: boolean;
-  /** Its accessible name where several ? share a screen ("About Your questions"), so a screen reader tells them apart. */ label?: string }) {
+export function HintIcon({ hint, text, theme, compact, label = "About this section", beside = false }: { hint: HintState; text: string; theme: Theme; compact: boolean;
+  /** Its accessible name where several ? share a screen ("About Your questions"), so a screen reader tells them apart. */ label?: string;
+  /** Beside an IconButton (an agent card's ⋯): the same 28 px box on desktop, no pull into the title's gap. */ beside?: boolean }) {
   const c = theme.colors;
-  const size = compact ? 44 : 20;
-  return <View ref={hint.node} style={{ flexShrink: 0, marginHorizontal: compact ? -12 : -2 }}>
+  const size = compact ? 44 : beside ? 28 : 20;
+  return <View ref={hint.node} style={{ flexShrink: 0, marginHorizontal: beside ? 0 : compact ? -12 : -2 }}>
     <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityHint={text} aria-expanded={hint.open} accessibilityState={{ expanded: hint.open }}
       onHoverIn={() => hint.hover(true)} onHoverOut={() => hint.hover(false)} onFocus={() => hint.hover(true)} onBlur={() => hint.hover(false)}
       onPress={hint.toggle} hitSlop={compact ? 0 : 6}
@@ -54,12 +55,16 @@ export function HintIcon({ hint, text, theme, compact, label = "About this secti
  * over the header instead, for a section whose first content is the field the hint is about (Your questions' ask), so
  * the bubble never hides it.
  */
-export function HintBubble({ hint, text, theme, place = "below" }: { hint: HintState; text: string; theme: Theme; place?: "below" | "above" }) {
+export function HintBubble({ hint, text, theme, place = "below", align = "start" }: { hint: HintState; text: string; theme: Theme; place?: "below" | "above";
+  /** "end": under a ? at the header's right end (an agent card's), so the words start near it. */ align?: "start" | "end" }) {
   const c = theme.colors;
   if (!hint.open) return null;
+  const bubble = { paddingHorizontal: 10, paddingVertical: 8, borderRadius: 6, backgroundColor: c.surface2, borderWidth: 1, borderColor: c.border, maxWidth: 360 } as const;
+  const words = <Text style={{ color: c.foreground, fontSize: 12, lineHeight: 17 }}>{text}</Text>;
+  const at: ViewStyle = { position: "absolute", ...(place === "above" ? { bottom: "100%", marginBottom: -2 } : { top: "100%", marginTop: -2 }), left: 8, right: 8, zIndex: 20 };
+  // "end": a full-width layer that right-aligns the bubble, so it never runs past a narrow card's left edge either.
   return <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
-    style={{ position: "absolute", ...(place === "above" ? { bottom: "100%", marginBottom: -2 } : { top: "100%", marginTop: -2 }), left: 8, right: 8, zIndex: 20, paddingHorizontal: 10, paddingVertical: 8, borderRadius: 6,
-      backgroundColor: c.surface2, borderWidth: 1, borderColor: c.border, maxWidth: 360 }}>
-    <Text style={{ color: c.foreground, fontSize: 12, lineHeight: 17 }}>{text}</Text>
+    style={align === "end" ? [at, { alignItems: "flex-end" }] : [at, bubble]}>
+    {align === "end" ? <View style={bubble}>{words}</View> : words}
   </View>;
 }

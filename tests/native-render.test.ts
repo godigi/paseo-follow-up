@@ -269,6 +269,7 @@ test("a shown card on a phone renders under the phone's rules: all eight blocks,
   for (const [name, el] of [
     ["the card, open", wrap(createElement(ShownCard, { card, workspace, theme, compact: true, now: Date.parse("2026-11-27T12:30:00Z"), pointed: true, openQuestion: () => {} }))],
     ["the card, large", wrap(createElement(ShownCard, { card, workspace, theme, compact: true, now: Date.parse("2026-11-27T12:30:00Z"), place: "large" }))],
+    ["another agent's card", wrap(createElement(ShownCard, { card: { ...(card as object), by: "a2", byTitle: "Docs writer" }, workspace, theme, compact: true, now: Date.parse("2026-11-27T12:30:00Z") }))],
     ["the question's row", wrap(createElement(CardLinkRow, { workspace, cardId: "renders", theme, compact: true }))],
     ["Needs you's line", wrap(createElement(CardLinkRow, { workspace, cardId: "renders", theme, compact: true, dense: true }))],
   ] as const) {
@@ -278,6 +279,21 @@ test("a shown card on a phone renders under the phone's rules: all eight blocks,
       if (name === "the card, open") {
         const labels = r!.root.findAll(n => typeof n.type === "string" && typeof n.props.accessibilityLabel === "string").map(n => n.props.accessibilityLabel as string);
         assert.ok(labels.some(l => /more|menu|actions/i.test(l)), `the ⋯ menu button: ${labels.join(" | ")}`);
+        // The ? beside ⋯ (card-hint): named for the card, its words as the hint, and a tap (no hover on a phone) shows them.
+        const words = "The agent made this to show you its work. If you don't need it, remove it from the ⋯ menu.";
+        const q = r!.root.findAll(n => typeof n.type === "string" && n.props.accessibilityLabel === "About Checkout redesign")[0];
+        assert.ok(q, `the ? beside ⋯: ${labels.join(" | ")}`);
+        assert.equal(q.props.accessibilityHint, words);
+        const shown = () => r!.root.findAll(n => typeof n.type === "string" && [n.props.children].flat().includes(words)).length > 0;
+        assert.equal(shown(), false, "at rest the words aren't drawn");
+        await act(async () => { (q.props.onPress as () => void)?.(); });
+        assert.ok(shown(), "a tap shows the words");
+        await act(async () => { (q.props.onPress as () => void)?.(); });
+        assert.equal(shown(), false, "a second tap closes them");
+      }
+      if (name === "another agent's card") {
+        const q = r!.root.findAll(n => typeof n.type === "string" && n.props.accessibilityLabel === "About Checkout redesign")[0];
+        assert.match(String(q?.props.accessibilityHint), /^Docs writer made this to show you its work\./, "names the agent that made it");
       }
     } finally { await act(async () => { (r as unknown as { unmount(): void } | undefined)?.unmount(); }); }
   }

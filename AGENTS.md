@@ -105,7 +105,7 @@ Paseo app (web, desktop, phone)          Paseo daemon (host)                    
 | Onboarding, release notes and What's new, display settings, trust bypass | `server/onboarding.ts`, `server/release-notes.ts`, `server/trust-bypass.ts`, `shared/onboarding.ts`, `shared/setup-popup.ts`, `shared/changelog.ts`, `shared/version.ts`, `shared/display.ts`, `shared/settings-nav.ts` | [settings](docs/settings.md) |
 | Self-update (check, install, watchdog, rollback), 2.0's move from 1.x | `server/plugin-move.ts`, `server/data-move.ts`, `shared/plugin-move.ts`, `shared/legacy.ts`, `server/updater.ts`, `server/update-registry.ts`, `server/update-provenance.ts`, `server/update-watchdog.mjs`, `server/updates.ts`, `shared/updates.ts`, `shared/update-policy.ts`, `client/updates.tsx` | [updates](docs/updates.md) |
 | Resource governor, never waking agents, worker memory, usage meters | `server/governor.ts`, `server/memory.ts`, `server/agent-load.ts`, `server/usage.ts`, `shared/agent-load.ts`, `shared/resources.ts`, `shared/usage.ts` | [resources](docs/resources.md) |
-| The workspace view (Home's pane, side panel, tab), its agent card and section hints; the reply box's `/` list | `client/panel.tsx`, `client/agent-card.tsx`, `client/hint.tsx`, `shared/workspace-layout.ts`, `client/large.tsx`, `client/slash-commands.tsx`, `shared/agent-commands.ts`, `server/agent-commands.ts` | [client](docs/client.md#the-workspace-view) |
+| The workspace view (Home's pane, side panel, tab), its agent card and section hints; the reply box's `/` list | `client/panel.tsx`, `client/agent-card.tsx`, `client/hint.tsx`, `client/tab-showing.ts`, `shared/tab-showing.ts`, `shared/workspace-layout.ts`, `client/large.tsx`, `client/slash-commands.tsx`, `shared/agent-commands.ts`, `server/agent-commands.ts` | [client](docs/client.md#the-workspace-view) |
 | The Chat section's body (steady height, read-back, Show more) and the reply box's draft (shared with the agent's composer) and growing height | `shared/turn-clamp.ts`, `client/composers.ts`, `client/draft-text.ts`, `client/reply-draft.ts`, `shared/reply-draft.ts`, `client/grow.ts`, `shared/grow.ts` | [client](docs/client.md#chat-section), [client](docs/client.md#the-reply-draft) |
 | UI | `index.client.tsx`, `client/`, `client/kept.ts`, `client/row-badges.tsx`, `shared/row-badges.ts`, `client/host-slot.tsx`, `client/dialog-frame.tsx`, `shared/dialog-fit.ts`, `client/field.tsx`, `shared/placeholder-fit.ts`, `client/keyboard.tsx`, `client/scroll-allowlist.ts`, `client/split.tsx`, `shared/split.ts`, `client/pane-allowlist.ts`, `client/search-key.ts`, `shared/search-key.ts`, `client/search-focus.ts`, `shared/search-focus.ts`, `shared/send-shortcut.ts`, `shared/home-keys.ts`, `client/open-link.ts`, `shared/link-open.ts`, `shared/markdown.ts`, `client/text-image.tsx` | [client](docs/client.md), [images in agent text](docs/client.md#images-in-agent-text) |
 | Chat card for agents and workspaces an agent creates | `shared/created.ts`, `server/created-items.ts`, `client/created.tsx` | [client](docs/client.md#created-agent-and-workspace-cards) |
@@ -1854,10 +1854,14 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    panel; 2.6.0-beta.11's Home opened the tab beside the chat, the sidebar list docked nothing). Every other Open chat
    runs the chat plan too (`openRowChat`): the view's More menu (Home's pane, the side panel, the tab) and the tab's
    Open chat (2.6.0-beta.12 live: the More menu's Open chat called `openAgent` alone, so Home's pane menu never docked,
-   while the harness clicked only Open). The larger
+   while the harness clicked only Open). Never two copies on screen: while the workspace's tab shows, the side panel's
+   copy is one line, its title and "Showing in the tab" (`ShowingInTab`); behind another tab, on a phone or when not
+   known, the full view. Paseo 0.18.1 gives a panel no visibility signal, so the tab reports its root's visibility on
+   web (`watchShown`, `shared/tab-showing.ts`: IntersectionObserver plus `offsetParent`, since a tab behind another is
+   `display: none`); plugins can't close a tab or collapse the panel (Q198). The larger
    view (`LARGE_SCREEN`) is retired: its id only redirects to the tab. 2026-11-27, the developer: one view instead of
    the panel, the larger view and Home's pane each laying out the same workspace differently. Guarded by
-   `tests/workspace-view.test.ts` and `scripts/screenshots.mjs --only workspace-view,side-panel`.
+   `tests/workspace-view.test.ts`, `tests/side-panel-one-line.test.ts` and `scripts/screenshots.mjs --only workspace-view,side-panel`.
 141. **One Home model per store change** (`one-home-model-per-change`). Home's model (`buildHome`, `shared/home.ts`) is
    built once per change to the stores it reads, and every surface that draws it shares that one object: Home, Catch
    up, the sidebar view and the sidebar item's badge all read `useHomeModel` (`client/home-data.ts`), whose
@@ -1943,7 +1947,12 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    from a remote address. Every limit (12 cards a workspace, 12 blocks, 50 rows by 8 columns, 8 MB an image, 60 MB a
    video, 80 MB a card, 200 MB a workspace, 64 KB of JSON) refuses with the limit and what to do, and a refused call
    leaves the card as it was; a missing file draws as missing rather than failing the card. Card text reaching another
-   agent comes wrapped as content an agent wrote for the developer (`CARDS_NOTE`). Guarded by `tests/cards.test.ts`.
+   agent comes wrapped as content an agent wrote for the developer (`CARDS_NOTE`). On screen a card always says it is
+   an agent's: its header has a muted ? beside the ⋯ whose words (`cardHint`, `shared/card-view.ts`, one source) say
+   which agent made it to show its work and that ⋯ → Remove takes it away, shown on hover, focus or a tap.
+   2026-11-30, Tom: a card should say what it is "so the user won't think 'what the hell is this'". Guarded by
+   `tests/cards.test.ts`, `tests/card-view.test.ts` (the words) and `tests/native-render.test.ts` (the real card's ?,
+   its tap and another agent's name).
 
 147. **One place for what Follow-up tells agents; one turn-end decision** (`one-place-for-agent-text`,
    `one-turn-end-decision`). Every word Follow-up puts in an agent's context (the workspace instructions, the role

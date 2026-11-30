@@ -64,6 +64,10 @@ update unless kept; else "Updated 25 m ago". Never a ticking clock.
   `foldedBudget` (76 px, 96 on a phone). A card not updated for 7 days starts folded with its date, unless kept.
 - ⋯: Open large (the card as its own screen; full screen on a phone), Keep, Remove (confirmed in place, then a toast
   with Undo). They go through `runCardAction` (`client/row-actions.ts`), like a row's.
+- A ? beside the ⋯ (the section hint, `client/hint.tsx`, the same 28 px box as the ⋯) says who made it and how to take
+  it away (`cardHint`, `shared/card-view.ts`): "The agent made this to show you its work. If you don't need it, remove
+  it from the ⋯ menu." Another agent's card names it instead of "The agent". Hover or focus on
+  desktop, a tap on a phone; the bubble draws under the header at its right end, over the blocks.
 - Freshness: a live dot, "Updated 25 m ago", amber "agent idle" for a stale card (its running cells turn to an amber
   clock, "was running" in the legend); under 440 px it moves into the subtitle. Rows or items that changed get a thin
   blue edge, cleared after 3 s on screen.

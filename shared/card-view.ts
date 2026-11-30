@@ -227,6 +227,13 @@ export const diffTone = (line: string): "add" | "del" | null => line.startsWith(
 export const foldedBudget = (compact: boolean) => compact ? 96 : 76;
 
 /**
+ * What the ? beside a card's ⋯ says (client/shown-cards.tsx): who made it, why, and how to take it away. `by`: the
+ * agent's name when another agent than the workspace's main one wrote it, else null.
+ */
+export const cardHint = (by: string | null) =>
+  `${by ?? "The agent"} made this to show you its work. If you don't need it, remove it from the ⋯ menu.`;
+
+/**
  * The view's order of cards in a section: newest update first when the view opens, then stable. A card that updates
  * keeps its place ("newest update first" applies on next open), a new one comes first.
  */

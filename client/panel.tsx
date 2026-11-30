@@ -60,6 +60,7 @@ import { ViewSync } from "./view-store";
 import { RichText } from "./rich-text";
 import { ToastHost, useQuestionOpener } from "./toasts";
 import { useShownCards } from "./shown-cards";
+import { useReportTabShowing, useTabShowing } from "./tab-showing";
 
 export { overviewKey, workspaceKey };
 
@@ -79,12 +80,17 @@ type PanelProps = PluginWorkspacePanelProps & PanelLinks & { inbox?: InboxStore;
  * tasks, questions, spec, activity and Details. What needs you elsewhere lives on Home.
  */
 export function FollowPanel(props: PanelProps) {
-  return <><ViewSync /><PanelBody {...props} /><WhatsNewGate surface="panel" theme={props.theme} compact={props.layout.compact} /><SetupGate surface="panel" theme={props.theme} compact={props.layout.compact} deps={{ openSettings: props.openSettings, openHome: props.openOverview }} /><ToastHost theme={props.theme} compact={props.layout.compact} /></>;
+  // The tab reports whether it is on screen, so the side panel's copy can step aside (`ShowingInTab`, Q198).
+  const root = useRef<View>(null);
+  useReportTabShowing(props.workspaceId, root, props.place === "tab" && !props.layout.compact);
+  const body = props.place === "tab" ? <View ref={root} collapsable={false} style={{ flex: 1 }}><PanelBody {...props} /></View> : <PanelBody {...props} />;
+  return <><ViewSync />{body}<WhatsNewGate surface="panel" theme={props.theme} compact={props.layout.compact} /><SetupGate surface="panel" theme={props.theme} compact={props.layout.compact} deps={{ openSettings: props.openSettings, openHome: props.openOverview }} /><ToastHost theme={props.theme} compact={props.layout.compact} /></>;
 }
 
 export function PanelBody(props: PanelProps) {
   // Paints from the client's live store; one small read of this workspace on open, no poll (1.4.0).
   const query = useWorkspace(props.live, props.workspaceId);
+  const tabShowing = useTabShowing(props.workspaceId);
   const c = props.theme.colors;
   const base = { flex: 1, backgroundColor: c.surface0 };
   if (query.pending) return <PanelSkeleton theme={props.theme} compact={props.layout.compact} />;
@@ -97,10 +103,23 @@ export function PanelBody(props: PanelProps) {
     </Card>
   </View>;
   if (!query.shown) return <NothingYet {...props} loadError={query.loadError} />;
+  // Q198: the tab already shows this view, so the side panel says so in one line; hidden or unknown, the full view.
+  if (props.place === "panel" && !props.layout.compact && tabShowing) return <ShowingInTab theme={props.theme} title={query.shown.title} />;
   // the-view-draws-before-its-read: the list copy draws the whole view at once; detail fills in place when the read
   // lands. A failed read keeps what is drawn and says so (the header's notice and its Refresh), never a blank view.
   const failed = query.error ? query.partial ? `Couldn't read this workspace's details: ${errorText(query.error)}` : "Refresh failed. Showing the last saved state." : null;
   return <PanelWorkspace {...props} workspace={query.shown} partial={query.partial && !query.error} loadError={failed ?? query.loadError} />;
+}
+
+/** The side panel while the workspace's Follow-up tab is on screen (invariant 135): its title and where the view is. */
+function ShowingInTab({ theme, title }: { theme: Theme; title: string }) {
+  const c = theme.colors;
+  return <View testID="follow-up-view-panel-in-tab" style={{ flex: 1, backgroundColor: c.surface0 }}>
+    <View accessible accessibilityLabel={`${title}, showing in the Follow-up tab`} style={{ flexDirection: "row", alignItems: "baseline", gap: 6, paddingHorizontal: 12, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: c.border }}>
+      <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foreground, fontSize: 13, fontWeight: "600" }}>{title}</Text>
+      <Text numberOfLines={1} style={{ flexShrink: 0, color: c.foregroundMuted, fontSize: 12 }}>Showing in the tab</Text>
+    </View>
+  </View>;
 }
 
 /**

@@ -11,6 +11,7 @@ import { FoldButton, PANEL_FOLDS, useFold } from "./fold";
 import { RowMenu, type DomNode, type RowMenuOpen } from "./row-menu";
 import { runCardAction } from "./row-actions";
 import { DockedPane } from "./docked-pane";
+import { HintBubble, HintIcon, useHint } from "./hint";
 import { QuestionBody } from "./questions";
 import { ReplyBox } from "./home";
 import { useWorkspace } from "./workspace-data";
@@ -18,7 +19,7 @@ import type { LiveStore } from "./live";
 import type { Workspace } from "../shared/model";
 import type { RowMenuItem } from "../shared/row-menu";
 import type { Workstream } from "../shared/home";
-import { CARD_VIEW, cardMode, foldedBudget, freshLabel, pointedCards, stableOrder, startsFolded } from "../shared/card-view";
+import { CARD_VIEW, cardHint, cardMode, foldedBudget, freshLabel, pointedCards, stableOrder, startsFolded } from "../shared/card-view";
 import { BlockView, MiniThumb, firstImage, flushBlock, type BlockCtx } from "./card-blocks";
 import { CardHere, canOpenLarge, goToCard, openCardLarge, registerCard, useCardAct, useCards, type ViewCard } from "./card-data";
 
@@ -28,6 +29,7 @@ import { CardHere, canOpenLarge, goToCard, openCardLarge, registerCard, useCardA
  * and per card); a card not updated for 7 days starts folded with its date. Its ⋯ menu: Open large (the card's own
  * screen), Keep (never folds as old) and Remove (two clicks in place, then a toast with Undo). A card an open question
  * points at sits right under Needs you with an amber edge; opened large, it carries the question and its answers.
+ * A ? beside the ⋯ says an agent made it to show its work and that ⋯ → Remove takes it away (`cardHint`).
  */
 
 /** Days for a folded old card's date: "8 d ago", with the day. */
@@ -65,6 +67,10 @@ export function ShownCard({ card, workspace: w, theme, compact, now, place = "vi
     {card.freshness.kind === "live" ? "● " : ""}{fresh}
   </Text>;
   const [menu, setMenu] = useState<RowMenuOpen | null>(null);
+  // The ? beside ⋯: its bubble draws over the card's blocks and past its edge, so the card stops clipping while open.
+  const [hintOpen, setHintOpen] = useState(false);
+  const help = useHint(setHintOpen);
+  const hint = cardHint(by);
   const act = useCardAct(w.id);
   const items: RowMenuItem[] = [
     ...(place !== "large" && canOpenLarge() ? [{ key: "open", action: "card_open" as const, label: "Open large", icon: "Maximize2" }] : []),
@@ -80,7 +86,7 @@ export function ShownCard({ card, workspace: w, theme, compact, now, place = "vi
     setMenu({ s: { key: `card:${card.id}`, title: card.title } as unknown as Workstream, anchor: r ? { x: r.right ?? r.left, y: r.bottom + 4 } : null, sections: [{ key: "card", items }], returnTo: node });
   };
   const ctx = (blockId: string): BlockCtx => ({ workspaceId: w.id, theme, compact, width: inside || (compact ? 328 : 400), stale, changed: seen === card.updatedAt ? [] : card.changed[blockId] ?? [], openQuestion });
-  const head = <View style={{ flexDirection: "row", alignItems: "flex-start" }}>
+  const head = <View style={{ flexDirection: "row", alignItems: "flex-start", zIndex: hintOpen ? 30 : undefined }}>
     {/* The title and its line are the fold's button; ⋯ sits outside it (a button never holds another). */}
     <View style={{ flex: 1, minWidth: 0 }}>
       {place === "large"
@@ -90,9 +96,13 @@ export function ShownCard({ card, workspace: w, theme, compact, now, place = "vi
           {title()}
         </FoldButton>}
     </View>
-    <View ref={anchor} collapsable={false} style={{ paddingTop: compact ? 0 : 6, paddingRight: compact ? 4 : 6 }}>
-      <IconButton icon="Ellipsis" label={`More actions for ${card.title}`} onPress={showMenu} theme={theme} compact={compact} />
+    <View style={{ flexDirection: "row", paddingTop: compact ? 0 : 6, paddingRight: compact ? 4 : 6 }}>
+      <HintIcon hint={help} text={hint} theme={theme} compact={compact} beside label={`About ${card.title}`} />
+      <View ref={anchor} collapsable={false}>
+        <IconButton icon="Ellipsis" label={`More actions for ${card.title}`} onPress={showMenu} theme={theme} compact={compact} />
+      </View>
     </View>
+    <HintBubble hint={help} text={hint} theme={theme} align="end" />
   </View>;
   function title() {
     return <>
@@ -110,7 +120,7 @@ export function ShownCard({ card, workspace: w, theme, compact, now, place = "vi
     // Web reads the width only from useCardWidth's ResizeObserver: onLayout there can land after it with an older width and
     // leave a table laid out for a narrower card ("scrolls sideways" with nothing to scroll). Native has only onLayout.
     onLayout={Platform.OS === "web" ? undefined : e => { const next = Math.round(e.nativeEvent.layout.width); if (next > 0 && next !== width) setWidth(next); }}
-    style={[{ marginHorizontal: place === "large" ? 0 : compact ? 16 : 12, marginTop: place === "large" ? 0 : 12, borderRadius: 8, overflow: menu ? "visible" : "hidden", zIndex: menu ? 40 : undefined, backgroundColor: c.surface0 },
+    style={[{ marginHorizontal: place === "large" ? 0 : compact ? 16 : 12, marginTop: place === "large" ? 0 : 12, borderRadius: 8, overflow: menu || hintOpen ? "visible" : "hidden", zIndex: menu ? 40 : hintOpen ? 30 : undefined, backgroundColor: c.surface0 },
       pointed ? { borderWidth: 1, borderColor: withAlpha(c.statusWarning, 0.7) } : { borderWidth: 1, borderColor: c.border }]}>
     {head}
     {open && card.blocks.map(b => <View key={b.id} style={[{ borderTopWidth: 1, borderTopColor: c.border }, flushBlock(b) ? { paddingTop: 4, paddingBottom: 10 } : { paddingHorizontal: mode.pad, paddingVertical: compact ? 12 : 10 }]}>
