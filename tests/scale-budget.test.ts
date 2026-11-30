@@ -160,8 +160,8 @@ test("scale budget: the realistic idle budget is computed from its named terms, 
 test("scale budget: the realistic peak budget is computed from its named terms, which match CI's readings", async () => {
   const { readFile } = await import("node:fs/promises");
   const b = await import("../scripts/scale-budget.mjs");
-  assert.equal(b.REALISTIC_PEAK_BUDGET_MB, b.CI_PEAK_P50_MB + b.SPREAD_SDS * b.CI_PEAK_SD_MB, "the total is the sum of its terms");
-  assert.match(await readFile("scripts/scale-budget.mjs", "utf8"), /REALISTIC_PEAK_BUDGET_MB = CI_PEAK_P50_MB \+ SPREAD_SDS \* CI_PEAK_SD_MB;/, "computed, not typed in");
+  assert.equal(b.REALISTIC_PEAK_BUDGET_MB, b.CI_PEAK_P50_MB + b.SPREAD_SDS * b.CI_PEAK_MEDIAN_SD_MB, "the total is the sum of its terms");
+  assert.match(await readFile("scripts/scale-budget.mjs", "utf8"), /REALISTIC_PEAK_BUDGET_MB = CI_PEAK_P50_MB \+ SPREAD_SDS \* CI_PEAK_MEDIAN_SD_MB;/, "computed, not typed in");
   assert.equal(b.peakBudgetMb("realistic"), b.REALISTIC_PEAK_BUDGET_MB);
   assert.equal(b.peakBudgetMb("300"), 300); assert.equal(b.peakBudgetMb(undefined), 0);
   assert.throws(() => b.peakBudgetMb("roomy"), /Unknown peak budget/);
@@ -171,9 +171,47 @@ test("scale budget: the realistic peak budget is computed from its named terms, 
   const sd = Math.sqrt(xs.reduce((n, x) => n + (x - mean) ** 2, 0) / xs.length);
   assert.ok(Math.abs(median(xs) - b.CI_PEAK_P50_MB) <= 1, `CI_PEAK_P50_MB ${b.CI_PEAK_P50_MB} vs the readings' median ${median(xs)}`);
   assert.ok(Math.abs(sd - b.CI_PEAK_SD_MB) <= 1, `CI_PEAK_SD_MB ${b.CI_PEAK_SD_MB} vs the readings' ${sd.toFixed(2)}`);
-  assert.ok(xs.every(x => x <= b.REALISTIC_PEAK_BUDGET_MB), "every reading it came from passes");
-  assert.ok(Math.min(...xs) + 28 > b.REALISTIC_PEAK_BUDGET_MB, "a +28 MB regression fails every run");
-  assert.ok(median(xs) + 20 > b.REALISTIC_PEAK_BUDGET_MB, "--retain-mb 20 fails the typical run");
+  assert.ok(xs.every(x => x <= b.ONE_START_PEAK_MB), "every reading it came from is within one start's limit");
+  assert.ok(Math.abs(b.medianSpreadMb(xs, 1) - sd) < 0.01, "one start's spread is the readings' own");
+  assert.ok(Math.abs(b.medianSpreadMb(xs, b.PEAK_COLD_STARTS) - b.CI_PEAK_MEDIAN_SD_MB) <= 0.3, `CI_PEAK_MEDIAN_SD_MB ${b.CI_PEAK_MEDIAN_SD_MB} vs the fixture's ${b.medianSpreadMb(xs, b.PEAK_COLD_STARTS).toFixed(2)}`);
+  const rate = (step: number) => b.stepFailRate(xs, step, b.PEAK_COLD_STARTS, b.REALISTIC_PEAK_BUDGET_MB);
+  const once = (step: number) => b.stepFailRate(xs, step, 1, b.CI_PEAK_P50_MB + b.SPREAD_SDS * b.CI_PEAK_SD_MB);
+  assert.ok(rate(0) < 0.001, `the readings themselves (nearly) never fail: ${rate(0)}`);
+  assert.ok(rate(18) > 0.95 && rate(20) > 0.99, `a +18-20 MB step fails (nearly) every run: ${rate(18).toFixed(2)}, ${rate(20).toFixed(2)}`);
+  for (const step of [12, 15, 18]) assert.ok(rate(step) > 2 * once(step), `+${step} MB fails more than twice as often as one start did`);
+});
+
+/**
+ * peak-is-judged-on-several-cold-starts (2026-11-30): CI's peak gate judged one start's VmHWM, and one start is allocator
+ * luck (one run's five starts read 314-324 MB). It never failed at a steady level, but caught a real +13 MB step in 7 of
+ * 58 runs, so a regression looked like a flake and passed on rerun. The median of five starts: one bad start decides
+ * nothing, a step moves every start.
+ */
+test("scale budget: the peak is the median of several cold starts, so one start decides nothing and a step fails", async () => {
+  const b = await import("../scripts/scale-budget.mjs");
+  const budget = b.REALISTIC_PEAK_BUDGET_MB;
+  assert.ok(b.PEAK_COLD_STARTS >= 5 && b.PEAK_COLD_STARTS % 2 === 1, "an odd count, at least five");
+  const steady = [320, 317, 316, 316, 315]; // #445's own five starts, 2026-11-30
+  assert.equal(b.peakVerdict(steady, budget).over, false);
+  assert.equal(b.peakVerdict([320, 317, 345, 316, 315], budget).over, false, "one outlier start passes (one start alone read 345 > 338.1)");
+  assert.equal(b.peakVerdict([320, 340, 345, 316, 315], budget).over, false, "two outliers still pass");
+  const step = steady.map(x => x + 15);
+  assert.equal(b.peakVerdict(step, budget).over, true, "a +15 MB step moves every start and fails");
+  assert.deepEqual(b.peakVerdict(step, budget).peaksMb, step, "every start is reported");
+  assert.equal(b.peakVerdict(step, 0).over, false, "budget 0 reports only");
+  // The script judges coldPeaks, never the lifetime VmHWM alone.
+  const src = await (await import("node:fs/promises")).readFile("scripts/scale-check.mjs", "utf8");
+  assert.match(src, /worker\?\.coldPeaks\.over/);
+  assert.doesNotMatch(src, /lifetimePeakRssMb > budget\.rssMb/);
+});
+
+/** seed-dates-are-ages (2026-11-30): fixed dates in the seed aged a day per day, so the measured cold start moved with the calendar. */
+test("scale seed: every date is an age from the run, none is a fixed day", async () => {
+  const { readFile } = await import("node:fs/promises");
+  for (const f of ["scripts/scale-check.mjs", "scripts/scale-github.mjs", "scripts/scale-seed.ts", "scripts/scale-progress.mjs"]) {
+    const code = (await readFile(f, "utf8")).split("\n").filter(l => !/^\s*(\/\/|\*|\/\*)/.test(l)).join("\n");
+    assert.doesNotMatch(code, /["'`]20\d\d-\d\d-\d\d/, `${f} seeds a fixed date`);
+  }
 });
 
 test("the idle window starts drained: no awake agent running and no timeline read for a tick plus a margin", async () => {

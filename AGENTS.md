@@ -141,8 +141,16 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    - Extras stop at critical (≥ 85 %).
    - `test:scale` budgets (the gate in `verify`), on the realistic seed (`--realistic`: 140 workspaces, ~280 agents,
      three PRs with full snapshots per workspace, a fake GitHub with live-sized PR bodies): **`REALISTIC_PEAK_BUDGET_MB` peak RSS**
-     from the worker's start (VmHWM, so the cold-start tick counts; 322.8: CI's median 304 plus 4 standard deviations of
-     main's own CI readings, at least `MIN_READINGS` of them, checked against `tests/fixtures/ci-peak-rss.txt`),
+     of the worker's cold start (VmHWM 30 s after it appears, so the cold-start tick counts), judged as the median of
+     `PEAK_COLD_STARTS` (5) starts on the same seed (`peak-is-judged-on-several-cold-starts`, `peakVerdict`; 330.5: CI's
+     median 318.5 plus 4 standard deviations of that median, `medianSpreadMb` over CI's own readings, at least
+     `MIN_READINGS` of them, checked against `tests/fixtures/ci-peak-rss.txt`). One start is allocator luck
+     (2026-11-30: one run's five starts read 314-324 MB); judged on one start the gate never failed at a steady level
+     but caught 2026-11-28's real +13 MB step in only 7 of 58 runs, so a regression looked like a flake. When CI's level
+     moves without the code (2026-11-30: 79b9994f read 308, then 314-317 hours later), the budget is re-derived from
+     readings at the new level, with the probe that shows the old code moved too.
+     **Seed dates are ages** (`seed-dates-are-ages`): every date the harness seeds (merged PRs, review comments, due
+     dates) is an age from the run's start, never a fixed day, or the measured cold start moves with the calendar.
      **`REALISTIC_IDLE_BUDGET_MB` idle RSS** (235.4: CI's median 217 plus 4 standard deviations, `scripts/scale-budget.mjs`, checked against `tests/fixtures/ci-idle-rss.txt`),
      both read with the daemon on the live host's allocator env (`LIVE_MALLOC_ENV`, the `MALLOC_*` lines of Paseo's env
      file), which `test:scale` always sets (`scale-runner-facts`): without it glibc's arena count is a race in the
@@ -170,7 +178,7 @@ These are product rules. Each has tests, and breaking one is a bug even when the
      memory fix alike, ~100 MB JS heap and ~220 MB native. Never loosen a `test:scale` budget to pass it.
    - **Budgets judge the typical cost** (`scale-budgets-judge-the-typical-cost`): an idle budget reads the idle window's
      median, because RSS there is a GC sawtooth (main swung 17 MB between runs; CI once peaked at 279 MB over a ~215 MB
-     median). One sample decides nothing except the lifetime cap (VmHWM ≤ `REALISTIC_PEAK_BUDGET_MB`). The idle peak is still reported.
+     median). One sample decides nothing, the peak included (the median of several cold starts); the lifetime VmHWM and the idle peak are still reported.
      The send phase's bound comes from the worker's send schedule (`SETTLE_MS`, `POLL_IDLE_MS`, `NO_PROGRESS_CAP`) plus
      a named margin, timed from the worker loading the seed, never a literal that equals a normal run's length.
      Guarded by `tests/scale-budget.test.ts`.

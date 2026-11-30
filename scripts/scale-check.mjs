@@ -19,7 +19,7 @@ import assert from "node:assert/strict";
 import { compact } from "../server/mcp.mjs";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdtemp, mkdir, appendFile, readFile, writeFile, readdir, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, appendFile, readFile, writeFile, readdir, rm, cp } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
@@ -33,7 +33,7 @@ import { seedProgressRuns } from "./scale-progress.mjs";
 import { harnessEnv, harnessConfig } from "./harness-env.mjs";
 import { fakeGithub } from "./fake-github.mjs";
 import { scaleGh } from "./scale-github.mjs";
-import { ACK_READ_MS, BUSY_GROWTH_BUDGET_MB, BUSY_ITEM_BYTES, BUSY_TURN_ITEMS, BUSY_TURNS_PER_MIN, BURST_RETURN_BUDGET_MB, burstBaselineMb, burstReturnVerdict, BURST_RETURN_GROWTH_MB, busyVerdict, feedIdleVerdict, listPollEvent, pagedReplyVerdict, DRAIN_BOUND_MS, DRAIN_QUIET_MS, drainPlan, drainState, idleBudgetMb, idleVerdict, peakBudgetMb, LIVE_MALLOC_ENV, REALISTIC_PEAK_BUDGET_MB, SEND_SETTLE_MS, settleBoundMs, settleState } from "./scale-budget.mjs";
+import { ACK_READ_MS, BUSY_GROWTH_BUDGET_MB, BUSY_ITEM_BYTES, BUSY_TURN_ITEMS, BUSY_TURNS_PER_MIN, BURST_RETURN_BUDGET_MB, burstBaselineMb, burstReturnVerdict, BURST_RETURN_GROWTH_MB, busyVerdict, feedIdleVerdict, listPollEvent, pagedReplyVerdict, DRAIN_BOUND_MS, DRAIN_QUIET_MS, drainPlan, drainState, idleBudgetMb, idleVerdict, peakBudgetMb, peakVerdict, COLD_START_WINDOW_MS, PEAK_COLD_STARTS, LIVE_MALLOC_ENV, ONE_START_PEAK_MB, SEND_SETTLE_MS, settleBoundMs, settleState } from "./scale-budget.mjs";
 
 const exec = promisify(execFile);
 // The check drives a real Paseo daemon, so it needs the paseo CLI (CI installs @getpaseo/cli). Without it, local
@@ -60,6 +60,9 @@ const N = shape ? shape.workspaces.length : Number(arg("workspaces", "120")); co
 /** Agents per workspace: live has ~300 listed agents at 141 workspaces, so --realistic makes two. */
 const PER = Number(arg("agents-per-workspace", REALISTIC ? "2" : "1")); const IDLE_MS = Number(arg("idle", "30")) * 1000;
 const budget = { burstReturnMb: Number(arg("burst-return-budget", String(BURST_RETURN_BUDGET_MB))), burstGrowthMb: Number(arg("burst-growth-budget", String(BURST_RETURN_GROWTH_MB))), busyGrowthMb: Number(arg("busy-growth-budget", String(BUSY_GROWTH_BUDGET_MB))), idleRssMb: idleBudgetMb(arg("idle-rss-budget", "0")), rssMb: peakBudgetMb(arg("rss-budget", "0")), cpuPct: Number(arg("cpu-budget", "0")), requestsPerMin: Number(arg("request-budget", "0")) };
+// --cold-starts <k>: the peak is judged on k cold starts of the worker on the same seed (peakVerdict: their median), so
+// one start's allocator luck decides nothing. The derived `realistic` budget assumes PEAK_COLD_STARTS of them.
+const COLD_STARTS = Math.max(1, Number(arg("cold-starts", arg("rss-budget", "") === "realistic" ? String(PEAK_COLD_STARTS) : "1")));
 const titleIndexCheck = process.argv.includes("--title-index");
 let titleProbe = null;
 const root = await mkdtemp(join(tmpdir(), "follow-scale-"));
@@ -80,8 +83,11 @@ const allocDir = arg("alloc-prof", null);
 const traceFile = arg("request-trace", null);
 // --realistic also answers GitHub reads with live-sized PR bodies (scripts/scale-github.mjs), so a cold start reads
 // every PR the way the live worker does.
+// The run's now: the fake GitHub's dates and the seeded Linear queue's due dates are ages from it (seed-dates-are-ages),
+// at the ages they had at 2026-11-30 10:00 UTC (due "2026-12-01": tomorrow).
+const RUN_AT = Date.now();
 let github = null;
-if (REALISTIC) { await mkdir(join(root, "bin"), { recursive: true }); await writeFile(join(root, "bin/gh"), scaleGh()); const { chmod } = await import("node:fs/promises"); await chmod(join(root, "bin/gh"), 0o700); if (shape) { await writeFile(join(root, "pr-states.json"), JSON.stringify(shape.prStates)); process.env.SCALE_GH_STATES = join(root, "pr-states.json"); }
+if (REALISTIC) { await mkdir(join(root, "bin"), { recursive: true }); await writeFile(join(root, "bin/gh"), scaleGh(RUN_AT)); const { chmod } = await import("node:fs/promises"); await chmod(join(root, "bin/gh"), 0o700); if (shape) { await writeFile(join(root, "pr-states.json"), JSON.stringify(shape.prStates)); process.env.SCALE_GH_STATES = join(root, "pr-states.json"); }
   github = await fakeGithub({ dir: root, gh: join(root, "bin/gh"), owners: shape ? shape.owners : ["example"], gzip: process.argv.includes("--gh-gzip") }); }
 // --retain-mb <n>: a synthetic regression; every plugin process holds n MB from its start (scripts/scale-retain.cjs).
 const RETAIN_MB = Number(arg("retain-mb", "0"));
@@ -164,7 +170,7 @@ try {
     // The Morning brief's Linear queue at a busy developer's size: ~200 issues in two complete sweeps and a 14-day log
     // (fictional ACME keys). Idle, it must cost nothing but the 15 s loop's due check (the-brief-has-one-timer).
     const issues = Object.fromEntries(Array.from({ length: 200 }, (_, n) => [`ACME-${n + 1}`, { key: `ACME-${n + 1}`, title: `Synthetic queue issue ${n + 1} about retrying failed charges and webhooks`, priority: n % 5,
-      state: n % 3 ? "Todo" : "Backlog", stateType: n % 3 ? "unstarted" : "backlog", due: n % 7 ? null : "2026-12-01", team: "ACME", project: n % 2 ? "Billing" : null, milestone: null,
+      state: n % 3 ? "Todo" : "Backlog", stateType: n % 3 ? "unstarted" : "backlog", due: n % 7 ? null : new Date(RUN_AT + 86_400_000).toISOString().slice(0, 10), team: "ACME", project: n % 2 ? "Billing" : null, milestone: null,
       url: `https://linear.app/acme/issue/ACME-${n + 1}`, updatedAt: now }]));
     const day = 86_400_000; const at = k => new Date(Date.now() - k * day).toISOString();
     const log = Array.from({ length: 60 }, (_, n) => ({ at: at(n % 13), key: `ACME-${n + 1}`, title: `Synthetic queue issue ${n + 1}`, url: null, before: { priority: 4, due: null, state: "Todo" }, after: { priority: 2, due: null, state: "Todo" }, left: null }));
@@ -186,6 +192,8 @@ try {
   }
   const stateBytesBefore = (await readFile(join(home, "plugin-data/follow-up/state.json"))).length;
   const before = loaded(await agents());
+  // The seed as the first start reads it, so each later cold start (coldStartPeaks) reads the same one.
+  const pristine = join(root, "pristine-follow-up"); await cp(join(home, "plugin-data/follow-up"), pristine, { recursive: true });
   await cli("plugin", "install", plugin);
   // From install on: the worker's RSS every 250 ms (steps over 10 MB, with when) and V8's heap every 5 s, so a
   // transient spike (V8 grows the heap, RSS keeps the high-water mark) shows when it happens. trace.memory splits each 5 s
@@ -204,6 +212,8 @@ try {
         // The peak's split (anonymous vs file-backed vs shmem) at the moment it happens: a runner-level shift shows here.
         if (now > trace.peakRssMb) trace.peakSplit = { s: Math.round((Date.now() - installedAt) / 1000), rssMb: now, anonMb: kb("RssAnon"), fileMb: kb("RssFile"), shmemMb: kb("RssShmem") };
         trace.peakRssMb = Math.max(trace.peakRssMb, now);
+        // The first start's cold-start peak, read the way every later start's is (COLD_START_WINDOW_MS after it appears).
+        if (trace.coldPeakMb === undefined && trace.workerAt && Date.now() - trace.workerAt >= COLD_START_WINDOW_MS) trace.coldPeakMb = kb("VmHWM");
         if (Date.now() - lastUsage > 5000) { lastUsage = Date.now(); const w = await client?.invokePluginRpc("follow-up", "follow.usage", {}).then(u => u?.resources?.worker, () => null); if (w) { trace.memory.push({ s: Math.round((Date.now() - installedAt) / 1000), rssMb: now, heapUsedMb: w.heapUsedMb, heapTotalMb: w.heapTotalMb, externalMb: w.externalMb, nativeMb: Math.round(now - (w.heapTotalMb ?? 0) - (w.externalMb ?? 0)), anonMb: kb("RssAnon"), fileMb: kb("RssFile") }); trace.peakHeapTotalMb = Math.max(trace.peakHeapTotalMb, w.heapTotalMb ?? 0); trace.peakHeapUsedMb = Math.max(trace.peakHeapUsedMb, w.heapUsedMb ?? 0); } }
       }
       await sleep(250);
@@ -278,11 +288,11 @@ try {
         if (indexedBytes !== previousOffset) { maxAdvance = Math.max(maxAdvance, indexedBytes - previousOffset); previousOffset = indexedBytes; }
         await sleep(20);
       }
-      titleProbe = { indexedBytes, maxAdvance, replies: durations.length, replyMaxMs: Math.round(Math.max(...durations)), peakRssMb: Math.round(await rss("VmHWM")), peakBudgetMb: REALISTIC_PEAK_BUDGET_MB };
+      titleProbe = { indexedBytes, maxAdvance, replies: durations.length, replyMaxMs: Math.round(Math.max(...durations)), peakRssMb: Math.round(await rss("VmHWM")), peakBudgetMb: ONE_START_PEAK_MB };
       assert.ok(indexedBytes >= 8 * 1024 * 1024, "at least two boosted title-index ticks ran");
       assert.equal(maxAdvance, 4 * 1024 * 1024, "the backlog tick reads 4 MB");
       assert.ok(titleProbe.replyMaxMs < 300, `replies during boosted ticks stay under 300 ms: ${titleProbe.replyMaxMs}`);
-      assert.ok(titleProbe.peakRssMb <= REALISTIC_PEAK_BUDGET_MB, "boosted index stays within the realistic peak budget");
+      assert.ok(titleProbe.peakRssMb <= ONE_START_PEAK_MB, "boosted index stays within one start's peak limit");
       console.error(`title-index: ${JSON.stringify(titleProbe)}`);
     }
     // --busy <s>: live's busy load first (scripts/scale-budget.mjs BUSY_*): awake agents end turns with live-sized
@@ -441,7 +451,6 @@ try {
   // The runner and the worker's memory map: what differs between a run's RSS level and another's (scale-runner-facts).
   if (worker) {
     worker.runner = await runnerFacts(pid).catch(e => ({ error: String(e?.message ?? e) }));
-    console.log(`scale-diag ${JSON.stringify({ peakMb: worker.lifetimePeakRssMb, idleMedianMb: worker.idleMedianRssMb, peakSplit: trace.peakSplit, heapTotalMb: trace.peakHeapTotalMb, runner: worker.runner })}`);
   }
   if (worker) worker.trace = { ...trace, githubRequests: github?.requests.length ?? 0 };
   const receipts = (await readFile(join(home, "fixture-receipts.jsonl"), "utf8").catch(() => "")).trim().split("\n").filter(l => /Follow-up (batch|recovery)/.test(l)).length;
@@ -449,7 +458,15 @@ try {
   const result = { workspaces: N, awakeOnPurpose: AWAKE, loadedBefore: before, loadedPerPoll: samples, loadedAfter: after, followUpSends: receipts, sendPhase, ...(titleProbe ? { titleIndex: titleProbe } : {}), dormant: state.workspaces.filter(w => w.dormant).length, autoSendOn: state.workspaces.filter(w => w.enable_auto_sends).length, parked: state.autoSendsParked?.length ?? 0, worker };
   console.log(process.argv.includes("--json") ? JSON.stringify(result) : result);
   if (after > before) { console.error(`Follow-up loaded ${after - before} dormant agents`); process.exitCode = 1; }
-  // The budget is the worker's lifetime peak (VmHWM), start-up tick included: 2026-11-12's spike was over before idle began.
+  // The judged peak (peak-is-judged-on-several-cold-starts): the first start's cold-start peak plus COLD_STARTS - 1 more,
+  // each on the pristine seed, read COLD_START_WINDOW_MS after the worker appears. Read after everything else above.
+  if (worker) {
+    const first = trace.coldPeakMb ?? worker.lifetimePeakRssMb; const later = [];
+    for (let k = 1; k < COLD_STARTS; k++) later.push(await laterColdStart());
+    worker.coldPeaks = peakVerdict([first, ...later], budget.rssMb);
+    console.log(`scale-diag ${JSON.stringify({ peakMb: worker.lifetimePeakRssMb, coldPeaksMb: worker.coldPeaks.peaksMb, judgedPeakMb: worker.coldPeaks.medianMb, idleMedianMb: worker.idleMedianRssMb, peakSplit: trace.peakSplit, heapTotalMb: trace.peakHeapTotalMb, runner: worker.runner })}`);
+  }
+  // The peak budget judges the cold starts' median (coldPeaks, below), start-up tick included: 2026-11-12's spike was over before idle began.
   // The idle budget judges the window's median (a GC sawtooth's one spike decides nothing); the peak is reported.
   if (budget.idleRssMb && worker && idleVerdict(worker.idleSamplesMb, budget.idleRssMb).over) { over(`Worker idle RSS median ${worker.idleMedianRssMb} MB (peak ${worker.idlePeakRssMb}), over ${budget.idleRssMb} MB`); }
   // The busy window's growth (2026-11-13: live stepped 315 → 405 MB under agent turns while an idle check passed).
@@ -462,13 +479,33 @@ try {
   if (worker?.feed && !worker.feed.fullPushes) { console.error(`The ${worker.feed.mode === "poll" ? "list poll" : "workspaces feed"} never answered in the idle window`); process.exitCode = 1; }
   // Derived and enforced even with --budgets-report-only (scripts/scale-budget.mjs BURST_RETURN_GROWTH_MB).
   if (worker?.cycles?.over) { const c = worker.cycles; console.error(c.returnMb !== null ? `Worker RSS settled at ${c.floorMb} MB (lower quartile) in the gap after the last burst, ${c.returnMb} MB over its ${c.baselineMb} MB settled baseline before the bursts, over ${c.growthBudgetMb} MB: memory a burst grows didn't come back (gap medians: ${c.gapMediansMb.join(", ")} MB)` : `Worker RSS settled at ${c.floorMb} MB (lower quartile) in the gap after the last burst, over ${c.budgetMb} MB (no settle reported before the bursts, so no baseline): memory a burst grows didn't come back (gap medians: ${c.gapMediansMb.join(", ")} MB)`); process.exitCode = 1; }
-  if (budget.rssMb && worker && worker.lifetimePeakRssMb > budget.rssMb) { over(`Worker RSS peaked at ${worker.lifetimePeakRssMb} MB (idle peak ${worker.idlePeakRssMb}), over ${budget.rssMb} MB`); }
+  if (budget.rssMb && worker?.coldPeaks.over) { const c = worker.coldPeaks; over(`Worker RSS peaked at a median ${c.medianMb} MB over ${c.peaksMb.length} cold starts (${c.peaksMb.join(", ")}; lifetime ${worker.lifetimePeakRssMb}, idle peak ${worker.idlePeakRssMb}), over ${budget.rssMb} MB`); }
   if (budget.requestsPerMin && worker && worker.daemonRequestsPerMin.total > budget.requestsPerMin) { over(`Worker sent ${worker.daemonRequestsPerMin.total} daemon requests/min while idle, over ${budget.requestsPerMin}: ${JSON.stringify(worker.daemonRequestsPerMin.byType)}`); }
   if (budget.cpuPct && worker && worker.cpuPct > budget.cpuPct) { over(`Worker CPU ${worker.cpuPct}% exceeds ${budget.cpuPct}% while idle`); }
 } finally {
   await stop().catch(() => {}); await counter.close().catch(() => {}); await github?.close().catch(() => {});
   if (!process.argv.includes("--keep")) await rm(root, { recursive: true, force: true }).catch(() => {});
   else console.error(`kept ${root}`);
+}
+
+/**
+ * One more cold start of the worker on the seed the first one read: disable Follow-up (its worker exits), put the pristine
+ * data directory back, enable it, and read the new worker's VmHWM COLD_START_WINDOW_MS after it appears.
+ */
+async function laterColdStart() {
+  const dataDir = join(home, "plugin-data/follow-up");
+  const lockPid = async () => Number((await readFile(join(dataDir, "worker.lock"), "utf8").catch(() => "")).split(":")[0]) || 0;
+  const alive = p => readFile(`/proc/${p}/status`, "utf8").then(() => true, () => false);
+  const old = await lockPid();
+  await cli("plugin", "disable", "follow-up");
+  for (let i = 0; i < 240 && old && await alive(old); i++) await sleep(250);
+  assert.ok(!old || !await alive(old), "the worker exits when Follow-up is disabled");
+  await rm(dataDir, { recursive: true, force: true }); await cp(join(root, "pristine-follow-up"), dataDir, { recursive: true });
+  await cli("plugin", "enable", "follow-up");
+  let pid = 0; for (let i = 0; i < 480 && !pid; i++) { await sleep(250); pid = await lockPid(); }
+  assert.ok(pid, "the worker starts again when Follow-up is enabled");
+  await sleep(COLD_START_WINDOW_MS);
+  return Math.round(Number(/VmHWM:\s+(\d+)/.exec(await readFile(`/proc/${pid}/status`, "utf8"))[1]) / 1024);
 }
 
 /** The runner's facts and the worker's memory map: CPU, kernel, THP, glibc, the allocator's env, smaps_rollup, arenas. */

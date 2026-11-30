@@ -1,6 +1,6 @@
 // The scale check's verdicts, kept pure so tests can feed them synthetic runs (tests/scale-budget.test.ts).
 //
-// Budgets judge the typical cost; one sample decides nothing except the lifetime cap. The idle window's RSS is a GC
+// Budgets judge the typical cost; one sample decides nothing, the peak included (the median of several cold starts). The idle window's RSS is a GC
 // sawtooth (main alone swung 17 MB between runs, and CI once peaked at 279 MB on an idle median near 215), so the idle
 // budget reads the window's median. Growth that lasts moves the median and still fails. The idle peak is reported.
 
@@ -57,23 +57,63 @@ export function idleBudgetMb(value) {
 }
 
 /**
- * test:scale's worker peak budget (lifetime VmHWM, realistic seed), derived from CI's own distribution the same way.
- * 2026-11-25: main's 36 readings under LIVE_MALLOC_ENV (tests/fixtures/ci-peak-rss.txt, the same runs as the idle
- * fixture). The 2026-11-23 fixture (26 readings, median 302.5, SD 3.7, budget 317.3) understated CI's spread: the same
- * commit read 307 and 318 on two runs (76740d3e), 297 and 307 on another (23c209c3), with no runner or arena pattern;
- * 3 of ~127 runs failed on noise (318, 322, and #322's). SD 4.7 on main, 5.5 over all 125 runs.
- * The earlier fixture (2026-11-16, median 278, SD 10.8, budget 321.2) was read without the allocator env, and on
- * 2026-11-23 main's plain peak sat at 312-335 on most runners: the arena race, not the code (scale-runner-facts).
- * The peak is the ~2 s cold-start tick (the scale-diag line's peakSplit), anonymous memory.
- *   CI_PEAK_P50_MB: the median of those readings. CI_PEAK_SD_MB: their standard deviation. SPREAD_SDS as above.
- * What it catches: a regression that adds 15 MB puts the median at the budget and fails about half the runs; one that
- * adds 28 MB fails every run (even the lowest reading, 295, would read 323). --retain-mb 20 read 321 and 325 on CI;
- * #283's pre-fix head (28881bc4), the last real regression, read 412-413. tests/scale-budget.test.ts checks these
- * constants against the fixture (drift over 1 MB fails).
+ * test:scale's worker peak budget (realistic seed), derived from CI's own distribution the same way. 2026-11-30: 34
+ * one-start readings at today's level (tests/fixtures/ci-peak-rss.txt): 24 verify runs of main and PRs from 07:00 to
+ * 11:45 UTC and the ten cold starts of #445's two runs. CI moved that morning: 79b9994f read 308 at 04:26 and 317 and
+ * 314 at 10:00 (probe PRs), on the same runner image, Node and dependencies, with the bare plugin process unchanged
+ * (117 → 116 MB) and the step all in the worker's anonymous memory (peakSplit anon 241 → 253). The cause outside the
+ * code is unknown; the readings before it (2026-11-25, 36 of main, median 304, SD 4.7, budget 322.8) no longer describe
+ * CI, so this is a re-derivation, not a budget raised to pass. Earlier: 2026-11-23 (median 302.5, SD 3.7, 317.3) and
+ * 2026-11-16 (median 278, SD 10.8, 321.2, before the allocator env). The peak is the ~2 s cold-start tick.
+ *   CI_PEAK_P50_MB: the median of those readings. CI_PEAK_SD_MB: one start's standard deviation. SPREAD_SDS as above.
+ * #283's pre-fix head (28881bc4), the last large regression, read 412-413; 2026-11-28's #386 (+13 MB) is the small one.
+ * tests/scale-budget.test.ts checks these constants against the fixture (drift over 1 MB fails).
  */
-export const CI_PEAK_P50_MB = 304;
-export const CI_PEAK_SD_MB = 4.7;
-export const REALISTIC_PEAK_BUDGET_MB = CI_PEAK_P50_MB + SPREAD_SDS * CI_PEAK_SD_MB;
+export const CI_PEAK_P50_MB = 318.5;
+export const CI_PEAK_SD_MB = 4.9;
+/**
+ * CI_PEAK_MEDIAN_SD_MB: the spread of the judged peak, the median of PEAK_COLD_STARTS starts (medianSpreadMb over the
+ * fixture: 3.0 against one start's 4.9). The budget is SPREAD_SDS of it over the median (330.5), so noise still never
+ * fails while a real step fails more runs, and sooner. With the fixture shifted by a step (stepFailRate), one start
+ * against 338.1 or five against 330.5: +10 MB fails 6 % of runs → 39 %, +12 9 % → 50 %, +15 24 % → 91 %, +18 44 % →
+ * all. 2026-11-28's real regression (+13 MB, one git spawn per project) failed 7 of 58 runs on one start.
+ */
+export const CI_PEAK_MEDIAN_SD_MB = 3.0;
+export const REALISTIC_PEAK_BUDGET_MB = CI_PEAK_P50_MB + SPREAD_SDS * CI_PEAK_MEDIAN_SD_MB;
+/** One start's limit, for a probe that can read only one (scale-check --title-index): 4 sd of one start, 338.1. */
+export const ONE_START_PEAK_MB = CI_PEAK_P50_MB + SPREAD_SDS * CI_PEAK_SD_MB;
+/**
+ * The peak is judged on several cold starts (peak-is-judged-on-several-cold-starts): test:scale starts the worker
+ * PEAK_COLD_STARTS times on the same seed and judges the median of their peaks, each read COLD_START_WINDOW_MS after the
+ * worker appears (the cold-start tick peaks 1-3 s in). One start's peak is allocator luck: 2026-11-30, one CI run's five
+ * starts read 314-324 MB, as wide as the spread between runs, so the noise is per start and a median of five halves it.
+ */
+export const PEAK_COLD_STARTS = 5;
+export const COLD_START_WINDOW_MS = 30_000;
+/** The peak verdict: the cold starts' peaks and their median, judged against `budgetMb` (0: report only). */
+export function peakVerdict(peaksMb, budgetMb) {
+  const medianMb = Math.round(median(peaksMb));
+  return { peaksMb: [...peaksMb], medianMb, over: !!budgetMb && peaksMb.length > 0 && medianMb > budgetMb };
+}
+/**
+ * The standard deviation of the median of `k` (odd) independent cold starts, each drawn from `readings` (one start per
+ * reading): exact, from the readings' own distribution (P(median <= x) = P(at least (k+1)/2 of k draws <= x)).
+ */
+export function medianSpreadMb(readings, k) {
+  const xs = [...readings].sort((a, b) => a - b); const n = xs.length; const need = (k + 1) / 2;
+  const choose = (a, b) => { let r = 1; for (let i = 1; i <= b; i++) r = r * (a - b + i) / i; return r; };
+  const atMost = f => { let p = 0; for (let j = need; j <= k; j++) p += choose(k, j) * f ** j * (1 - f) ** (k - j); return p; };
+  const values = [...new Set(xs)]; let prev = 0; const mass = values.map(v => { const c = atMost(xs.filter(x => x <= v).length / n); const m = c - prev; prev = c; return m; });
+  const mean = values.reduce((t, v, i) => t + v * mass[i], 0);
+  return Math.sqrt(values.reduce((t, v, i) => t + mass[i] * (v - mean) ** 2, 0));
+}
+/** How often a step of `stepMb` fails the gate: P(the median of `k` starts, each a reading plus the step, > `budgetMb`). */
+export function stepFailRate(readings, stepMb, k, budgetMb) {
+  const f = readings.filter(x => x + stepMb <= budgetMb).length / readings.length; const need = (k + 1) / 2;
+  const choose = (a, b) => { let r = 1; for (let i = 1; i <= b; i++) r = r * (a - b + i) / i; return r; };
+  let pass = 0; for (let j = need; j <= k; j++) pass += choose(k, j) * f ** j * (1 - f) ** (k - j);
+  return 1 - pass;
+}
 /** A named budget for scale-check's --rss-budget: `realistic` (test:scale) or a number of MB. */
 export const PEAK_BUDGETS = { realistic: REALISTIC_PEAK_BUDGET_MB };
 export function peakBudgetMb(value) {
