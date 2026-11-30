@@ -12,9 +12,10 @@ import type { HomeSources } from "./home-data";
  * among it), so there is one menu everywhere, plus Follow-up settings: the header draws no gear of its own beside it. A
  * popover under the button on desktop, the sheet on phones.
  */
-export function PanelMore({ w, sources, theme, compact, openAgent, openQuestion, openSettings, showMenu }: {
+export function PanelMore({ w, sources, theme, compact, openChat, openQuestion, openSettings, showMenu }: {
   w: Workspace; sources: HomeSources; theme: Theme; compact: boolean;
-  openAgent?: (agentId: string) => void; openQuestion: (questionId: string) => void;
+  /** Open chat: the chat with the view docked beside it (`openRowChat`, invariant 135), never the chat alone. */
+  openChat?: (row: Workstream) => void; openQuestion: (questionId: string) => void;
   /** Follow-up settings, listed here in place of the header's own gear (one gear per view). */
   openSettings: () => void;
   /** Where the open menu draws: the panel's root, after its content (a menu inside the header is painted over). */
@@ -24,7 +25,7 @@ export function PanelMore({ w, sources, theme, compact, openAgent, openQuestion,
   const anchor = useRef<View>(null);
   // The workspace's own Home row (`ws:<id>`, its main agent): what the row menu reads.
   const s = useMemo(() => ({ key: `ws:${w.id}`, agentId: w.mainAgentId, workspaceId: w.id, title: w.title, agent: null, word: null, line: "" }) as unknown as Workstream, [w.id, w.mainAgentId, w.title]);
-  const menu = useRowMenu({ sources, overseerOn: false, openFull: x => { if (x.agentId) openAgent?.(x.agentId); }, openQuestion: (_x, q) => openQuestion(q), openSettings });
+  const menu = useRowMenu({ sources, overseerOn: false, openFull: x => openChat?.(x), openQuestion: (_x, q) => openQuestion(q), openSettings });
   const show = () => {
     const node = anchor.current as unknown as DomNode | null;
     // Anchored at the button's right edge: the menu flips left and lines up under it.

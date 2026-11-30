@@ -123,4 +123,17 @@ test("every surface that opens a row runs rowOpenSteps, and a chat open never op
   assert.doesNotMatch(await src("client/home.tsx"), /setTimeout\(\(\) => deps\.openPanel\(id\)/, "Home's chat open no longer opens the tab beside it");
   const index = await src("index.client.tsx");
   assert.match(index, /const dockSide = \(workspaceId: string\) => client\.openPanel\(PANEL, \{ workspaceId, location: "explorer" \}\)/);
+  // Open chat, wherever it's offered, runs the chat plan (openRowChat), never the agent alone. 2.6.0-beta.12: the workspace
+  // view's More (Home's pane menu) opened the chat with `openAgent`, so it never docked, while the harness checked Open.
+  for (const f of await readdir(dir, { recursive: true })) {
+    if (!/\.tsx?$/.test(f)) continue;
+    const code = await readFile(join(dir, f), "utf8");
+    for (const m of code.matchAll(/useRowMenu\(\{[^\n]*?openFull: ([^,]+(?:\([^)]*\))?[^,]*),/g)) assert.doesNotMatch(m[1], /openAgent/, `${f}: the row menu's Open chat opens the chat alone`);
+    for (const line of code.split("\n").filter(l => /label: "Open chat"/.test(l))) assert.doesNotMatch(line, /openAgent\(/, `${f}: an Open chat opens the chat alone`);
+  }
+  const panel = await src("client/panel.tsx");
+  assert.match(panel, /<PanelMore [^>]*openChat=\{navigation \? row => openRowChat\(/, "the workspace view's More opens chats through openRowChat");
+  assert.match(panel, /label: "Open chat", onPress: \(\) => openRowChat\(/, "the tab's Open chat runs the chat plan");
+  assert.match(await src("client/home.tsx"), /<WorkspaceView [^\n]*\n[^\n]*dockSide=\{deps\.dockSide\}/, "Home's pane gets the dock");
+  assert.equal((index.match(/dockSide=\{dockSide\}/g) ?? []).length, 2, "the side panel and the tab get the dock");
 });

@@ -1851,7 +1851,10 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    through one plan, `rowOpenSteps` (`shared/display.ts`, run by `runOpenSteps`, `client/open-steps.ts`): the view opens as
    the tab alone; the chat (and Home's Enter) opens with the view docked in the side panel beside it (`dockSide`, `follow-up`
    at `explorer`), never the tab (2026-11-29, the developer: either the view by itself, or the agent's tab and the side
-   panel; 2.6.0-beta.11's Home opened the tab beside the chat, the sidebar list docked nothing). The larger
+   panel; 2.6.0-beta.11's Home opened the tab beside the chat, the sidebar list docked nothing). Every other Open chat
+   runs the chat plan too (`openRowChat`): the view's More menu (Home's pane, the side panel, the tab) and the tab's
+   Open chat (2.6.0-beta.12 live: the More menu's Open chat called `openAgent` alone, so Home's pane menu never docked,
+   while the harness clicked only Open). The larger
    view (`LARGE_SCREEN`) is retired: its id only redirects to the tab. 2026-11-27, the developer: one view instead of
    the panel, the larger view and Home's pane each laying out the same workspace differently. Guarded by
    `tests/workspace-view.test.ts` and `scripts/screenshots.mjs --only workspace-view,side-panel`.

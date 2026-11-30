@@ -673,7 +673,7 @@ function DetailPane({ s, model, theme, compact, deps, openFull, signOffNext, ask
   const viewed = full ?? shown;
   if (s.workspaceId && viewed) {
     const view = <WorkspaceView theme={theme} layout={{ compact, platform: Platform.OS === "web" ? "web" : Platform.OS === "ios" ? "ios" : "android" }} host={NO_HOST} navigation={navigation}
-      workspace={viewed} partial={!full && partial} place="home" folds={folds} resize={null} openSettings={deps.openSettings} openOverview={deps.openHome} sources={deps.sources} inbox={inbox}
+      workspace={viewed} partial={!full && partial} place="home" folds={folds} resize={null} openSettings={deps.openSettings} openOverview={deps.openHome} openView={deps.openPanel} dockSide={deps.dockSide} sources={deps.sources} inbox={inbox}
       ask={inBlock && b ? { brief: b, card: <BriefCard {...({ embedded: true, bare: true, item: { data: b }, theme, layout: { compact }, agentId: s.agentId, deps: deps.briefDeps } as unknown as Parameters<typeof BriefCard>[0])} /> } : null}
       onSent={() => inbox.refresh()}
       head={{

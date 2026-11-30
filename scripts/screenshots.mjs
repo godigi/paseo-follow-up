@@ -5850,8 +5850,8 @@ async function workspaceViewShots({ shoot, call, seeded }) {
 /**
  * Where a picked row opens (`--only side-panel`, invariant 135) at 1280, light and dark: the workspace view's tab alone
  * (a view open), and the agent's chat with Follow-up docked in the side panel after a chat open from Follow-up's
- * sidebar list and from Home's Open. Each fails when a chat open shows the tab, or leaves the side panel without
- * Follow-up. Then the tab with the side panel opened beside it.
+ * sidebar list, Home's Open, Home's pane More → Open chat and the tab's Open chat. Each fails when a chat open shows the
+ * tab, or leaves the side panel without Follow-up. Then the tab with the side panel opened beside it.
  */
 async function sidePanelShots({ shoot, call, seeded }) {
   const spec = WORKSPACES.find(w => w.key === "billing");
@@ -5867,12 +5867,14 @@ async function sidePanelShots({ shoot, call, seeded }) {
     await view.getByRole("button", { name: new RegExp(`^${spec.title}`) }).first().waitFor({ timeout: 60_000 });
     return view;
   };
+  // The chat is on screen: its first prompt, or (a chat already scrolled to its end) its composer.
+  const chatShown = page => page.getByText(spec.prompt).or(page.getByPlaceholder(/^Message the agent/)).filter({ visible: true });
   const chatWithSide = async (page, name) => {
-    await page.getByText(spec.prompt).first().waitFor({ timeout: 60_000 });
+    await chatShown(page).first().waitFor({ timeout: 60_000 });
     await shown(page, "panel").first().waitFor({ timeout: 60_000 });
     await page.waitForTimeout(1200);
     if (await shown(page, "tab").count()) throw new Error(`${name}: a chat open showed the Follow-up tab`);
-    if (!await page.getByText(spec.prompt).filter({ visible: true }).count()) throw new Error(`${name}: the chat isn't showing`);
+    if (!await chatShown(page).count()) throw new Error(`${name}: the chat isn't showing`);
     if (await page.evaluate(() => document.documentElement.scrollWidth) > page.viewportSize().width) throw new Error(`${name} scrolls sideways`);
   };
   for (const theme of ["light", "dark"]) {
@@ -5895,7 +5897,21 @@ async function sidePanelShots({ shoot, call, seeded }) {
       await page.getByRole("button", { name: "Open", exact: true }).filter({ visible: true }).first().click();
       await chatWithSide(page, "side-chat-home");
     });
+    // Every other Open chat runs the same plan (2.6.0-beta.12: the pane's More opened the chat alone, live only).
+    await shoot(`side-chat-home-menu-${theme}`, size, theme, async page => {
+      await openHome(page); await page.setViewportSize(size); await (await homeRow(page, spec.title)).click();
+      await page.getByRole("button", { name: "More actions for this workspace" }).filter({ visible: true }).first().click({ timeout: 30_000 });
+      await page.getByRole("menuitem", { name: /^Open chat/ }).filter({ visible: true }).first().click({ timeout: 30_000 });
+      await chatWithSide(page, "side-chat-home-menu");
+    });
     await actPlanned(call, agent, "set_display", { values: { open_workspace_on: "view" } });
+    await shoot(`side-chat-from-tab-${theme}`, size, theme, async page => {
+      const view = await sidebarList(page);
+      await view.getByRole("button", { name: new RegExp(`^${spec.title}`) }).first().click();
+      await shown(page, "tab").first().waitFor({ timeout: 60_000 });
+      await shown(page, "tab").getByRole("button", { name: "Open chat", exact: true }).first().click({ timeout: 30_000 });
+      await chatWithSide(page, "side-chat-from-tab");
+    });
     await shoot(`side-tab-and-panel-${theme}`, size, theme, async page => {
       await page.setViewportSize(size);
       await openChat(page, spec.title, spec.prompt);
@@ -6153,6 +6169,16 @@ async function stepsMarkdownShots({ shoot }) {
         const title = page.locator('[data-testid^="follow-up-view-"]').getByText(/Default for maxBackoffMs/).filter({ visible: true }).first();
         await title.waitFor({ timeout: 60_000 }); await title.scrollIntoViewIfNeeded(); await page.waitForTimeout(600);
         await rawMarks(page, `steps-md-ask-${where}`);
+        // Inline code draws in a real monospace: "iiii" as wide as "MMMM" in the chip's computed font.
+        const mono = await title.evaluate(el => {
+          const chip = [...el.querySelectorAll("*")].find(n => /monospace/.test(getComputedStyle(n).fontFamily));
+          if (!chip) return "no code chip";
+          const cs = getComputedStyle(chip);
+          const width = t => { const s = document.createElement("span"); s.style.cssText = `font-family:${cs.fontFamily};font-size:${cs.fontSize};position:absolute;visibility:hidden;white-space:pre`; s.textContent = t; document.body.append(s); const w = s.getBoundingClientRect().width; s.remove(); return w; };
+          const [i, m] = [width("iiii"), width("MMMM")];
+          return Math.abs(i - m) < 0.5 ? null : `proportional (${cs.fontFamily}: iiii ${i.toFixed(1)} vs MMMM ${m.toFixed(1)})`;
+        });
+        if (mono) throw new Error(`steps-md-ask-${where}: inline code is ${mono}`);
       });
       await shoot(`steps-md-activity-${where}-${theme}`, size, theme, async page => {
         await open(page);

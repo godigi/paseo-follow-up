@@ -1,0 +1,1 @@
+- Code in agent text draws in a monospace font on Linux, where it could fall back to a proportional one.
