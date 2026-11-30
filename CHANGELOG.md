@@ -162,6 +162,7 @@ Agents can show you their work right in Follow-up, Follow-up can be your sidebar
 - Reporting a bug about a busy workspace works again: the agent gets a short view of that workspace (open work in full, finished work as the newest few and a count) instead of a reply too big to read.
 - While a workspace's Follow-up tab is showing, the side panel shows one line (its title and "Showing in the tab") instead of a second copy of the view. Behind another tab, the panel shows the full view.
 - The `/` list in a reply box opens as a popover above the box, and typing `/` mid-message opens it too.
+- Code in agent text draws in a monospace font on Linux, where it could fall back to a proportional one.
 
 ### Fixes
 
