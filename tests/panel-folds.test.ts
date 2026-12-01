@@ -31,11 +31,14 @@ const SECTIONS: Record<string, { fold: keyof typeof PANEL_FOLDS; file: string; m
 test("panel-sections-fold: every element the panel lays out is a folded section or exempt with a reason", async () => {
   const panel = await source("client/panel.tsx");
   const view = panel.slice(panel.indexOf("export function WorkspaceView"));
-  // The one-column order lists every card; more columns place the same cards (invariant 135).
-  const layout = view.slice(view.indexOf("const one = <>"), view.indexOf("</>;", view.indexOf("const one = <>")));
-  const names = [...new Set([...layout.matchAll(/\{(\w+)\}/g)].map(m => m[1]).filter(n => n !== "header"))];
+  // The one-column order (ONE_COLUMN) lists every card by its region key; the nodes table names what each draws, and
+  // more columns place the same nodes (invariants 135, 196).
+  const order = panel.slice(panel.indexOf("const ONE_COLUMN"), panel.indexOf("];", panel.indexOf("const ONE_COLUMN")));
+  const keys = [...order.matchAll(/"(\w+)"/g)].map(m => m[1]!);
   const table = view.slice(view.indexOf("const nodes: Record<CardKey, ReactNode> = {"), view.indexOf("};", view.indexOf("const nodes: Record<CardKey, ReactNode> = {")));
-  for (const name of names) assert.match(table, new RegExp(`\\b${name}\\b`), `${name} is placed in the regions too`);
+  const drawn = (key: string) => table.match(new RegExp(`\\b${key}: (\\w+)`))?.[1] ?? (new RegExp(`\\b${key}\\b`).test(table) ? key : null);
+  for (const key of keys) assert.ok(drawn(key), `${key} is placed in the regions too`);
+  const names = [...new Set(keys.map(k => drawn(k)!))];
   assert.ok(names.length >= 8, `the layout lines were found (${names.join(", ")})`);
   for (const name of names) assert.ok(SECTIONS[name], `${name} is drawn in the panel: give it a fold (client/fold.tsx PANEL_FOLDS) or an exemption with a reason here`);
   for (const [name, s] of Object.entries(SECTIONS)) {

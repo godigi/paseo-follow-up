@@ -13,8 +13,7 @@ import { DIRECT_MAX, directLinks, linkedRow, type RowGlyph } from "../shared/lin
 import type { LinkedViewItem } from "../shared/linked";
 import type { ListWorkspace as Workspace } from "../shared/list";
 
-/** `short`: the chip's label, the item's key ("ACME-431") when it has one, else its title. */
-type Direct = { key: string; title: string; short: string; meta: string; url: string; glyph: RowGlyph; spec: boolean };
+type Direct = { key: string; title: string; meta: string; url: string; glyph: RowGlyph; spec: boolean };
 
 /** The spec (from the workspace record, so it draws before the linked read lands) and the open linked items. */
 function useDirect(w: Workspace, max: number): { rows: Direct[]; more: number; specCard: boolean } {
@@ -22,8 +21,8 @@ function useDirect(w: Workspace, max: number): { rows: Direct[]; more: number; s
   const items = (query.data?.items ?? []) as LinkedViewItem[];
   const { shown, more } = directLinks(items, max);
   const rows: Direct[] = [];
-  if (w.spec?.url) rows.push({ key: "spec", title: specLabel(w.spec), meta: `Spec · ${specSource(w)}`, url: w.spec.url, glyph: { type: "lucide", name: "FileText" }, spec: true, short: "Spec" });
-  for (const i of shown) { const r = linkedRow(i, w.mainAgentId); rows.push({ key: i.key, title: r.lead && r.lead !== r.title ? `${r.lead} · ${r.title}` : r.title, short: r.lead || r.title, meta: r.meta, url: i.url!, glyph: r.glyph, spec: false }); }
+  if (w.spec?.url) rows.push({ key: "spec", title: specLabel(w.spec), meta: `Spec · ${specSource(w)}`, url: w.spec.url, glyph: { type: "lucide", name: "FileText" }, spec: true });
+  for (const i of shown) { const r = linkedRow(i, w.mainAgentId); rows.push({ key: i.key, title: r.lead && r.lead !== r.title ? `${r.lead} · ${r.title}` : r.title, meta: r.meta, url: i.url!, glyph: r.glyph, spec: false }); }
   const specCard = useCardsOn() && !!w.shownCards?.some(s => s.id === "spec") && !w.spec?.url;
   return { rows, more, specCard };
 }
@@ -64,26 +63,31 @@ export function LinksBlock({ workspace: w, theme, compact }: { workspace: Worksp
 }
 
 /**
- * The same links as one wrapping line of chips (the side panel and phones, under the header): the spec, then each open
- * linked item, each opening its page in one click; "+N" opens the Linked sheet. Nothing when there is nothing.
+ * The same links collapsed to one line (the side panel, phones, Home's pane, under the header): the spec as one chip
+ * that opens it in one click, then "N linked", which opens the Linked sheet (each item, add, remove, Edit spec). With
+ * a spec and nothing linked, a pencil opens the sheet; with neither, nothing. The wide view lists each row instead
+ * (`LinksBlock`).
  */
 export function LinksStrip({ workspace: w, theme, compact }: { workspace: Workspace; theme: Theme; compact: boolean }) {
   const c = theme.colors;
   const openUrl = useOpenLink();
-  const { rows, more, specCard } = useDirect(w, compact ? DIRECT_MAX.chips - 1 : DIRECT_MAX.chips);
+  const { rows, more, specCard } = useDirect(w, DIRECT_MAX.rows);
   const sheets = useLinkedSheets(w, theme, compact);
-  if (!rows.length && !specCard && more <= 0) return sheets.element;
+  const spec = rows.find(r => r.spec);
+  const linked = rows.filter(r => !r.spec).length + more;
+  if (!spec && !specCard && !linked) return sheets.element;
   const chip = (key: string, label: string, a11y: string, onPress: () => void, glyph: RowGlyph | null, strong = false) => <Pressable key={key} accessibilityRole={glyph ? "link" : "button"} accessibilityLabel={a11y} onPress={onPress} hitSlop={compact ? 0 : 4}
-    style={state => ({ flexDirection: "row", alignItems: "center", gap: 5, maxWidth: compact ? 170 : 180, minHeight: compact ? 36 : 24, paddingHorizontal: compact ? 10 : 8, borderRadius: 999, borderWidth: 1, borderColor: c.border,
+    style={state => ({ flexDirection: "row", alignItems: "center", gap: 5, flexShrink: 1, minWidth: 0, maxWidth: 220, minHeight: compact ? 36 : 24, paddingHorizontal: compact ? 10 : 8, borderRadius: 999, borderWidth: 1, borderColor: c.border,
       backgroundColor: state.pressed ? c.surface2 : (state as { hovered?: boolean }).hovered ? c.surface1 : "transparent" })}>
     {glyph && <LinkedGlyph glyph={glyph} colors={c} size={compact ? 13 : 12} />}
     <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foreground, fontSize: 12, lineHeight: 16, fontWeight: strong ? "600" : "500" }}>{label}</Text>
   </Pressable>;
   return <>
-    <View testID="follow-up-links-strip" style={{ flexDirection: "row", alignItems: "center", gap: compact ? 6 : 6, flexWrap: "wrap", marginTop: 2 }}>
+    <View testID="follow-up-links-strip" style={{ flexDirection: "row", alignItems: "center", gap: 6, marginTop: 2 }}>
       {specCard && <SpecCardChip workspace={w} theme={theme} compact={compact} />}
-      {rows.map(r => chip(r.key, r.short, `Open ${r.spec ? "the spec: " : ""}${r.title}`, () => openUrl(r.url), r.glyph, r.spec))}
-      {more > 0 ? chip("more", `+${more}`, `Show ${more} more linked items`, sheets.open, null) : <IconButton key="edit" icon="Pencil" label="Edit the spec link and linked items" onPress={sheets.open} theme={theme} compact={compact} />}
+      {spec && chip("spec", "Spec", `Open the spec: ${spec.title}`, () => openUrl(spec.url), spec.glyph, true)}
+      {linked > 0 ? chip("linked", `${linked} linked`, `${linked} linked item${linked === 1 ? "" : "s"}: open the list to open, add or remove them`, sheets.open, { type: "lucide", name: "Link" })
+        : <IconButton key="edit" icon="Pencil" label="Edit the spec link and linked items" onPress={sheets.open} theme={theme} compact={compact} />}
     </View>
     {sheets.element}
   </>;

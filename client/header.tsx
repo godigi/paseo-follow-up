@@ -97,6 +97,15 @@ export function WorkspaceHeader({ workspace: w, theme, compact, now, onSettings,
     {/* One gear per view (P2-9): with a More menu, Follow-up settings is in it. */}
     {more ?? <IconButton icon="Settings" label="Follow-up settings" onPress={() => onSettings()} theme={theme} compact={compact} />}
   </View>;
+  const checkedText = w.githubOff ? "Not checking GitHub" : checked ? `Checked ${ago(checked, now)}${stale ? " · may be out of date" : ""}` : "Checks GitHub every 15s";
+  // The narrow head's progress row (panel, phones, Home's pane): the stack bar, then Refresh and Auto-send beside it,
+  // one row where three used to be (the status line, the bar, Checked with the switch).
+  const progress = <View style={{ flexDirection: "row", alignItems: "center", gap: compact ? 4 : 8, minHeight: compact ? 44 : 28 }}>
+    <View style={{ flex: 1, minWidth: 0 }}><StackBar workspace={w} theme={theme} onOpen={compact ? undefined : onOpenPr} /></View>
+    <IconButton icon="RefreshCw" label={`${checkedText}. ${w.githubOff ? "Check GitHub again" : "Refresh PR status"}`} onPress={onRefresh} theme={theme} compact={compact} disabled={refreshing} spinning={refreshing} />
+    <Switch theme={theme} compact={compact} label="Auto-send" accessibilityLabel="Auto-send repairs" hint="Send repairs to the main agent on its own when the agent is idle. Off means each message waits for your click."
+      value={w.enable_auto_sends} disabled={autoPending} onChange={onAuto} />
+  </View>;
   const tail = <>
     {!(agentLines && (live.icon === "spinner" || live.icon === "sent")) && <View style={{ flexDirection: "row", gap: 6, marginTop: 2 }}>
       <View style={{ paddingTop: 3 }}><IconSwap swapKey={live.icon} size={12}><LiveGlyph icon={live.icon} colors={c} /></IconSwap></View>
@@ -108,13 +117,8 @@ export function WorkspaceHeader({ workspace: w, theme, compact, now, onSettings,
       <View style={{ paddingTop: 3 }}><Icon name="TriangleAlert" size={12} color={c.statusWarning} /></View>
       <Text style={[t.meta, { flex: 1, color: c.statusWarning }]}>{notice}</Text>
     </View>}
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 4, marginTop: 2, minHeight: compact ? 44 : 28 }}>
-      <Text numberOfLines={1} style={[t.small, { flexShrink: 1 }, stale && !w.githubOff ? { color: c.statusWarning } : null]}>{w.githubOff ? "Not checking GitHub" : checked ? `Checked ${ago(checked, now)}${stale ? " · may be out of date" : ""}` : "Checks GitHub every 15s"}</Text>
-      <IconButton icon="RefreshCw" label={w.githubOff ? "Check GitHub again" : "Refresh PR status"} onPress={onRefresh} theme={theme} compact={compact} disabled={refreshing} spinning={refreshing} />
-      <View style={{ flex: 1 }} />
-      <Switch theme={theme} compact={compact} label="Auto-send" accessibilityLabel="Auto-send repairs" hint="Send repairs to the main agent on its own when the agent is idle. Off means each message waits for your click."
-        value={w.enable_auto_sends} disabled={autoPending} onChange={onAuto} />
-    </View>
+    {/* Checked and Refresh, Auto-send: on the progress row (below). "Checked" shows in words only when it matters. */}
+    {(stale || w.githubOff) && <Text numberOfLines={1} style={[t.small, !w.githubOff ? { color: c.statusWarning } : null]}>{checkedText}</Text>}
     {moves}
   </>;
   const status = <Text accessibilityLiveRegion="polite" numberOfLines={1} style={[t.meta, { flexShrink: 1, color: c.foregroundMuted }]}>
@@ -161,7 +165,7 @@ export function WorkspaceHeader({ workspace: w, theme, compact, now, onSettings,
     <Text accessibilityLiveRegion="polite" style={[t.ask, { color: c.foregroundMuted }]}>
       {parts.map((part, i) => <Text key={part.text} style={toneOf(part.tone) ? { color: toneOf(part.tone) } : { color: c.foreground }}>{i ? <Text style={{ color: c.foregroundMuted, fontWeight: "400" }}>{" · "}</Text> : null}{part.text}</Text>)}
     </Text>
-    <StackBar workspace={w} theme={theme} onOpen={compact ? undefined : onOpenPr} />
+    {progress}
     {tail}
   </View>;
   return <View style={{ paddingHorizontal: pad, paddingTop: compact ? 14 : 12, paddingBottom: 10, gap: 6, borderBottomWidth: 1, borderBottomColor: c.border }}>
@@ -180,7 +184,7 @@ export function WorkspaceHeader({ workspace: w, theme, compact, now, onSettings,
     <Text accessibilityLiveRegion="polite" style={[t.meta, { color: c.foregroundMuted, marginTop: 2 }]}>
       {parts.map((part, i) => <Text key={part.text} style={toneOf(part.tone) ? { color: toneOf(part.tone), fontWeight: "600" } : { color: c.foreground }}>{i ? <Text style={{ color: c.foregroundMuted, fontWeight: "400" }}>{" · "}</Text> : null}{part.text}</Text>)}
     </Text>
-    <StackBar workspace={w} theme={theme} onOpen={compact ? undefined : onOpenPr} />
+    {progress}
     {tail}
   </View>;
 }

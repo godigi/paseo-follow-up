@@ -39,6 +39,7 @@ import { AboutBlock, WorkspaceHeader } from "./header";
 import { LinksBlock } from "./links-block";
 import { memoOnWorkspace } from "./memo-slice";
 import { WorkTabs, useWorkTab } from "./work-tabs";
+import { useViewSection } from "./view-section";
 import { PanelMore } from "./panel-menu";
 import { openRowChat, type StepOpeners } from "./open-steps";
 import type { HomeSources } from "./home-data";
@@ -67,6 +68,9 @@ export { overviewKey, workspaceKey };
 
 // The work card's tabs and the links redraw only when what they read changes (invariant 196): a new question or a
 // moved updatedAt redraws Needs you, never every PR row.
+/** One column's order (phones, the side panel, narrow tabs): what needs you, then the agent, then the work. */
+const ONE_COLUMN: readonly CardKey[] = ["shipped", "needs", "pointed", "agent", "messages", "questions", "shown", "work", "extras"];
+
 const PrsTab = memoOnWorkspace(StacksCard, ["questions", "updatedAt", "obligations"]);
 const TasksTab = memoOnWorkspace(TasksCard, ["updatedAt", "prActions"]);
 const Links = memoOnWorkspace(LinksBlock, ["questions", "updatedAt", "prs", "obligations", "batches", "prActions"]);
@@ -552,13 +556,29 @@ more={more} />;
     links: multi ? <>{guard("about", <AboutBlock workspace={w} theme={theme} openAgent={openAgent} />)}{guard("links", <Links workspace={w} theme={theme} compact={compact} />)}</> : null,
     work, history: null, extras,
   };
-  const one = <>{shipped}{needs}{pointedCards}{agentCard}{messages}{questions}{shownCards}{work}{extras}</>;
+  // "Open this workspace's view at a section" (openViewAt, client/view-section.ts): each section's wrapper reports its
+  // place in its scroll view, and a pending target scrolls there once drawn (the work card shows the named tab too).
+  const [target, targetDone] = useViewSection(w.id);
+  const placed = useRef<Partial<Record<CardKey, number>>>({});
+  const columnRefs = useRef<Record<number, { scrollTo?: (o: { y: number; animated?: boolean }) => void } | null>>({});
+  const showTarget = () => {
+    if (!target) return;
+    const y = placed.current[target.section];
+    if (y === undefined) return;
+    if (target.section === "work" && target.tab && target.tab !== tab) setTab(target.tab);
+    const scroller = multi ? columnRefs.current[regionColumn(REGIONS[target.section], lay.columns)] : scrollRef.current as { scrollTo?: (o: { y: number; animated?: boolean }) => void } | null;
+    scroller?.scrollTo?.({ y: Math.max(0, y - 8), animated: true });
+    targetDone();
+  };
+  useEffect(showTarget, [target, multi]); // eslint-disable-line react-hooks/exhaustive-deps
+  const section = (k: CardKey) => nodes[k] ? <View key={k} onLayout={e => { placed.current[k] = e.nativeEvent.layout.y; if (target?.section === k) showTarget(); }}>{nodes[k]}</View> : null;
+  const one = <>{ONE_COLUMN.map(section)}</>;
   const widths = columnWidths(width);
   const columns = multi ? Array.from({ length: lay.columns }, (_, col) => {
     const keys = (Object.keys(REGIONS) as CardKey[]).filter(k => regionColumn(REGIONS[k], lay.columns) === col);
     const fixed = col === 0 ? null : lay.columns === 3 && col === 1 ? widths.chat : widths.side;
     return <View key={col} testID={`follow-up-column-${col}`} style={[{ minWidth: 0, minHeight: 0 }, fixed ? { width: fixed, flexShrink: 0, borderLeftWidth: 1, borderLeftColor: theme.colors.border } : { flex: 1 }]}>
-      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 20 }}>{keys.map(k => nodes[k] ? <View key={k}>{nodes[k]}</View> : null)}</ScrollView>
+      <ScrollView ref={(r: unknown) => { columnRefs.current[col] = r as never; }} style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 20 }}>{keys.map(section)}</ScrollView>
     </View>;
   }) : null;
   const wideHeader = multi ? <WorkspaceHeader workspace={w} theme={theme} compact={compact} now={now} onSettings={openSettings} onRefresh={() => update.mutate()} refreshing={update.isPending} onAuto={next => auto.mutate(next)} autoPending={auto.isPending} notice={loadError ?? null} onOpenPr={openPr}

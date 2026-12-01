@@ -60,11 +60,11 @@ The design is §5 of the Linked items design; the rules below are what the code 
 - **Direct links** (`client/links-block.tsx`, invariant 196): the spec and each open linked item open their page in
   one click, never through a menu or the sheet (`directLinks`, `shared/linked-display.ts`: the spec first, then open
   items newest first). The wide workspace view lists them as rows at the top of its work column ("Spec and linked",
-  `LinksBlock`, at most `DIRECT_MAX.rows`); the side panel, phones, Home's detail pane and Catch up show them as one
-  wrapping line of chips under the Summary (`LinksStrip`, at most `DIRECT_MAX.chips`, one fewer on phones), never in
-  the 44px bar. Past the cap, "Show N more" (or "+N") opens the Linked sheet; the pencil (or Edit) opens it to add,
-  remove or edit the spec link. With no spec and nothing linked the strip draws nothing and the block says so in one
-  line. `linkedChip` (a mark and a count per kind) stays the sheet's summary model.
+  `LinksBlock`, at most `DIRECT_MAX.rows`); the side panel, phones, Home's detail pane and Catch up collapse them to
+  one line under the Summary (`LinksStrip`): the spec as one chip that opens it, then "N linked", which opens the
+  Linked sheet (each item, add, remove, Edit spec), never in the 44px bar. Past the block's cap, "Show N more" opens the
+  sheet; the pencil opens it to add, remove or edit the spec link (in the strip, only while nothing is linked). With no
+  spec and nothing linked the strip draws nothing and the block says so in one line. `linkedChip` (a mark and a count per kind) stays the sheet's summary model.
 - **The sheet** (`LinkedSheet`, a host `Modal` titled "Linked"):
   - One field, "Filter, or paste a link or key". Typing filters. A key or URL not in the list becomes a "+ Add …" row
     (`pasteToAdd`), and Enter adds it through `follow.set-linked-items`. The server's refusal shows inline under the

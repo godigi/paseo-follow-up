@@ -106,7 +106,8 @@ Nothing polls while the app is hidden.
 | `client/panel.tsx` | The workspace view (`WorkspaceView`) and its two panels: this workspace only. In more than one column every card sits in its region's column (`REGIONS`), each column scrolling on its own; nothing is measured to place a card, so a card that changes height (a question picked or closed) redraws only itself (invariants 149 and 196, `tests/card-resize.test.ts`). |
 | `client/work-tabs.tsx` | Pull requests, Tasks and Activity as one card with three tabs (`WorkTabs`): one tab's body is built at a time, each its own `Card` drawn in tab mode (`CardInTab`, `client/kit.tsx`). The picked tab is kept for the app session (`useWorkTab`). |
 | `client/memo-slice.tsx` | `memoOnWorkspace(Card, ignore)`: a card that redraws only when the workspace fields it reads change (shallow, minus `ignore`), its other props by identity, functions ignored. The work tabs and the links use it (invariant 196). |
-| `client/links-block.tsx` | The spec and linked items as direct links, one click each (`directLinks`, `shared/linked-display.ts`): `LinksBlock`, rows at the top of the wide view's work column, and `LinksStrip`, one wrapping line of chips under the header (side panel, phone, Home's pane, Catch up). Past `DIRECT_MAX`, Show N more opens the Linked sheet. |
+| `client/links-block.tsx` | The spec and linked items as direct links, one click each (`directLinks`, `shared/linked-display.ts`): `LinksBlock`, rows at the top of the wide view's work column, and `LinksStrip`, one line under the header (side panel, phone, Home's pane, Catch up): Spec, then "N linked" opening the Linked sheet. Past `DIRECT_MAX.rows`, the block's Show N more opens the sheet. |
+| `client/view-section.ts` | `openViewAt` / `requestViewSection` / `useViewSection`: open a workspace's view at a section (a `REGIONS` key, and a work tab), the one entry timeline items and the daily brief call. |
 | `client/fold.tsx` | The one fold (panel-sections-fold): `useFold` (open or closed per device, per section) and `FoldButton` (the header button with its expanded state), used by every panel section (`Card`'s `fold`, Your questions) and settings' `Disclosure`. Section ids are `PANEL_FOLDS` (`shared/settings-nav.ts`). |
 | `client/recovery-actions.ts` | The Recovery block's one primary action per state (`recovery-offers-one-primary-action`): Retry recovery after a failure, Run recovery (or Run queued recovery) otherwise, plus Open recovery agent when an agent exists. |
 | `client/large.tsx` | The retired larger view's screen id, redirecting to the workspace and its view tab. |
@@ -307,7 +308,15 @@ Messages card and its preview); the PR and question sheets open once the read la
 
 In one column the order is Shipped, Needs you, the agent card, Messages to the agent, Your questions, what agents show
 (cards; [cards](cards.md#in-the-view)), the work card (Pull requests, Tasks, Activity as tabs, `client/work-tabs.tsx`),
-then Agent and recovery; the spec and linked items are one line of chips under the header (`LinksStrip`).
+then Agent and recovery. The head above them is short: the Summary, one line of links (`LinksStrip`: Spec, "N
+linked"), the status line, then the stack bar with Refresh and Auto-send on its row ("Checked …" is Refresh's label, in
+words only when stale or GitHub is off), then the agent's next step.
+
+**Open at a section** (`client/view-section.ts`): `openViewAt(open, workspaceId, { section, tab? })` is the one entry
+for "open this workspace's view at <section>" (a `CardKey` of `REGIONS`; with `section: "work"`, the tab to show). It
+records the target, then calls the host's opener; the view, on screen already or once it draws, scrolls that section's
+column (or its one column) to it and clears the target. Timeline items and the daily brief call it; nothing scrolls the
+view its own way.
 
 In more columns (invariant 196, `fixed-regions`) every card has one region, whatever is open, answered or loading
 (`REGIONS`, `shared/workspace-layout.ts`), and each column scrolls on its own under a two-line head (the title with
