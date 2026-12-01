@@ -4266,8 +4266,10 @@ async function newShots({ shoot, call, out, home, billing }) {
   // the record settles the clock runs at rate 1 from where it is; then it crawls again from where it got to.
   const fakeNow = async () => { const c = JSON.parse(await fs.readFile(clockFile, "utf8")); return Math.round(c.fake + (Date.now() - c.real) * c.rate); };
   const realSpeed = async run => { await setDaemonClock(await fakeNow(), 1); try { return await run(); } finally { await setDaemonClock(await fakeNow()); } };
-  // The record's own heading: "Started <title>", never the list's "Started from here" header beside it.
-  const startedLine = page => dialog(page).getByText(/^Started (?!from here$)/).first();
+  // The record's own heading, by its whole text: "Starting <title>", then "Started <title>". A /^Started / pattern
+  // also matches the "Started from here" list and its parent (whose text runs on past the header), so it passed
+  // while the dispatch was still starting (2026-12-01).
+  const recordLine = (page, verb, title) => dialog(page).getByText(`${verb} ${title}`, { exact: true }).first();
   const startWords = async (page, vp, words, action = /^Create PR/) => {
     // A worktree-failure shot saves a base that doesn't exist; a shot that died before clearing it must not fail the rest.
     if (project("app")) await call("follow.set-dispatch-settings", { bases: { [project("app").id]: null } });
@@ -4338,12 +4340,13 @@ async function newShots({ shoot, call, out, home, billing }) {
       await dialog(page).getByText("Follow-up then adds its usual workspace instructions.").waitFor(); });
     // A dispatch: its steps, then created (Open workspace, Undo), from the developer's words (a new workspace each time).
     await shoot(name("created"), vp, theme, async page => {
-      const action = await startWords(page, vp, `Add a CSV export to the audit log page (${++n}).`);
+      const title = `Add a CSV export to the audit log page (${++n})`;
+      const action = await startWords(page, vp, `${title}.`);
       await realSpeed(async () => {
         await primary(page, action).click();
-        await dialog(page).getByText(/^(Starting|Started) (?!from here$)/).first().waitFor();
+        await recordLine(page, "Starting", title).or(recordLine(page, "Started", title)).first().waitFor();
         await shoot.now(name("dispatching"), page, theme);
-        await startedLine(page).waitFor({ timeout: DISPATCH_WAIT });
+        await recordLine(page, "Started", title).waitFor({ timeout: DISPATCH_WAIT });
       });
       check(`${device} ${theme}: created offers Undo`, await primary(page, /^Undo/).count() > 0);
     });
