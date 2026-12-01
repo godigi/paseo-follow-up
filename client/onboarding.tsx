@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { onboardingKey, useInstalledVersion } from "./install-scope";
 import { openLink } from "./open-link";
 import { usePagedList } from "./paged-list";
 import { Animated, Easing, Platform, View, type ViewStyle, type ScrollView as NativeScrollView } from "react-native";
@@ -30,13 +31,14 @@ import { closeSetup, setupSession, useSetupSession } from "./setup-ui";
  * saves which step it's on, so a reload resumes there.
  */
 
-export const onboardingKey = ["follow-up", "onboarding"];
+export { onboardingKey };
 const checksKey = ["follow-up", "onboarding-checks"];
 const followKey = ["follow-up", "follow-settings"];
 
-/** The server's view of setup. Read once per Home mount (no polling) and refreshed after each action. */
+/** The server's view of setup. Read once per installed version (no polling, invariant 198) and refreshed after each action. */
 export function useOnboarding() {
   const read = useRpc(onboardingRpc);
+  useInstalledVersion();
   return useQuery({ queryKey: onboardingKey, queryFn: () => read({}), staleTime: Infinity, retry: 1 });
 }
 

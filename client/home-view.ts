@@ -1,4 +1,5 @@
 import type { DispatchRecord } from "../shared/dispatch";
+import { reportInstalledVersion } from "./install-scope";
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import type { ImageUpload } from "../shared/images";
 import { contextAskRpc, contextListRpc, questionActionRpc, dispatchRecordsRpc, homeFeed, queueNeedsSchema, overseerAskRpc, overseerRestartRpc, overseerStartRpc, overseerStatusRpc, prioritiesRpc, prStatsSettingsRpc, rankNowRpc, rankStatusRpc, usageRpc } from "../shared/contracts";
@@ -155,6 +156,7 @@ export function createHomeExtras(client: PluginClientContext) {
   const home = openFeed(client, homeFeed, {}, {
     event: event => {
       if (stopped) return;
+      reportInstalledVersion(event.version);
       priorities = event.priorities; rank = event.rank; overseer = event.overseer;
       if (event.context) setContext(event.context);
       if (event.dispatches) dispatches = event.dispatches;

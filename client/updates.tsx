@@ -19,12 +19,14 @@ import { Disclosure } from "./settings-shell";
 import { withAlpha } from "./theme";
 import { OptionCard } from "./questions";
 import { ReleaseNotesSheet, VersionNotes, releaseNotesKey, updatesKey } from "./release-notes";
+import { useInstalledVersion } from "./install-scope";
 
 export { updatesKey };
 
 /** The server's updates view. Reading it never asks the registry; `check` does (rate-limited on the server). */
 export function useUpdates(check?: "settings") {
   const read = useRpc(updatesRpc);
+  useInstalledVersion();
   return useQuery({ queryKey: updatesKey, queryFn: () => read(check ? { check } : {}), staleTime: 60_000,
     // While installing, the plugin reloads under us: keep asking every few seconds until it's back.
     refetchInterval: q => { const k = (q.state.data as UpdatesView | undefined)?.phase.kind; return k === "installing" || k === "checking" ? 3000 : false; } });

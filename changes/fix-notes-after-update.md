@@ -1,0 +1,1 @@
+- After an update, What's new shows the new version's notes and opens by itself, without reloading the app.

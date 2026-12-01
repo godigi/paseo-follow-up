@@ -12,6 +12,7 @@ import { deviceStorage, viewStatus } from "../shared/settings-nav";
 import { useViewVersion } from "./view-store";
 import { Button, text, type Theme } from "./kit";
 import { useOnboarding } from "./onboarding";
+import { releaseNotesKey, updatesKey, useInstalledVersion } from "./install-scope";
 import { useReducedMotion } from "./motion";
 import { NOTES_SCROLL_ATTR, notesScrollbarCss } from "../shared/notes-scrollbar";
 import { ImageViewer, ImageViewerContext, refocus, useImageViewer, type ViewedImage } from "./image-viewer";
@@ -19,14 +20,13 @@ import { ImageViewer, ImageViewerContext, refocus, useImageViewer, type ViewedIm
 /**
  * Release notes on the client: What's new, one scroll of every stable version's notes, shown after an update and from
  * Home's version line and Settings. The notes come from the installed package's CHANGELOG.md through
- * `follow.release-notes`, read once per app session.
+ * `follow.release-notes`, read once per installed version (invariant 198, `client/install-scope.ts`).
  */
 
-export const releaseNotesKey = ["follow-up", "release-notes"];
-/** The updater's view (`client/updates.tsx` reads it); here only for its pending notes. */
-export const updatesKey = ["follow-up", "updates"];
+export { releaseNotesKey, updatesKey };
 export function useReleaseNotes() {
   const read = useRpc(releaseNotesRpc);
+  useInstalledVersion();
   return useQuery({ queryKey: releaseNotesKey, queryFn: () => read({}), staleTime: Infinity, retry: 1 });
 }
 
@@ -281,7 +281,8 @@ export function WhatsNewGate({ surface, theme, compact }: { surface: string; the
   const owner = useSyncExternalStore(subscribeClaim, claimVersion, claimVersion);
   const seen = useRpc(whatsNewSeenRpc); const cache = useQueryClient();
   const pending = usePendingNotes();
-  const [closed, setClosed] = useState(false);
+  // Closed for one version: after a live update the new version's notes open again (invariant 198).
+  const [closedFor, setClosedFor] = useState<string | null>(null);
   const view = query.data;
   const viewVersion = useViewVersion();
   const decision = useMemo(() => {
@@ -294,9 +295,9 @@ export function WhatsNewGate({ surface, theme, compact }: { surface: string; the
     if (claimedBy == null) { claimedBy = surface; listeners.forEach(l => l()); }
   }, [decision, view, surface]);
   useEffect(() => () => { if (claimedBy === surface) { claimedBy = null; listeners.forEach(l => l()); } }, [surface]);
-  if (!view || !decision?.show || owner !== surface || closed) return null;
+  if (!view || !decision?.show || owner !== surface || closedFor === view.version) return null;
   const close = () => {
-    deviceStorage.set(LAST_SEEN_KEY, view.version); setClosed(true);
+    deviceStorage.set(LAST_SEEN_KEY, view.version); setClosedFor(view.version);
     void seen({ version: view.version }).then(v => cache.setQueryData(releaseNotesKey, v), () => undefined);
   };
   return <WhatsNewSheet open name={view.name} feed={notesFeed(view.notes, view.version, pending)} releases={view.releases} theme={theme} compact={compact} onClose={close} />;

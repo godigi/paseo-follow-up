@@ -508,6 +508,8 @@ export const homeFeed = subscription("follow.home-feed", z.object({}), z.object(
   queue: queueNeedsSchema.optional(),
   /** Each workspace's first live Compass note as one line (Home rows, Catch up); absent from an older worker. */
   compass: compassLinesSchema.optional(),
+  /** The installed version, so a reconnected or reloaded app refetches what it read for the old one (invariant 198). */
+  version: z.string().max(64).optional(),
 }));
 export const displayFeed = subscription("follow.display-feed", z.object({}), z.object({ status: z.string(), revision: z.string().optional(), values: z.unknown().optional() }));
 /**
