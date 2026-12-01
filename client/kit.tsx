@@ -197,7 +197,8 @@ export type CardTone = "plain" | "attention" | "success";
  * count and `summary`. Controls in `right` (search, tabs) sit outside the button and show only while open.
  */
 /** True inside a work tab (client/work-tabs.tsx): a Card draws its body and its own controls, never its title or fold. */
-export const CardInTab = createContext(false);
+/** Inside a work tab (client/work-tabs.tsx): `"bar"` when the card's own controls (one icon) sit in the tab bar's free end. */
+export const CardInTab = createContext<boolean | "bar">(false);
 
 export function Card({ theme, icon, title, tone = "plain", count, right, children, compact = false, style, search, fold, hint }: {
   theme: Theme; icon: string | PluginSvgIcon; title: string; tone?: CardTone; count?: string | number; right?: ReactNode; children: ReactNode; compact?: boolean; style?: StyleProp<ViewStyle>; search?: ReactNode;
@@ -208,7 +209,7 @@ export function Card({ theme, icon, title, tone = "plain", count, right, childre
   const c = theme.colors;
   const tabbed = useContext(CardInTab);
   const state = useFold(fold && !tabbed ? PANEL_FOLDS[fold.id] : null, fold?.defaultOpen ?? true);
-  const open = tabbed || !fold || state.open;
+  const open = !!tabbed || !fold || state.open;
   const [hintOpen, setHintOpen] = useState(false);
   const help = useHint(setHintOpen);
   const accent = tone === "attention" ? c.statusWarning : tone === "success" ? c.statusSuccess : null;
@@ -244,7 +245,8 @@ export function Card({ theme, icon, title, tone = "plain", count, right, childre
   }
   // In a tab (client/work-tabs.tsx) the tab names the card and is its fold: no title, no fold, only its own controls.
   if (tabbed) return <View {...({ dataSet: { pagedTop: "1" } } as object)} style={style}>
-    {search ? <View style={[row, pad]}>{search}</View> : right ? <View style={[row, pad, { justifyContent: "flex-end" }]}>{right}</View> : null}
+    {search ? <View style={[row, pad]}>{search}</View> : right && tabbed === "bar" ? <View style={{ position: "absolute", top: -(compact ? 44 : 36) - 1, right: compact ? 10 : 8, height: compact ? 44 : 36, flexDirection: "row", alignItems: "center", zIndex: 1 }}>{right}</View>
+      : right ? <View style={[row, pad, { justifyContent: "flex-end" }]}>{right}</View> : null}
     {children}
   </View>;
   // dataSet: a paged list inside turns its page back to this card's header (client/paged-list.tsx, toListStart).

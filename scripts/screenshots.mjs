@@ -1167,7 +1167,7 @@ const V2_STATES = [
       rpc("follow.link-item", { ref: "https://example.com/acme/issues/ACME-431", title: "ACME-431 · Retry state survives deploys", why: "What Q1 decides" }),
       rpc("follow.link-item", { ref: "https://example.slack.com/archives/C0PAYMENTS/p1772614800000200", title: "#support-payments: charged twice on retry?", why: "Where support raised it" }),
       rpc("follow.link-item", { ref: "https://docs.acme.dev/payments/data-model", title: "Payments data model", why: "The tables a retry touches" }),
-      rpc("follow.ask-question", { title: "Where should retry state live while a payment waits for its next attempt?", question: V2_BODY, mode: "stop",
+      rpc("follow.ask-question", { title: "Where should retry state live while a payment waits for its next attempt?", question: V2_BODY,
         background: "Support's runbook assumes an agent can see a payment's retry state in the admin panel. Writes to `payment_attempts` run at 18 ms p95 today; the on-call asked that nothing add more than 5 ms to that path before the Dec 12 freeze.",
         links: [{ label: "Payments data model", url: "https://docs.acme.dev/payments/data-model" }, { label: "ACME-431", url: "https://example.com/acme/issues/ACME-431" }], pr: "acme/storefront#2146",
         options: [
@@ -6183,7 +6183,8 @@ async function viewV2Shots({ shoot, seeded }) {
       await shoot(`v2-tab-${width}-${theme}`, { width, height: 900 }, theme, async page => {
         await page.setViewportSize({ width, height: 900 });
         const v = await openTab(page);
-        for (const col of [0, 1, 2]) await v.locator(`[data-testid="follow-up-column-${col}"]`).first().waitFor({ timeout: 30_000 });
+        // 1440 leaves the tab 1120 px beside the sidebar (three columns); 1280 leaves 960 (two).
+        for (const col of width >= 1440 ? [0, 1, 2] : [0, 1]) await v.locator(`[data-testid="follow-up-column-${col}"]`).first().waitFor({ timeout: 30_000 });
         const send = v.getByRole("button", { name: /^Send your Q1 answer/ }).first();
         await send.waitFor({ timeout: 30_000 });
         const box = await send.boundingBox();
@@ -9114,7 +9115,7 @@ try {
     await fs.rename(join(bin, "gh"), join(bin, "gh-fixture"));
     await fs.writeFile(join(bin, "gh"), `#!/bin/sh\nif [ "$1" = api ] && [ "$2" = user ]; then echo '{"login":"alice-example"}'; exit 0; fi\nexec ${JSON.stringify(join(bin, "gh-fixture"))} "$@"\n`); await fs.chmod(join(bin, "gh"), 0o700);
   }
-  github = await fakeGithub({ dir: root, gh: join(bin, "gh"), ...(only.includes("pr-now") ? { owners: ["example", "acme"] } : {}), ...(variant?.gh ? { handle: ({ path }) => path === "user" ? { status: 200, body: { login: "alice-example" } } : null } : {}) });
+  github = await fakeGithub({ dir: root, gh: join(bin, "gh"), ...(only.includes("pr-now") || only.includes("view-v2") ? { owners: ["example", "acme"] } : {}), ...(variant?.gh ? { handle: ({ path }) => path === "user" ? { status: 200, body: { login: "alice-example" } } : null } : {}) });
   if (variant?.gh) await fs.writeFile(join(root, "gh-auth"), `#!/bin/sh\n[ "$1" = auth ] && [ "$2" = token ] && echo fixture-token-example && exit 0\nexit 1\n`);
   // No mcpproxy for a stranger: harnessEnv's stub, which exits like a missing tool.
   const noMcpproxy = !!variant;

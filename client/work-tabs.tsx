@@ -36,7 +36,7 @@ export function WorkTabs({ workspace: w, theme, compact, tab, onTab, body }: {
   const c = theme.colors; const t = text(c, compact);
   const labels = workTabLabels(w);
   return <View testID="follow-up-work-tabs" style={[{ marginHorizontal: compact ? 16 : 12, marginTop: 12, borderRadius: 8, overflow: "hidden", backgroundColor: c.surface0 }, raised(c)]}>
-    <View accessibilityRole="tablist" style={{ flexDirection: "row", flexWrap: "wrap", paddingHorizontal: compact ? 6 : 4, borderBottomWidth: 1, borderBottomColor: c.border }}>
+    <View accessibilityRole="tablist" style={{ flexDirection: "row", flexWrap: "wrap", paddingHorizontal: compact ? 6 : 4, paddingRight: tab === "prs" ? (compact ? 52 : 40) : undefined, borderBottomWidth: 1, borderBottomColor: c.border }}>
       {WORK_TABS.map(k => {
         const on = k === tab; const { label, count } = labels[k];
         return <Pressable key={k} accessibilityRole="tab" aria-selected={on} accessibilityState={{ selected: on }} accessibilityLabel={count ? `${label}, ${count} open` : label} onPress={() => onTab(k)}
@@ -47,6 +47,7 @@ export function WorkTabs({ workspace: w, theme, compact, tab, onTab, body }: {
         </Pressable>;
       })}
     </View>
-    <CardInTab.Provider value={true}>{body(tab)}</CardInTab.Provider>
+    {/* Pull requests' one control (search) sits at the bar's free end instead of taking a row of its own. */}
+    <CardInTab.Provider value={tab === "prs" ? "bar" : true}>{body(tab)}</CardInTab.Provider>
   </View>;
 }

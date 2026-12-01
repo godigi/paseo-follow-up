@@ -526,7 +526,7 @@ more={more} />;
   const foldsKey = foldsVersion ?? String(Math.random());
   const hasTasks = followUpObligations(w).length > 0;
   const tabBody = (k: "prs" | "tasks" | "activity") => k === "prs"
-    ? guard("stacks", <PrsTab foldsKey={foldsKey} workspace={w} theme={theme} compact={compact} open={isOpen} toggle={toggle} onOpen={openPr} wide={multi} />)
+    ? guard("stacks", <PrsTab foldsKey={foldsKey} workspace={w} theme={theme} compact={compact} open={isOpen} toggle={toggle} onOpen={openPr} wide={lay.tier === "roomy"} />)
     : k === "tasks" ? hasTasks ? guard("tasks", <TasksTab foldsKey={foldsKey} workspace={w} theme={theme} compact={compact} open={isOpen} toggle={toggle} onOpenQuestion={setQuestion} openAgent={openAgent} onShowActivity={() => setTab("activity")} now={now} />)
       : <Text style={[text(theme.colors).meta, { padding: 12 }]}>No tasks yet. The main agent records what it still has to do here.</Text>
     : guard("activity", <ActivityCard workspace={w} theme={theme} compact={compact} now={now} open={isOpen} toggle={toggle} onOpenQuestion={(id, q) => { setOldQuestion(q ?? null); setQuestion(id); }} />);

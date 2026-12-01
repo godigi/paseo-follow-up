@@ -206,5 +206,5 @@ test("placement: the Spec chip left the title row for the references line, on ph
   const home = await readFile("client/home.tsx", "utf8");
   assert.match(home, /<LinksStrip/, "Home's detail pane shows the same strip");
   const panel = await readFile("client/panel.tsx", "utf8");
-  assert.match(panel, /<LinksBlock workspace=\{w\}/, "the wide view lists the spec and each linked item in its work column (invariant 196)");
+  assert.match(panel, /memoOnWorkspace\(LinksBlock,/); assert.match(panel, /<Links workspace=\{w\}/, "the wide view lists the spec and each linked item in its work column (invariant 196)");
 });

@@ -77,7 +77,7 @@ test("the phone's Follow-up tab on a busy workspace renders under the phone's ru
   const cases: [string, () => void][] = [["the tab", () => {}], ["the spec sheet", () => writeKept(`${kept}:spec`, true, false)]];
   for (const q of w.questions.slice(0, 20)) cases.push([`question ${q.id}`, () => writeKept(`${kept}:question`, q.id, null)]);
   for (const p of w.prs.slice(-6)) for (const intent of [null, "merge", "reviewers"]) cases.push([`PR ${p.key} ${intent}`, () => writeKept(`${kept}:sheet`, { key: p.key, intent }, null)]);
-  for (const open of [null, { open: { includes: () => true, filter: () => [] } }]) {
+  for (const open of [null, { open: { includes: () => true, filter: () => [], join: () => "all" } }]) {
     native.tabState.override = open;
     for (const [name, setup] of cases) {
       forgetKept(); setup();
