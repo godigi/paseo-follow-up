@@ -18,6 +18,7 @@ export type QueueNeeds = z.infer<typeof queueNeedsSchema>;
 const NO_QUEUE: QueueNeeds = { needs: [], timeZone: "UTC", revision: "" };
 import { onVisible, whileVisible } from "./visibility";
 import { createWebSearchFocus } from "./search-focus";
+import { createFilterStep } from "../shared/search-focus";
 import type { ContextRequest } from "../shared/catch-up";
 
 /**
@@ -109,6 +110,7 @@ export function createHomeExtras(client: PluginClientContext) {
   };
   const searchFocus = createWebSearchFocus();
   const offSearchFocus = searchFocus.install();
+  const filterStep = createFilterStep();
   const offVisible = onVisible(() => { for (const r of runs) void r(); });
   const together = (stops: (() => void)[]) => () => { for (const s of stops) s(); };
   const readRank = async () => {
@@ -325,6 +327,8 @@ export function createHomeExtras(client: PluginClientContext) {
      * key, ⌘K "Follow-up: Search" and `/` ask it; the search field on screen takes it (client/search-focus.ts).
      */
     searchFocus,
+    /** The search key's first stop, the sidebar view's filter (the-search-key-tries-the-sidebar-filter-first). */
+    filterStep,
     /** Calls `listener` when an agent's status, attention or permissions change (see above). */
     onActivity(listener: () => void) { activity.add(listener); return () => { activity.delete(listener); }; },
     /** Each update Paseo sends about one agent (null when it's removed). */

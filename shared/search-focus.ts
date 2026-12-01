@@ -61,8 +61,11 @@ export function createSearchFocus(now: () => number = Date.now) {
     return took;
   };
   return {
-    /** Asks for the caret in the shown search field; true when it is there now. It keeps asking until `cancel()`. */
-    request(): boolean { want = true; landed = false; retaken = false; ahead = ""; askedAt = now(); return deliver(); },
+    /**
+     * Asks for the caret in the shown search field; true when it is there now. It keeps asking until `cancel()`.
+     * `carry`: text for the search, put in when the caret lands (the sidebar filter's query on the key's second press).
+     */
+    request(carry = ""): boolean { want = true; landed = false; retaken = false; ahead = carry; askedAt = now(); return deliver(); },
     /** A Home search field is on screen (so a request needs no navigation). */
     shown: () => target() !== null,
     /** A request is waiting for the developer to act. */
@@ -101,3 +104,32 @@ export function createSearchFocus(now: () => number = Date.now) {
   };
 }
 export type SearchFocus = ReturnType<typeof createSearchFocus>;
+
+/** The sidebar view's "Filter workspaces" field, as the search key's first stop sees it. */
+export type FilterStepField = FocusField & { query(): string };
+export type FilterStep = { to: "filter" } | { to: "home"; carry: string };
+
+/**
+ * The search key's first stop (the-search-key-tries-the-sidebar-filter-first). With Follow-up's sidebar view on screen
+ * the key puts the caret in its filter; pressed with the caret already there it goes on to Home's search, carrying the
+ * filter's text. No sidebar view on screen (none mounted, the sidebar collapsed, a dialog over it): Home's search at
+ * once, as before. Pure: client/search-focus.ts registers the field, client/search-key.ts presses.
+ */
+export function createFilterStep() {
+  const fields: FilterStepField[] = [];
+  const target = () => { for (let i = fields.length - 1; i >= 0; i--) if (fields[i].shown()) return fields[i]; return null; };
+  return {
+    register(field: FilterStepField): () => void {
+      fields.push(field);
+      return () => { const i = fields.indexOf(field); if (i >= 0) fields.splice(i, 1); };
+    },
+    press(): FilterStep {
+      const field = target();
+      if (!field || field.covered?.()) return { to: "home", carry: "" };
+      if (field.focused()) return { to: "home", carry: field.query().trim() };
+      field.focus();
+      return field.focused() ? { to: "filter" } : { to: "home", carry: "" };
+    },
+  };
+}
+export type FilterStepOwner = ReturnType<typeof createFilterStep>;

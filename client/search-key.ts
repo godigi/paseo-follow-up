@@ -3,7 +3,7 @@ import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { isDesktopApp, isMac, matchesShortcut, newShortcutPreset, searchShortcutOf, shortcutLabel, type KeyEventLike, type NewShortcut, type SearchShortcut } from "../shared/search-key";
 import { displayValues, subscribeDisplay } from "./display";
 import { requestSearch } from "./search-focus";
-import type { SearchFocus } from "../shared/search-focus";
+import type { FilterStepOwner, SearchFocus } from "../shared/search-focus";
 
 type DomKey = KeyEventLike & { target?: { closest?(selector: string): unknown } | null; preventDefault(): void; stopPropagation(): void };
 
@@ -54,9 +54,9 @@ export type NewKey = ReturnType<typeof createNewKey>;
  * only, in the capture phase so it works with focus in a text field (it's a chord, like ⌘K). On a match it opens Home
  * (or stays there) and asks Home's search for the cursor; anything else passes through untouched. The key is the
  * Display setting `search_shortcut`, read once at start and then from the Display feed or poll. Inside a code editor
- * the key stays the editor's (EDITOR_SELECTOR). New from anywhere (`extra`) is matched by the same listener.
+ * the key stays the editor's (EDITOR_SELECTOR). With the sidebar view on screen its filter is the first stop (`filter`). New from anywhere (`extra`) is matched by the same listener.
  */
-export function installSearchShortcut(client: PluginClientContext, key: SearchKey, open: { screenId: string; focus: SearchFocus }, extra?: { key: NewKey; open: () => void }): () => void {
+export function installSearchShortcut(client: PluginClientContext, key: SearchKey, open: { screenId: string; focus: SearchFocus; filter?: FilterStepOwner }, extra?: { key: NewKey; open: () => void }): () => void {
   const win = globalThis as Win;
   const doc = win.document;
   if (Platform.OS !== "web" || !doc) return () => undefined;
@@ -71,9 +71,13 @@ export function installSearchShortcut(client: PluginClientContext, key: SearchKe
     if (extra && matchesShortcut(e, extra.key.preset(), mac) && !e.target?.closest?.(EDITOR_SELECTOR)) { e.preventDefault(); e.stopPropagation(); extra.open(); return; }
     if (!matchesShortcut(e, key.preset(), mac) || e.target?.closest?.(EDITOR_SELECTOR)) return;
     e.preventDefault(); e.stopPropagation();
+    // the-search-key-tries-the-sidebar-filter-first: the sidebar view's filter on screen takes the first press; the
+    // next one (the caret already there) goes on to Home's search with the filter's text.
+    const step = open.filter?.press() ?? { to: "home", carry: "" };
+    if (step.to === "filter") return;
     // every-search-request-lands-in-the-visible-search: one request, held until the developer acts; Home opens unless
     // its search is on screen, and the search field that comes on screen takes the caret.
-    requestSearch(open.focus, () => client.openScreen({ screenId: open.screenId }));
+    requestSearch(open.focus, () => client.openScreen({ screenId: open.screenId }), step.carry);
   };
   doc.addEventListener("keydown", onKey, true);
   return () => { live = false; offDisplay(); doc.removeEventListener("keydown", onKey, true); };

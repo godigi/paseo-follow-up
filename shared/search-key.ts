@@ -118,3 +118,13 @@ export const PASEO_BOUND: readonly string[] = [
   "Ctrl+Shift+E", "Ctrl+Shift+F", "Ctrl+Shift+G", "Ctrl+Shift+P", "Ctrl+Shift+T", "Ctrl+T", "Ctrl+W", "Ctrl+Z",
   "Ctrl+[", "Ctrl+]", "Ctrl+`", "Enter", "Escape", "Shift+?", "Shift+Tab", "Space",
 ];
+
+// the-search-key-tries-the-sidebar-filter-first: the words that say what each press does, with the chosen key.
+/** Under the sidebar view's filter while it holds the caret. */
+export const filterAgainLine = (key: string) => `${key} again: search all of Home`;
+/** The sidebar filter's key chip, on hover. */
+export const filterChipTitle = (key: string) => `${key}: filter this list · ${key} again: Home's search`;
+/** Home's search chip, on hover: both steps while the sidebar view shows. */
+export const homeSearchChipTitle = (key: string, sidebarView: boolean) => sidebarView ? `${key}: the sidebar's filter first, again for Home's search · / on Home` : `${key} from anywhere · / on Home`;
+/** Settings → Keyboard → Search from anywhere. */
+export const searchShortcutHint = "Jumps to Home's search from any screen, even mid-message. With Follow-up's sidebar list showing, the first press goes to its filter and a second to Home's search. On Home, / works too.";

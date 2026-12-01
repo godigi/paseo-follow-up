@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { Platform } from "react-native";
 import { overlayOver, surfaceVisible } from "../shared/list-keys";
 import { OVERLAYS } from "./list-keys";
-import { createSearchFocus, type SearchFocus } from "../shared/search-focus";
+import { createSearchFocus, type FilterStepOwner, type SearchFocus } from "../shared/search-focus";
 
 /**
  * The web side of every-search-request-lands-in-the-visible-search (shared/search-focus.ts). A request is held until
@@ -54,7 +54,7 @@ export function createWebSearchFocus(): SearchFocus & { install(): () => void } 
   const native = <T,>(out: T) => { if (!web) focus.cancel(); return out; };
   return {
     ...focus,
-    request: () => { const took = focus.request(); if (took) native(0); return took; },
+    request: (carry?: string) => { const took = focus.request(carry); if (took) native(0); return took; },
     changed: () => native(focus.changed()),
     register: field => native(focus.register(field)),
     install() {
@@ -113,7 +113,27 @@ export function useSearchFocusField(owner: SearchFocus, ref: { current: unknown 
  * stats, the queue and the log share Home's route, and on a phone Home's route can show a row's detail, none of them
  * with the search drawn. Whichever search field then comes on screen takes the caret.
  */
-export function requestSearch(owner: SearchFocus, open: () => void): void {
-  owner.request();
+export function requestSearch(owner: SearchFocus, open: () => void, carry = ""): void {
+  owner.request(carry);
   if (!owner.shown()) open();
+}
+
+/**
+ * Registers the sidebar view's "Filter workspaces" as the search key's first stop while it is mounted
+ * (the-search-key-tries-the-sidebar-filter-first). Shown and covered as for Home's search: a collapsed sidebar or a
+ * dialog over it sends the key straight on to Home. Landing selects the query, as Home's search does.
+ */
+export function useFilterStepField(owner: FilterStepOwner | undefined, ref: { current: unknown }, query: () => string): void {
+  const queryRef = useRef(query); queryRef.current = query;
+  useEffect(() => {
+    const doc = (globalThis as Win).document;
+    if (!owner || Platform.OS !== "web" || !doc) return;
+    return owner.register({
+      shown: () => { const el = ref.current as Input | null; return !!el && surfaceVisible(el, doc); },
+      covered: () => overlayOver((doc.querySelectorAll?.(OVERLAYS) ?? []) as never, ref.current),
+      focused: () => !!ref.current && doc.activeElement === ref.current,
+      focus: () => { const el = ref.current as Input | null; el?.focus(); el?.select?.(); },
+      query: () => queryRef.current(),
+    });
+  }, [owner, ref]);
 }

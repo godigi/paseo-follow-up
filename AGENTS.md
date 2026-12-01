@@ -576,7 +576,7 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    web app binds (`PASEO_BOUND` in `shared/search-key.ts`, read from its bundles). `PASEO_BOUND` covers Paseo's latest and beta; run
    `npm run check:paseo-keys` manually when Paseo ships to keep it current. Today that is Search from anywhere,
    `search_shortcut` (⌘⇧K by default): it opens Home with the cursor in its search from any screen, even mid-message,
-   and on Home only moves the cursor (`client/search-key.ts`); inside a code editor (Paseo 0.16's CodeMirror binds
+   and on Home only moves the cursor; with the sidebar view on screen its filter comes first (invariant 190) (`client/search-key.ts`); inside a code editor (Paseo 0.16's CodeMirror binds
    Mod-/) the editor keeps the key. The ⌘K "Follow-up: Search" row and Home's search
    chip name the chosen key. Where the caret lands is invariant 116. Guarded by `tests/search-shortcut.test.ts`, `tests/agent-parity.test.ts` and
    `scripts/screenshots.mjs --only shortcut` (the key from a chat's composer, on Home, with the sidebar collapsed,
@@ -2420,6 +2420,18 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    under the native stand-in and under Hermes, on main and beta.12). Guarded by `tests/phone-tab.test.ts` (a card whose
    data its renderer can't draw becomes one line and the PR card still draws; a permission choice with no label; the whole tab of a busy fictional
    workspace, every fold open, and every sheet it keeps open, under the native stand-in).
+190. **The search key tries the sidebar filter first** (`the-search-key-tries-the-sidebar-filter-first`). With
+   Follow-up's sidebar view on screen (`surfaceVisible`, no menu or dialog over it), the search key (`search_shortcut`)
+   puts the caret in its "Filter workspaces", selecting the query; pressed with the caret already there it opens Home's
+   search (invariant 116) with the filter's text as the query (`createFilterStep`, `shared/search-focus.ts`; `carry` on
+   `request`). No sidebar view, a collapsed sidebar or a dialog over it: Home's search at once, as before. The ⌘K
+   "Follow-up: Search" row still goes straight to Home. It says so where it acts, with the chosen key and never ⌘K
+   (Paseo's Search): the filter's chip names the key, a quiet line under the focused filter reads "⌘⇧K again: search
+   all of Home" (`filterAgainLine`), Home's search chip title and Settings → Keyboard describe both steps. Phones have
+   no key: no chip, no line, nothing else changes; None removes the chip and the line. 2026-12-01, the developer
+   chose the two-step key and asked: "This should be clear to the user somehow though". Guarded by
+   `tests/sidebar-filter-key.test.ts` and `scripts/screenshots.mjs --only sidebar-filter-key`.
+
 191. **Daemon clients reach every listener** (`daemon-clients-reach-every-listener`). Every `DaemonClient` Follow-up
    builds (the worker's `openDaemon`, the standalone bridge, the update watchdog's install and move) opens its socket
    through `daemonSocketFactory` (`shared/daemon-url.mjs`): the `ws` package resolved beside Paseo's own client, given

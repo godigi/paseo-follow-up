@@ -22,7 +22,9 @@ import { Spinner } from "./motion";
 import { withAlpha, type Colors } from "./theme";
 import { focusRing, text, type Theme } from "./kit";
 import { MenuItemContent, menuGlyph, menuItemRow } from "./menu-item";
-import { useSearchFocusField } from "./search-focus";
+import { useFilterStepField, useSearchFocusField } from "./search-focus";
+import { filterAgainLine, filterChipTitle, homeSearchChipTitle } from "../shared/search-key";
+import type { FilterStepOwner } from "../shared/search-focus";
 import { useLinkedIndex } from "./linked";
 import { Field } from "./field";
 
@@ -135,7 +137,9 @@ export function useSlashToFocus(omnibox: Omnibox, enabled = true) {
  * The one query field: Home's omnibox (SearchField) and the sidebar view's filter (FilterField) are this with
  * different words. `dense` is the phone layout: a 44px field with a rounder shape and body-size text.
  */
-export function QueryField({ theme, value, onChange, placeholder, icon, dense, inputRef, slashHint, slashTitle, onSubmit, onArrow, listKeys = false, count, autoFocus = false, onEscape, onLayoutQuery, trailing, onLayout }: {
+export function QueryField({ theme, value, onChange, placeholder, icon, dense, inputRef, slashHint, slashTitle, onSubmit, onArrow, listKeys = false, count, autoFocus = false, onEscape, onLayoutQuery, trailing, onLayout, onFocusChange }: {
+  /** Hears the field taking and losing the caret (the sidebar filter's "again" line). */
+  onFocusChange?: (focused: boolean) => void;
   /** The field's own layout (Home's search: a waiting search request tries again). */
   onLayout?: () => void;
   /** A control at the field's end, before its ✕ (Home's search asking the Overseer: Add image). */
@@ -185,7 +189,7 @@ export function QueryField({ theme, value, onChange, placeholder, icon, dense, i
     <Field ref={inputRef} onLayout={onLayout} value={value} onChangeText={q => { onLayoutQuery?.(capture.current.change(q)); onChange(q); }} placeholder={placeholder} placeholderTextColor={c.foregroundMuted}
       accessibilityLabel={fullPlaceholder(placeholder)} autoFocus={autoFocus} autoCorrect={false} autoCapitalize="none" spellCheck={false} returnKeyType="go"
       {...(listKeys || onLayout ? { dataSet: { ...(listKeys ? { listKeys: "1" } : {}), ...(onLayout ? { followUpSearch: "1" } : {}) } } as object : {})}
-      onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
+      onFocus={() => { setFocused(true); onFocusChange?.(true); }} onBlur={() => { setFocused(false); onFocusChange?.(false); }}
       onSubmitEditing={onSubmit}
       // A single-line field blurs on submit by default, which dropped focus on the page after a search pick while the
       // results stayed up, so the second Enter reached nothing (the-selected-workspace-opens-with-enter).
@@ -218,16 +222,18 @@ export const searchPlaceholder = (askOn: boolean, dense: boolean): readonly stri
  * focuses it on Home either way (useSlashToFocus).
  */
 /** `onEnter`: the active result, or null when the query is empty (Home then opens its selection). */
-export function SearchField({ theme, omnibox, dense, onEnter, anywhereKey }: { theme: Theme; omnibox: Omnibox; dense: boolean; onEnter: (item: OmniboxItem | null) => void; anywhereKey?: string | null }) {
+export function SearchField({ theme, omnibox, dense, onEnter, anywhereKey, sidebarView = false }: { theme: Theme; omnibox: Omnibox; dense: boolean; onEnter: (item: OmniboxItem | null) => void; anywhereKey?: string | null;
+  /** Follow-up's sidebar view is showing, so the key's first press goes to its filter (the chip's title says both). */
+  sidebarView?: boolean }) {
   const { query, setQuery, move, inputRef, askOn } = omnibox;
   const placeholder = searchPlaceholder(askOn, dense);
   // The bar stays one line: a paste or drop lands here, and Home draws the thumbnails on their own line under it.
   if (askOn) return <ImageField model={omnibox.images} theme={theme} compact={dense} row={false} attach="inline" style={{ flex: 1, minWidth: 0 }}><QueryField theme={theme} onLayoutQuery={omnibox.setPhysical} value={query} onChange={setQuery} placeholder={placeholder} icon="Search" dense={dense} inputRef={inputRef} onLayout={omnibox.onSearchLayout} slashHint={anywhereKey || "/"}
     trailing={<AttachImageButton model={omnibox.images} theme={theme} compact={dense} label="Add image for the Overseer" />}
-    slashTitle={anywhereKey ? `${anywhereKey} from anywhere · / on Home` : "/ focuses the search"}
+    slashTitle={anywhereKey ? homeSearchChipTitle(anywhereKey, sidebarView) : "/ focuses the search"}
     onSubmit={() => { const item = omnibox.enterItem(); if (item || !query.trim()) onEnter(item ?? null); }} onArrow={move} listKeys={!query.trim()} /></ImageField>;
   return <QueryField theme={theme} onLayoutQuery={omnibox.setPhysical} value={query} onChange={setQuery} placeholder={placeholder} icon="Search" dense={dense} inputRef={inputRef} onLayout={omnibox.onSearchLayout} slashHint={anywhereKey || "/"}
-    slashTitle={anywhereKey ? `${anywhereKey} from anywhere · / on Home` : "/ focuses the search"}
+    slashTitle={anywhereKey ? homeSearchChipTitle(anywhereKey, sidebarView) : "/ focuses the search"}
     onSubmit={() => { const item = omnibox.enterItem(); if (item || !query.trim()) onEnter(item ?? null); }} onArrow={move} listKeys={!query.trim()} />;
 }
 
@@ -271,10 +277,28 @@ export function useListFilter(model: HomeModel, sources: HomeSources, aboutOvers
   const enterKey = () => overseerActive ? OVERSEER_FIRST : results?.[active]?.key ?? null;
   return { query, setQuery, setPhysical, layoutHint: layoutHint((results ?? []).flatMap(r => r.hit ? [r.hit] : [])), results, active, overseerActive, move, enterKey, inputRef };
 }
-/** "Filter workspaces": a filter icon and no key binding, so it never reads as Paseo's own Search (the Command Center, ⌘K). */
-export function FilterField({ theme, filter, dense, onEnter }: { theme: Theme; filter: ListFilter; dense: boolean; onEnter: (key: string) => void }) {
-  return <QueryField theme={theme} onLayoutQuery={filter.setPhysical} value={filter.query} onChange={filter.setQuery} placeholder={["Filter workspaces", "Filter"]} icon="ListFilter" dense={dense} inputRef={filter.inputRef} slashHint={false}
+/**
+ * "Filter workspaces": a filter icon, so it never reads as Paseo's own Search (the Command Center, ⌘K). It is the
+ * search key's first stop (the-search-key-tries-the-sidebar-filter-first), so its chip names that key (never ⌘K), and
+ * while it holds the caret `FilterAgainLine`, under the control row, says what the key does next. A phone has no key:
+ * no chip, no line.
+ */
+export function FilterField({ theme, filter, dense, onEnter, step, searchKey, onFocusChange }: { theme: Theme; filter: ListFilter; dense: boolean; onEnter: (key: string) => void;
+  /** The search key's first stop, and the key's label (null: None). */
+  step?: FilterStepOwner; searchKey?: string | null; onFocusChange?: (focused: boolean) => void }) {
+  const query = filter.query;
+  useFilterStepField(step, filter.inputRef, () => query);
+  const key = filterKey(dense, step, searchKey);
+  return <QueryField theme={theme} onLayoutQuery={filter.setPhysical} value={filter.query} onChange={filter.setQuery} placeholder={["Filter workspaces", "Filter"]} icon="ListFilter" dense={dense} inputRef={filter.inputRef}
+    slashHint={key ?? false} slashTitle={key ? filterChipTitle(key) : undefined} onFocusChange={onFocusChange}
     onSubmit={() => { const key = filter.enterKey(); if (key) onEnter(key); }} onArrow={filter.move} listKeys={!filter.query.trim()} />;
+}
+/** The key the filter names: web at desktop width only, with a key set. */
+export const filterKey = (dense: boolean, step: FilterStepOwner | undefined, searchKey: string | null | undefined): string | null => !dense && Platform.OS === "web" && step ? searchKey ?? null : null;
+/** Under the sidebar's control row while the filter holds the caret: what the search key does next. */
+export function FilterAgainLine({ theme, keyLabel, shown }: { theme: Theme; keyLabel: string | null; shown: boolean }) {
+  if (!keyLabel || !shown) return null;
+  return <Text numberOfLines={1} style={{ ...text(theme.colors, false).meta, paddingTop: 4, paddingHorizontal: 2 }}>{filterAgainLine(keyLabel)}</Text>;
 }
 
 /** Kept outside the textbox: never changes the query or adds a decision to the search flow. */
