@@ -1,2 +1,0 @@
-- Agent cards and questions you ask in chat can be turned off in Settings → Agents → Questions. Off, agents aren't given the tool or told about it.
-- Settings → Inbox & display → Show Follow-up beside the chat: turn it off to open just the chat.
