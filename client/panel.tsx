@@ -37,6 +37,7 @@ import { VersionMark } from "./updates";
 import { Reveal, Skeleton } from "./motion";
 import { AboutBlock, WorkspaceHeader } from "./header";
 import { LinksBlock } from "./links-block";
+import { memoOnWorkspace } from "./memo-slice";
 import { WorkTabs, useWorkTab } from "./work-tabs";
 import { PanelMore } from "./panel-menu";
 import { openRowChat, type StepOpeners } from "./open-steps";
@@ -63,6 +64,12 @@ import { useShownCards } from "./shown-cards";
 import { useReportTabShowing, useTabShowing } from "./tab-showing";
 
 export { overviewKey, workspaceKey };
+
+// The work card's tabs and the links redraw only when what they read changes (invariant 196): a new question or a
+// moved updatedAt redraws Needs you, never every PR row.
+const PrsTab = memoOnWorkspace(StacksCard, ["questions", "updatedAt", "obligations"]);
+const TasksTab = memoOnWorkspace(TasksCard, ["updatedAt", "prActions"]);
+const Links = memoOnWorkspace(LinksBlock, ["questions", "updatedAt", "prs", "obligations", "batches", "prActions"]);
 
 /** The steps Open chat runs from the workspace view (`openRowChat`): the agent's chat, then the view docked beside it. */
 function chatOpeners(navigation: NonNullable<PluginWorkspacePanelProps["navigation"]>, links: Pick<PanelLinks, "openView" | "dockSide">): StepOpeners {
@@ -230,7 +237,7 @@ export function PanelWorkspace(props: PanelProps & { workspace: Workspace; parti
   // The side panel opens the full view as a tab; the tab opens the main agent's chat.
   const resize = place === "panel" ? (openView ? { icon: "Maximize2" as const, label: "Open in a tab", onPress: () => openView(props.workspaceId) } : null)
     : navigation ? { icon: "MessageSquare" as const, label: "Open chat", onPress: () => openRowChat({ agentId: props.workspace.mainAgentId, workspaceId: props.workspace.id }, compact, chatOpeners(navigation, props)) } : null;
-  return <WorkspaceView {...props} top={top} ask={ask} folds={{ isOpen, toggle }} resize={resize} />;
+  return <WorkspaceView {...props} top={top} ask={ask} folds={{ isOpen, toggle, version: state.open.join("|") }} resize={resize} />;
 }
 
 
@@ -405,12 +412,13 @@ function OtherRootAgent({ agentId, mainAgentId, workspace: w, theme, compact, op
   </View>;
 }
 
-export type Folds = { isOpen: (key: string) => boolean; toggle: (key: string) => void };
+/** `version` names the open set, so a card memoised on its data (client/memo-slice.tsx) still redraws on a fold. */
+export type Folds = { isOpen: (key: string) => boolean; toggle: (key: string) => void; version?: string };
 /** Fold choices shared by a workspace's panel and its larger view during the app session. */
 const sessionFolds = new Map<string, string[]>();
 export function useSessionFolds(workspaceId: string): Folds {
   const [open, setOpen] = useState<string[]>(() => sessionFolds.get(workspaceId) ?? []);
-  return { isOpen: key => open.includes(key), toggle: key => { const next = open.includes(key) ? open.filter(k => k !== key) : [...open, key]; sessionFolds.set(workspaceId, next); setOpen(next); } };
+  return { version: open.join("|"), isOpen: key => open.includes(key), toggle: key => { const next = open.includes(key) ? open.filter(k => k !== key) : [...open, key]; sessionFolds.set(workspaceId, next); setOpen(next); } };
 }
 
 const folds = z.object({ open: z.array(z.string()) });
@@ -439,7 +447,7 @@ function AgentPermissions({ agentId, theme, compact }: { agentId: string; theme:
 export function WorkspaceView(props: Parameters<typeof WorkspaceViewBody>[0] & { partial?: boolean }) {
   return <DetailPending.Provider value={!!props.partial}><LinkWorkspaceProvider workspaceId={props.workspace.id}><WorkspaceViewBody {...props} /></LinkWorkspaceProvider></DetailPending.Provider>;
 }
-function WorkspaceViewBody({ theme, layout, workspace: w, navigation, loadError, openSettings, openOverview, openView, dockSide, folds: { isOpen, toggle }, resize, top, ask, sources, paseo, inbox, place, head, moves, dock, onSent }: PluginHostProps & Pick<PanelLinks, "openView" | "dockSide"> & {
+function WorkspaceViewBody({ theme, layout, workspace: w, navigation, loadError, openSettings, openOverview, openView, dockSide, folds: { isOpen, toggle, version: foldsVersion }, resize, top, ask, sources, paseo, inbox, place, head, moves, dock, onSent }: PluginHostProps & Pick<PanelLinks, "openView" | "dockSide"> & {
   /** The inbox rows' store, for each agent's line (client/now-lines.tsx). Absent: the lines read the record alone. */
   inbox?: InboxStore;
   navigation?: PluginWorkspacePanelProps["navigation"]; workspace: Workspace; loadError?: string | null; openSettings: (category?: SettingsCategory) => void; openOverview: () => void;
@@ -514,10 +522,12 @@ more={more} />;
   // Pull requests, Tasks and Activity: one card, one tab drawn at a time (client/work-tabs.tsx). The tasks footer's
   // "in Activity" switches to the Activity tab.
   const [tab, setTab] = useWorkTab();
+  // Without a version (a caller that doesn't name its open set) the cards redraw on every render, as before.
+  const foldsKey = foldsVersion ?? String(Math.random());
   const hasTasks = followUpObligations(w).length > 0;
   const tabBody = (k: "prs" | "tasks" | "activity") => k === "prs"
-    ? guard("stacks", <StacksCard workspace={w} theme={theme} compact={compact} open={isOpen} toggle={toggle} onOpen={openPr} wide={multi} />)
-    : k === "tasks" ? hasTasks ? guard("tasks", <TasksCard workspace={w} theme={theme} compact={compact} open={isOpen} toggle={toggle} onOpenQuestion={setQuestion} openAgent={openAgent} onShowActivity={() => setTab("activity")} now={now} />)
+    ? guard("stacks", <PrsTab foldsKey={foldsKey} workspace={w} theme={theme} compact={compact} open={isOpen} toggle={toggle} onOpen={openPr} wide={multi} />)
+    : k === "tasks" ? hasTasks ? guard("tasks", <TasksTab foldsKey={foldsKey} workspace={w} theme={theme} compact={compact} open={isOpen} toggle={toggle} onOpenQuestion={setQuestion} openAgent={openAgent} onShowActivity={() => setTab("activity")} now={now} />)
       : <Text style={[text(theme.colors).meta, { padding: 12 }]}>No tasks yet. The main agent records what it still has to do here.</Text>
     : guard("activity", <ActivityCard workspace={w} theme={theme} compact={compact} now={now} open={isOpen} toggle={toggle} onOpenQuestion={(id, q) => { setOldQuestion(q ?? null); setQuestion(id); }} />);
   const work = guard("work", <WorkTabs workspace={w} theme={theme} compact={compact} tab={tab} onTab={setTab} body={tabBody} />);
@@ -539,7 +549,7 @@ more={more} />;
   const nodes: Record<CardKey, ReactNode> = {
     shipped, needs, pointed: pointedCards, calm, questions, shown: shownCards,
     agent: agentCard, messages,
-    links: multi ? <>{guard("about", <AboutBlock workspace={w} theme={theme} openAgent={openAgent} />)}{guard("links", <LinksBlock workspace={w} theme={theme} compact={compact} />)}</> : null,
+    links: multi ? <>{guard("about", <AboutBlock workspace={w} theme={theme} openAgent={openAgent} />)}{guard("links", <Links workspace={w} theme={theme} compact={compact} />)}</> : null,
     work, history: null, extras,
   };
   const one = <>{shipped}{needs}{pointedCards}{agentCard}{messages}{questions}{shownCards}{work}{extras}</>;
