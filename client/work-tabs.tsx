@@ -36,13 +36,13 @@ export function WorkTabs({ workspace: w, theme, compact, tab, onTab, body }: {
   const c = theme.colors; const t = text(c, compact);
   const labels = workTabLabels(w);
   return <View testID="follow-up-work-tabs" style={[{ marginHorizontal: compact ? 16 : 12, marginTop: 12, borderRadius: 8, overflow: "hidden", backgroundColor: c.surface0 }, raised(c)]}>
-    <View accessibilityRole="tablist" style={{ flexDirection: "row", flexWrap: "wrap", paddingHorizontal: compact ? 6 : 4, paddingRight: tab === "prs" ? (compact ? 52 : 40) : undefined, borderBottomWidth: 1, borderBottomColor: c.border }}>
+    <View accessibilityRole="tablist" style={{ flexDirection: "row", paddingHorizontal: compact ? 6 : 4, paddingRight: tab === "prs" ? (compact ? 52 : 36) : undefined, borderBottomWidth: 1, borderBottomColor: c.border }}>
       {WORK_TABS.map(k => {
         const on = k === tab; const { label, count } = labels[k];
         return <Pressable key={k} accessibilityRole="tab" aria-selected={on} accessibilityState={{ selected: on }} accessibilityLabel={count ? `${label}, ${count} open` : label} onPress={() => onTab(k)}
-          style={state => ({ flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 8, minHeight: compact ? 44 : 36, borderBottomWidth: 2, marginBottom: -1,
+          style={state => ({ flexDirection: "row", alignItems: "center", flexShrink: 1, minWidth: 0, gap: 4, paddingHorizontal: compact ? 8 : 6, minHeight: compact ? 44 : 36, borderBottomWidth: 2, marginBottom: -1,
             borderBottomColor: on ? c.foreground : "transparent", backgroundColor: (state as { hovered?: boolean }).hovered && !on ? c.surface1 : "transparent" })}>
-          <Text numberOfLines={1} style={[t.label, { fontSize: 13, color: on ? c.foreground : c.foregroundMuted }]}>{label}</Text>
+          <Text numberOfLines={1} style={[t.label, { flexShrink: 1, fontSize: 13, color: on ? c.foreground : c.foregroundMuted }]}>{label}</Text>
           {count !== null && <Text style={{ color: c.foregroundMuted, fontSize: 12, lineHeight: 16, fontVariant: ["tabular-nums"] }}>{count}</Text>}
         </Pressable>;
       })}

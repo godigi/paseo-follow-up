@@ -309,7 +309,7 @@ function QuestionBodyBody({ workspace: w, question: q, theme, compact, now = Dat
   // Pinned (the wide view), the options stand with the field and Send at the column's foot, one line each until picked.
   const pinOptions = pin && open && !dense;
   const options = !!q.options.length && !doneOnly && <View accessibilityRole="radiogroup" accessibilityLabel={`Options for ${q.id}`} style={{ gap: pinOptions ? 4 : 6 }}>
-    {q.options.map(o => <OptionCard key={o.letter} theme={theme} compact={compact} dense={dense || pinOptions} clamp={pinOptions ? 1 : undefined} letter={o.letter} label={o.label} consequence={o.consequence} recommended={q.recommend === o.letter}
+    {q.options.map(o => <OptionCard key={o.letter} theme={theme} compact={compact} dense={dense || pinOptions} clamp={pinOptions ? 2 : undefined} letter={o.letter} label={o.label} consequence={o.consequence} recommended={q.recommend === o.letter}
       selected={(open ? choice : q.answer?.choice) === o.letter} disabled={!open || run.isPending} onPress={() => setChoice(o.letter)} />)}
     {/* Built in on every question with options, after the agent's own: the developer's own answer. */}
     {(open || isOther(q.answer?.choice)) && <OptionCard theme={theme} compact={compact} dense={dense || pinOptions} own label={OTHER_LABEL} consequence={open && !dense ? "Write your own answer" : undefined} recommended={false}

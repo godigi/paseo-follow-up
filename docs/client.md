@@ -316,7 +316,7 @@ Auto-send and the controls; the status, the stack bar and when GitHub was checke
 - **Decide**, the widest column: Shipped, Needs you, a card a question points at, Your questions, what agents show.
   With nothing waiting it says "Nothing needs you right now" in the same place. An open question's options, its field
   and Send stick to the column's foot (QuestionBody's `pin`, `position: sticky` on the web) while its text and context
-  scroll above them; an option's consequence shows one line until it is picked.
+  scroll above them; an option's consequence shows two lines until it is picked.
 - **Talk**: the agent card (its rows, the Chat section, the reply box) and Messages to the agent.
 - **Check**: the Summary and Why it matters (`AboutBlock`), "Spec and linked" (`LinksBlock`: the spec, then each open
   linked item, one click each; the pencil edits them in the Linked sheet), the work card, then Agent and recovery.

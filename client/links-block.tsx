@@ -83,7 +83,7 @@ export function LinksStrip({ workspace: w, theme, compact }: { workspace: Worksp
     <View testID="follow-up-links-strip" style={{ flexDirection: "row", alignItems: "center", gap: compact ? 6 : 6, flexWrap: "wrap", marginTop: 2 }}>
       {specCard && <SpecCardChip workspace={w} theme={theme} compact={compact} />}
       {rows.map(r => chip(r.key, r.short, `Open ${r.spec ? "the spec: " : ""}${r.title}`, () => openUrl(r.url), r.glyph, r.spec))}
-      {more > 0 ? chip("more", `+${more}`, `Show ${more} more linked items`, sheets.open, null) : chip("edit", "Edit", "Edit the spec link and linked items", sheets.open, null)}
+      {more > 0 ? chip("more", `+${more}`, `Show ${more} more linked items`, sheets.open, null) : <IconButton key="edit" icon="Pencil" label="Edit the spec link and linked items" onPress={sheets.open} theme={theme} compact={compact} />}
     </View>
     {sheets.element}
   </>;
