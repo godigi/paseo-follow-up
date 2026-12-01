@@ -133,7 +133,7 @@ export function readableUrl(url: string): string {
 }
 const hostOf = (url: string | null) => { try { return url ? new URL(url).hostname.replace(/^www\./, "") : null; } catch { return null; } };
 
-export type RowGlyph = { type: "state"; tone: "todo" | "active" | "done" | "cancelled" } | { type: "brand"; icon: "linear" | "slack" | "claude" | "notion" | "googleDocs" | "github" } | { type: "lucide"; name: "File" | "Link" };
+export type RowGlyph = { type: "state"; tone: "todo" | "active" | "done" | "cancelled" } | { type: "brand"; icon: "linear" | "slack" | "claude" | "notion" | "googleDocs" | "github" } | { type: "lucide"; name: "File" | "FileText" | "Link" };
 export type LinkedRowCopy = { lead: string | null; title: string; meta: string; glyph: RowGlyph; spec: boolean; label: string };
 
 /** Who linked it, and why: the agent's `why` is the most useful line in the sheet. */
@@ -203,4 +203,20 @@ export type LinkedSearchItem = { key: string; kind: LinkedKind; title: string | 
 export function linkedSearchText(i: LinkedSearchItem): string | null {
   if (i.kind === "linear" || i.kind === "issue") return i.title ? `${i.key} ${i.title}` : i.key;
   return i.title ?? (i.kind === "link" || i.kind === "doc" ? readableUrl(i.key) : null);
+}
+
+/** How many linked items the view lists as direct links before "Show N more" (open choice 5, pass 2). */
+export const DIRECT_MAX = { rows: 5, chips: 4 } as const;
+
+/**
+ * The spec and linked items the workspace view links to directly, one click each (invariant 196, fixed-regions): the
+ * spec first, then open items newest first, at most `max`; `more` counts the rest (other open items and the done or
+ * cancelled ones), which the Linked sheet lists.
+ */
+export function directLinks(items: readonly LinkedViewItem[], max: number): { spec: LinkedViewItem | null; shown: LinkedViewItem[]; more: number } {
+  const spec = items.find(i => i.spec && !!i.url) ?? null;
+  const open = items.filter(i => !i.spec && !!i.url && !finished(i)).sort((a, b) => b.lastSeen.localeCompare(a.lastSeen));
+  const rest = items.filter(i => !i.spec).length;
+  const shown = open.slice(0, Math.max(0, max));
+  return { spec, shown, more: rest - shown.length };
 }

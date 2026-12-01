@@ -9,7 +9,7 @@ import { Button, IconButton, Switch, text, type Theme } from "./kit";
 import { VersionMark } from "./updates";
 import { IconSwap, Spinner } from "./motion";
 import { segmentPaint, type Colors } from "./theme";
-import { ReferencesLine } from "./linked";
+import { LinksStrip } from "./links-block";
 import { WhyItMatters } from "./why-it-matters";
 import { SummaryLine } from "./about";
 
@@ -57,7 +57,7 @@ function LiveGlyph({ icon, colors }: { icon: LiveIcon; colors: Colors }) {
   }
 }
 
-export function WorkspaceHeader({ workspace: w, theme, compact, now, onSettings, onRefresh, refreshing, onAuto, autoPending, notice, onOpenPr, resize, hideTitle = false, onHome, more, openAgent, agentLines = false, titleLead, titleTail, actions, forceTitle = false, moves }: {
+export function WorkspaceHeader({ workspace: w, theme, compact, now, onSettings, onRefresh, refreshing, onAuto, autoPending, notice, onOpenPr, resize, hideTitle = false, onHome, more, openAgent, agentLines = false, titleLead, titleTail, actions, forceTitle = false, moves, wide = false }: {
   workspace: Workspace; theme: Theme; compact: boolean; now: number; onSettings: (category?: SettingsCategory) => void; onRefresh: () => void; refreshing: boolean; onAuto: (next: boolean) => void; autoPending: boolean; notice: string | null; onOpenPr?: (key: string) => void;
   /** The place's icon action: the side panel's "Open in a tab", the tab's "Open chat". */
   resize?: { icon: "Maximize2" | "Minimize2" | "MessageSquare"; label: string; onPress: () => void } | null;
@@ -77,6 +77,12 @@ export function WorkspaceHeader({ workspace: w, theme, compact, now, onSettings,
   forceTitle?: boolean;
   /** Home's moves on this item (Sign off, Sign off & next, Later), last in the head. */
   moves?: ReactNode;
+  /**
+   * The wide view's head (invariant 196, fixed-regions): two lines at rest. The title with Auto-send and the controls,
+   * then the status, the stack bar and when GitHub was checked. The Summary, Why it matters and the links move to the
+   * work column (`AboutBlock`, client/links-block.tsx), and each agent's line to the chat column.
+   */
+  wide?: boolean;
 }) {
   const c = theme.colors; const t = text(c, compact);
   const parts = headline(w, now);
@@ -111,6 +117,32 @@ export function WorkspaceHeader({ workspace: w, theme, compact, now, onSettings,
     </View>
     {moves}
   </>;
+  const status = <Text accessibilityLiveRegion="polite" numberOfLines={1} style={[t.meta, { flexShrink: 1, color: c.foregroundMuted }]}>
+    {parts.map((part, i) => <Text key={part.text} style={toneOf(part.tone) ? { color: toneOf(part.tone), fontWeight: "600" } : { color: c.foreground }}>{i ? <Text style={{ color: c.foregroundMuted, fontWeight: "400" }}>{" · "}</Text> : null}{part.text}</Text>)}
+  </Text>;
+  const checkedLine = <Text numberOfLines={1} style={[t.small, { flexShrink: 0 }, stale && !w.githubOff ? { color: c.statusWarning } : null]}>{w.githubOff ? "Not checking GitHub" : checked ? `Checked ${ago(checked, now)}${stale ? " · may be out of date" : ""}` : "Checks GitHub every 15s"}</Text>;
+  const auto = <Switch theme={theme} compact={compact} label="Auto-send" accessibilityLabel="Auto-send repairs" hint="Send repairs to the main agent on its own when the agent is idle. Off means each message waits for your click."
+    value={w.enable_auto_sends} disabled={autoPending} onChange={onAuto} />;
+  if (wide) return <View testID="follow-up-head-wide" style={{ paddingHorizontal: 16, paddingTop: 10, paddingBottom: 8, gap: 4, borderBottomWidth: 1, borderBottomColor: c.border }}>
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 12, minHeight: 28 }}>
+      {titleLead}
+      <Text accessibilityRole="header" numberOfLines={1} style={[t.title, { flex: 1, minWidth: 0 }]}>{w.title}{titleTail}</Text>
+      {auto}
+      {controls}
+    </View>
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 12, minHeight: 24 }}>
+      {status}
+      <View style={{ width: 140, flexShrink: 0 }}><StackBar workspace={w} theme={theme} onOpen={compact ? undefined : onOpenPr} /></View>
+      <View style={{ flex: 1 }} />
+      {checkedLine}
+      <IconButton icon="RefreshCw" label={w.githubOff ? "Check GitHub again" : "Refresh PR status"} onPress={onRefresh} theme={theme} compact={compact} disabled={refreshing} spinning={refreshing} />
+    </View>
+    {notice && <View accessibilityRole="alert" style={{ flexDirection: "row", gap: 6 }}>
+      <View style={{ paddingTop: 3 }}><Icon name="TriangleAlert" size={12} color={c.statusWarning} /></View>
+      <Text style={[t.meta, { flex: 1, color: c.statusWarning }]}>{notice}</Text>
+    </View>}
+    {moves}
+  </View>;
   if (compact && onHome) return <View style={{ paddingHorizontal: pad, paddingTop: 4, paddingBottom: 12, gap: 8, borderBottomWidth: 1, borderBottomColor: c.border }}>
     {/* One bar: Home on the left, settings on the right. The host header above names the workspace,
         so the Summary (or the goal, until there is one) is the first line under it. */}
@@ -124,7 +156,7 @@ export function WorkspaceHeader({ workspace: w, theme, compact, now, onSettings,
     <SummaryLine workspace={w} theme={theme} compact />
     {/* Spec and Linked: their own line, as on desktop and Home. The 44px bar can't hold them beside Home, the version
         and settings at 390pt without pushing settings off-screen. */}
-    <ReferencesLine workspace={w} theme={theme} compact />
+    <LinksStrip workspace={w} theme={theme} compact />
     <WhyItMatters workspace={w} theme={theme} compact openAgent={openAgent} />
     <Text accessibilityLiveRegion="polite" style={[t.ask, { color: c.foregroundMuted }]}>
       {parts.map((part, i) => <Text key={part.text} style={toneOf(part.tone) ? { color: toneOf(part.tone) } : { color: c.foreground }}>{i ? <Text style={{ color: c.foregroundMuted, fontWeight: "400" }}>{" · "}</Text> : null}{part.text}</Text>)}
@@ -143,12 +175,20 @@ export function WorkspaceHeader({ workspace: w, theme, compact, now, onSettings,
     {/* The Summary takes the goal's place; the goal shows until there is one. */}
     {(!compact || forceTitle) && !hideTitle && <SummaryLine workspace={w} theme={theme} compact={compact} />}
     {/* The references line: Spec and Linked, one line, only when there's a spec or anything linked. */}
-    <ReferencesLine workspace={w} theme={theme} compact={compact} />
+    <LinksStrip workspace={w} theme={theme} compact={compact} />
     <WhyItMatters workspace={w} theme={theme} compact={compact} openAgent={openAgent} />
     <Text accessibilityLiveRegion="polite" style={[t.meta, { color: c.foregroundMuted, marginTop: 2 }]}>
       {parts.map((part, i) => <Text key={part.text} style={toneOf(part.tone) ? { color: toneOf(part.tone), fontWeight: "600" } : { color: c.foreground }}>{i ? <Text style={{ color: c.foregroundMuted, fontWeight: "400" }}>{" · "}</Text> : null}{part.text}</Text>)}
     </Text>
     <StackBar workspace={w} theme={theme} onOpen={compact ? undefined : onOpenPr} />
     {tail}
+  </View>;
+}
+
+/** The wide view's Summary and Why it matters, at the top of the work column (the header keeps two lines there). */
+export function AboutBlock({ workspace: w, theme, openAgent }: { workspace: Workspace; theme: Theme; openAgent?: (agentId: string) => void }) {
+  return <View testID="follow-up-about" style={{ marginHorizontal: 12, marginTop: 12, gap: 6 }}>
+    <SummaryLine workspace={w} theme={theme} compact={false} />
+    <WhyItMatters workspace={w} theme={theme} compact={false} openAgent={openAgent} />
   </View>;
 }

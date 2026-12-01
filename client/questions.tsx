@@ -5,7 +5,7 @@ import { useKept } from "./kept";
 // (@stevecastaneda/paseo-progress, MIT, © 2026 Steve Castaneda); see THIRD_PARTY_NOTICES.md.
 import { allQuestions, answerTextOf } from "../shared/outside-run";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { View } from "react-native";
+import { Platform, View, type ViewStyle } from "react-native";
 import { Pressable, Text, copyable } from "./text";
 import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, Modal, ScrollView, copyText, useToast } from "@getpaseo/plugin/client/ui";
@@ -86,7 +86,7 @@ function deliveryLine(w: ListWorkspace, q: ListQuestion, now: number): { icon: s
 }
 
 /** A radio card: the question options, and setup's Updates choice (no letter there). */
-export function OptionCard({ theme, letter, label, consequence, recommended, selected, disabled, onPress, compact, dense = false, own = false }: { theme: Theme; letter?: string; own?: boolean; label: string; consequence?: string; recommended: boolean; selected: boolean; disabled: boolean; onPress: () => void; compact: boolean; dense?: boolean }) {
+export function OptionCard({ theme, letter, label, consequence, recommended, selected, disabled, onPress, compact, dense = false, own = false, clamp }: { theme: Theme; letter?: string; own?: boolean; /** Lines of the consequence while not picked (the pinned answer area); picked, it reads in full. */ clamp?: number; label: string; consequence?: string; recommended: boolean; selected: boolean; disabled: boolean; onPress: () => void; compact: boolean; dense?: boolean }) {
   const c = theme.colors; const t = text(c);
   return <Pressable accessibilityRole="radio" aria-checked={selected} accessibilityState={{ checked: selected, disabled }} accessibilityLabel={`${letter ? `${letter}. ` : ""}${label}${recommended ? ". Recommended" : ""}${consequence ? `. ${consequence}` : ""}`}
     disabled={disabled} onPress={onPress}
@@ -101,10 +101,17 @@ export function OptionCard({ theme, letter, label, consequence, recommended, sel
           : <Text style={t.label}>{letter ? <><Text style={{ fontVariant: ["tabular-nums"] }}>{letter}</Text>{"  "}</> : null}<RichText linkColor={c.foreground} style={t.label}>{label}</RichText></Text>}
         {recommended && <Chip theme={theme} icon="ThumbsUp" label="Recommended" color={c.foregroundMuted} />}
       </View>
-      {!!consequence && <RichText selectable={copyable} linkColor={c.foreground} numberOfLines={dense ? 2 : undefined} style={t.meta}>{consequence}</RichText>}
+      {!!consequence && <RichText selectable={copyable} linkColor={c.foreground} numberOfLines={clamp && !selected ? clamp : dense ? 2 : undefined} style={t.meta}>{consequence}</RichText>}
     </View>
   </Pressable>;
 }
+
+/**
+ * The pinned answer area's foot: on the web it sticks to the bottom of the scrolling column (position: sticky, which
+ * react-native-web passes through), with the column's own surface behind it and a hairline above. Native draws it in
+ * place: the wide tiers only occur on the web and tablets, where it reads as the end of the question.
+ */
+const pinnedFoot = (c: Colors) => ({ position: "sticky", bottom: 0, zIndex: 2, backgroundColor: c.surface0, paddingTop: 10, paddingBottom: 12, marginBottom: -12, borderTopWidth: 1, borderTopColor: c.border } as unknown as ViewStyle);
 
 const inputStyle = (c: Colors, compact: boolean, lines: number) => ({ minHeight: compact ? 44 : 18 * lines + 16, paddingHorizontal: 10, paddingVertical: 8, borderRadius: 6, borderWidth: 1, borderColor: c.border, color: c.foreground, backgroundColor: c.surface1, fontSize: 13, lineHeight: 18, textAlignVertical: "top" as const });
 /** The actions row width (px) from which Done shows its ⌘↵ hint (one-done-button). */
@@ -125,9 +132,15 @@ const notSentId = (workspaceId: string, questionId: string) => `fu-not-sent-${wo
 export function QuestionBody(props: Parameters<typeof QuestionBodyBody>[0]) {
   return <LinkWorkspaceProvider workspaceId={props.workspace.id}><QuestionBodyBody {...props} /></LinkWorkspaceProvider>;
 }
-function QuestionBodyBody({ workspace: w, question: q, theme, compact, now = Date.now(), dense = false, bodyMaxHeight, openAgent, onAnswered, onDetails, onClose, inline = false, onSendReady, dictate = false, moreContext = true, dismissAt = inline ? "host" : "top", afterAsk }: {
+function QuestionBodyBody({ workspace: w, question: q, theme, compact, now = Date.now(), dense = false, bodyMaxHeight, openAgent, onAnswered, onDetails, onClose, inline = false, onSendReady, dictate = false, moreContext = true, dismissAt = inline ? "host" : "top", afterAsk, pin = false }: {
   /** What the host card says about the ask (the brief's context, what the agent does meanwhile), right under the ask: the ask reads first on every surface. */
   afterAsk?: ReactNode;
+  /**
+   * The wide view's Needs you column (invariant 196, fixed-regions): the options, the field and Send stick to the bottom
+   * of the column while the question's text and context scroll above them, so a long question never pushes Send off
+   * screen. Each option's consequence shows one line until it is picked.
+   */
+  pin?: boolean;
   workspace: ListWorkspace; question: ListQuestion; theme: Theme; compact: boolean; now?: number; dense?: boolean; bodyMaxHeight?: number; openAgent?: (agentId: string) => void; onAnswered?: () => void; onDetails?: () => void;
   /** Inside the Needs you block: its header says the title and when it was asked, its footer what the agent does meanwhile. */
   inline?: boolean;
@@ -293,6 +306,15 @@ function QuestionBodyBody({ workspace: w, question: q, theme, compact, now = Dat
         onText={said => setWords(prev => caret.insert(prev, said, 2000))} /> : field(null)}</ImageField>;
     })()}
   </View>;
+  // Pinned (the wide view), the options stand with the field and Send at the column's foot, one line each until picked.
+  const pinOptions = pin && open && !dense;
+  const options = !!q.options.length && !doneOnly && <View accessibilityRole="radiogroup" accessibilityLabel={`Options for ${q.id}`} style={{ gap: pinOptions ? 4 : 6 }}>
+    {q.options.map(o => <OptionCard key={o.letter} theme={theme} compact={compact} dense={dense || pinOptions} clamp={pinOptions ? 1 : undefined} letter={o.letter} label={o.label} consequence={o.consequence} recommended={q.recommend === o.letter}
+      selected={(open ? choice : q.answer?.choice) === o.letter} disabled={!open || run.isPending} onPress={() => setChoice(o.letter)} />)}
+    {/* Built in on every question with options, after the agent's own: the developer's own answer. */}
+    {(open || isOther(q.answer?.choice)) && <OptionCard theme={theme} compact={compact} dense={dense || pinOptions} own label={OTHER_LABEL} consequence={open && !dense ? "Write your own answer" : undefined} recommended={false}
+      selected={open ? other : isOther(q.answer?.choice)} disabled={!open || run.isPending} onPress={() => setChoice(OTHER)} />}
+  </View>;
   // Context comes before the options so the developer reads why before choosing.
   const body = <View style={{ gap: dense ? 10 : 14 }}>
     <View style={{ gap: 6 }}>
@@ -316,13 +338,7 @@ function QuestionBodyBody({ workspace: w, question: q, theme, compact, now = Dat
     {/* The question's own context (its note, links, PR, task), then More context: one block on every surface that
         shows a question, the brief card in the chat included (one-answer-flow-for-every-question). */}
     <QuestionContextBlock workspace={w} question={q} theme={theme} compact={compact} dense={dense} inline={inline} open={open} moreContext={moreContext} openAgent={openAgent} />
-    {!!q.options.length && !doneOnly && <View accessibilityRole="radiogroup" accessibilityLabel={`Options for ${q.id}`} style={{ gap: 6 }}>
-      {q.options.map(o => <OptionCard key={o.letter} theme={theme} compact={compact} dense={dense} letter={o.letter} label={o.label} consequence={o.consequence} recommended={q.recommend === o.letter}
-        selected={(open ? choice : q.answer?.choice) === o.letter} disabled={!open || run.isPending} onPress={() => setChoice(o.letter)} />)}
-      {/* Built in on every question with options, after the agent's own: the developer's own answer. */}
-      {(open || isOther(q.answer?.choice)) && <OptionCard theme={theme} compact={compact} dense={dense} own label={OTHER_LABEL} consequence={open && !dense ? "Write your own answer" : undefined} recommended={false}
-        selected={open ? other : isOther(q.answer?.choice)} disabled={!open || run.isPending} onPress={() => setChoice(OTHER)} />}
-    </View>}
+    {!pinOptions && options}
     {/* Not sent yet (copied, or in the agent's message box) never reads as answered: no check, no green. Only a
         delivered answer is green; queued, retrying or failed keeps the check but stays neutral (answerHeading). */}
     {heading && <View style={{ gap: 6, padding: 10, borderRadius: 8, backgroundColor: heading.delivered ? tint(c.statusSuccess, c) : c.surface1 }}>
@@ -396,7 +412,8 @@ function QuestionBodyBody({ workspace: w, question: q, theme, compact, now = Dat
   return <SubmitScope message compact={compact} enabled={submittable} onSubmit={() => doneOnly ? done() : open ? quick("send") : run.mutate("send")} style={{ gap: dense ? 10 : 14 }}>
     {body}
     {/* The field with its Send: kept on screen together while typing (a-focused-field-and-its-send-stay-in-view). */}
-    <View {...PRIMARY_FORM} style={{ gap: dense ? 10 : 14 }}>
+    <View {...PRIMARY_FORM} style={[{ gap: dense ? 10 : 14 }, pinOptions && Platform.OS === "web" ? pinnedFoot(c) : null]}>
+      {pinOptions && options}
       {open && input}
       {actions}
     </View>

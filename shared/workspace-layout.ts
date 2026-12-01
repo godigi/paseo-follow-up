@@ -4,25 +4,23 @@
  *
  * - under `ROOMY_MIN` (560): one column, dense (icon buttons in the head, 5 the Chat section)
  * - `ROOMY_MIN` to `TWO_MIN` (760): one column, roomy (labelled buttons, 6 the Chat section)
- * - `TWO_MIN` to `THREE_MIN` (1400): two columns, the left at `AGENT_SHARE`; 8 the Chat section
- * - from `THREE_MIN`: three columns; 10 the Chat section
+ * - `TWO_MIN` to `THREE_MIN` (1100): two fixed columns: decide and talk on the left, the spec, links and work on the
+ *   right (`columnWidths`); 8 the Chat section
+ * - from `THREE_MIN`: three fixed columns, decide, talk, check: Needs you (the widest), the agent's chat, then the spec,
+ *   links and work; 12 the Chat section
  *
- * The left column is Needs you's while anything waits on the developer (it reads first, as in one column), else the
- * agent card's (client/panel.tsx).
- *
- * The head spans every column, and nothing is centred in a max-width box. Cards outside the agent's column go, in
- * priority order, to the shorter column (`placeCards`), so no column ends at half height beside a long one.
+ * Every card has one region (`regionOf`), whatever is open, answered or loading: nothing changes column, and no
+ * column waits on another's height (invariant 196, fixed-regions). The head spans every column; each column scrolls on
+ * its own, so the answer to a long question stays beside the chat and the PRs.
  */
 export const ROOMY_MIN = 560;
 export const TWO_MIN = 760;
-export const THREE_MIN = 1400;
-/** The agent's column in two columns. */
-export const AGENT_SHARE = 0.55;
+export const THREE_MIN = 1100;
 
 export type Tier = "dense" | "roomy" | "two" | "three";
 export type Layout = { tier: Tier; columns: 1 | 2 | 3; dense: boolean; steps: number };
 
-const STEPS: Record<Tier, number> = { dense: 5, roomy: 6, two: 8, three: 10 };
+const STEPS: Record<Tier, number> = { dense: 5, roomy: 6, two: 8, three: 12 };
 
 /** The tier for a content width. 0 (not measured yet) reads as one dense column, the narrowest place. */
 export function layoutFor(width: number): Layout {
@@ -30,33 +28,30 @@ export function layoutFor(width: number): Layout {
   return { tier, columns: tier === "three" ? 3 : tier === "two" ? 2 : 1, dense: tier === "dense", steps: STEPS[tier] };
 }
 
-/** A card the view places: `column` pins it (the agent's column is 0); without it the card goes to the shorter one. */
-export type Placeable = { key: string; column?: number };
-
 /**
- * Which column each card goes to, in order. Pinned cards keep theirs. Each unpinned card goes to the column whose
- * cards so far are shortest, among the columns it may use (every column but the agent's, unless there is only one
- * other). `heights` are the cards' measured heights (0 before the first layout). `previous` keeps a card where it was
- * unless the move gains more than `HYSTERESIS` px, so a card whose height changes with its column's width never
- * flips back and forth.
+ * The fixed widths of the columns after the first, which takes the rest (Needs you's in three, decide-and-talk's in
+ * two). Three: the chat, then the spec and work column, both a little wider as the view grows. Two: the work column.
  */
-export const HYSTERESIS = 32;
-export function placeCards(cards: readonly Placeable[], columns: number, heights: Readonly<Record<string, number>>, previous: Readonly<Record<string, number>> = {}): Record<string, number> {
-  const out: Record<string, number> = {};
-  if (columns <= 1) { for (const c of cards) out[c.key] = 0; return out; }
-  const total = new Array<number>(columns).fill(0);
-  const free = columns === 2 ? [0, 1] : Array.from({ length: columns - 1 }, (_, i) => i + 1);
-  for (const card of cards) {
-    const h = heights[card.key] ?? 0;
-    let col: number;
-    if (card.column !== undefined) col = Math.min(card.column, columns - 1);
-    else {
-      const best = free.reduce((a, b) => total[b]! < total[a]! ? b : a, free[0]!);
-      const was = previous[card.key];
-      col = was !== undefined && free.includes(was) && total[was]! - total[best]! <= HYSTERESIS ? was : best;
-    }
-    out[card.key] = col;
-    total[col]! += h;
-  }
-  return out;
+export function columnWidths(width: number): { chat: number; side: number } {
+  if (width >= 1400) return { chat: 420, side: 380 };
+  if (width >= 1240) return { chat: 380, side: 344 };
+  if (width >= THREE_MIN) return { chat: 340, side: 300 };
+  return { chat: 0, side: width >= 900 ? 344 : 300 };
+}
+
+/** The regions of the wide view: decide (Needs you), talk (the agent's chat), check (spec, links and work). */
+export type Region = "decide" | "talk" | "check";
+/** Every card the wide view draws, and where it goes. One table, so a card never picks its column by state. */
+export const REGIONS = {
+  shipped: "decide", needs: "decide", pointed: "decide", calm: "decide", questions: "decide", shown: "decide",
+  agent: "talk", messages: "talk",
+  links: "check", work: "check", history: "check", extras: "check",
+} as const satisfies Record<string, Region>;
+export type CardKey = keyof typeof REGIONS;
+
+/** Which column a region draws in: three columns keep one each; two put decide and talk together on the left. */
+export function regionColumn(region: Region, columns: 1 | 2 | 3): number {
+  if (columns === 1) return 0;
+  if (columns === 2) return region === "check" ? 1 : 0;
+  return region === "decide" ? 0 : region === "talk" ? 1 : 2;
 }

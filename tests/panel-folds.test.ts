@@ -11,19 +11,21 @@ const root = join(import.meta.dirname, "..");
 const source = (f: string) => readFile(join(root, f), "utf8");
 
 /** Every element WorkspaceView lays out, by its local name: the section it is and where its fold lives. */
-const SECTIONS: Record<string, { fold: keyof typeof PANEL_FOLDS; file: string; mark: RegExp } | { exempt: string }> = {
+const SECTIONS: Record<string, { fold: keyof typeof PANEL_FOLDS; file: string; mark: RegExp; tab?: boolean } | { exempt: string }> = {
   needs: { fold: "needs", file: "client/needs-you.tsx", mark: /fold=\{fold \? \{ id: "needs"/ },
   questions: { fold: "questions", file: "client/your-questions.tsx", mark: /useFold\(fold \? PANEL_FOLDS\.questions/ },
   messages: { fold: "messages", file: "client/messages.tsx", mark: /fold=\{\{ id: "messages"/ },
-  stacks: { fold: "prs", file: "client/stacks.tsx", mark: /fold=\{\{ id: "prs"/ },
-  tasks: { fold: "tasks", file: "client/tasks.tsx", mark: /fold=\{\{ id: "tasks"/ },
-  log: { fold: "activity", file: "client/questions.tsx", mark: /fold=\{\{ id: "activity"/ },
+  // Pull requests, Tasks and Activity are the work card's tabs (invariant 196): the tab strip is their fold, one draws
+  // at a time; their Cards keep their fold ids for any surface that draws them outside the tabs.
+  stacks: { fold: "prs", file: "client/stacks.tsx", mark: /fold=\{\{ id: "prs"/, tab: true },
+  tasks: { fold: "tasks", file: "client/tasks.tsx", mark: /fold=\{\{ id: "tasks"/, tab: true },
+  log: { fold: "activity", file: "client/questions.tsx", mark: /fold=\{\{ id: "activity"/, tab: true },
+  work: { exempt: "Pull requests, Tasks and Activity as one card with tabs (client/work-tabs.tsx): the tabs are its fold" },
   extras: { fold: "workspace", file: "client/panel.tsx", mark: /fold=\{\{ id: "workspace"/ },
   agentCard: { fold: "steps", file: "client/agent-card.tsx", mark: /useFold\(PANEL_FOLDS\.steps, place !== "panel"\)/ },
   pointedCards: { fold: "cards", file: "client/shown-cards.tsx", mark: /useFold\(place === "large" \? null : `\$\{PANEL_FOLDS\.cards\}\.\$\{card\.id\}`/ },
   shownCards: { fold: "cards", file: "client/shown-cards.tsx", mark: /useFold\(place === "large" \? null : `\$\{PANEL_FOLDS\.cards\}\.\$\{card\.id\}`/ },
   shipped: { exempt: "the Shipped notice once the work is done: one moment, not a list to fold" },
-  history: { exempt: "itself a fold, once shipped: it brings back the Pull requests and tasks sections, which fold on their own" },
 };
 
 test("panel-sections-fold: every element the panel lays out is a folded section or exempt with a reason", async () => {
@@ -32,17 +34,18 @@ test("panel-sections-fold: every element the panel lays out is a folded section 
   // The one-column order lists every card; more columns place the same cards (invariant 135).
   const layout = view.slice(view.indexOf("const one = <>"), view.indexOf("</>;", view.indexOf("const one = <>")));
   const names = [...new Set([...layout.matchAll(/\{(\w+)\}/g)].map(m => m[1]).filter(n => n !== "header"))];
-  for (const name of names) assert.match(view, new RegExp(`node: ${name}\\b`), `${name} is placed in the columns too`);
+  const table = view.slice(view.indexOf("const nodes: Record<CardKey, ReactNode> = {"), view.indexOf("};", view.indexOf("const nodes: Record<CardKey, ReactNode> = {")));
+  for (const name of names) assert.match(table, new RegExp(`\\b${name}\\b`), `${name} is placed in the regions too`);
   assert.ok(names.length >= 8, `the layout lines were found (${names.join(", ")})`);
   for (const name of names) assert.ok(SECTIONS[name], `${name} is drawn in the panel: give it a fold (client/fold.tsx PANEL_FOLDS) or an exemption with a reason here`);
   for (const [name, s] of Object.entries(SECTIONS)) {
-    assert.ok(names.includes(name), `${name} is still in the layout (or drop it here)`);
+    assert.ok(names.includes(name) || "tab" in s, `${name} is still in the layout (or drop it here)`);
     if ("exempt" in s) continue;
     assert.match(await source(s.file), s.mark, `${name} folds through the shared fold as "${s.fold}"`);
   }
   // The panel turns the fold on for the components Home's detail pane also draws (there they stay open).
   // Each sits in its card boundary (invariant 189), `guard(name, <Card … fold />)`.
-  assert.match(view, /= guard\("needs", <NeedsYouBlock [^\n]*\bfold \/>\);/);
+  assert.match(view, /= guard\("needs", <NeedsYouBlock [^\n]*\bfold=\{!multi\} pin=\{multi\} \/>\);/, "one column folds it; the wide view's column is its own place");
   assert.match(view, /= guard\("questions", <YourQuestionsCard [^\n]*\bfold \/>\);/);
   assert.deepEqual(Object.keys(PANEL_FOLDS).sort(), [...new Set(Object.values(SECTIONS).flatMap(s => "fold" in s ? [s.fold] : []))].sort(), "every fold id has its section");
 });

@@ -1,12 +1,11 @@
-import { finishedTask } from "../shared/finished";
 import { useKept } from "./kept";
 import { LinkWorkspaceProvider } from "./open-link";
 import { openLinkQuietly } from "./open-link";
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { PagedRows } from "./paged-list";
 import type { SettingsCategory } from "../shared/settings-nav";
 import { recoveryActions } from "./recovery-actions";
-import { Platform, View, type ScrollView as NativeScrollView } from "react-native";
+import { View } from "react-native";
 import { Text } from "./text";
 import { CardBoundary } from "./card-boundary";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
@@ -20,7 +19,7 @@ import { AgentCard, type ViewPlace } from "./agent-card";
 import { DockedPane } from "./docked-pane";
 import type { DockState } from "./dock";
 import { PermissionBlock, useAgentLive } from "./home";
-import { AGENT_SHARE, layoutFor, placeCards, type Layout } from "../shared/workspace-layout";
+import { REGIONS, columnWidths, layoutFor, regionColumn, type CardKey, type Layout } from "../shared/workspace-layout";
 import { workspaceNow } from "../shared/now";
 import type { InboxRow } from "../shared/inbox";
 import { BriefCard, type BriefDeps } from "./brief";
@@ -33,10 +32,12 @@ import { followUpObligations, recoveryBatch } from "../shared/follow-up";
 import { settledForDisplay } from "../shared/presentation";
 import { ago, needsYou } from "../shared/attention";
 import { unconfirmedNote } from "../shared/status";
-import { Button, Card, CardRow, FoldRow, IconButton, errorText, text, useNow, type Theme } from "./kit";
+import { Button, Card, CardRow, IconButton, errorText, text, useNow, type Theme } from "./kit";
 import { VersionMark } from "./updates";
 import { Reveal, Skeleton } from "./motion";
-import { WorkspaceHeader } from "./header";
+import { AboutBlock, WorkspaceHeader } from "./header";
+import { LinksBlock } from "./links-block";
+import { WorkTabs, useWorkTab } from "./work-tabs";
 import { PanelMore } from "./panel-menu";
 import { openRowChat, type StepOpeners } from "./open-steps";
 import type { HomeSources } from "./home-data";
@@ -51,8 +52,6 @@ import { MessagesCard } from "./messages";
 import { PrSheet } from "./pr-sheet";
 import { ActivityCard, QuestionSheet } from "./questions";
 import type { Question } from "../shared/questions";
-import { SpecRow, SpecSheet } from "./spec";
-import { LinkedItemsRow } from "./linked";
 import { mergedColor, tint } from "./theme";
 import { SummaryRow } from "./about";
 import { WhatsNewGate } from "./release-notes";
@@ -62,7 +61,6 @@ import { RichText } from "./rich-text";
 import { ToastHost, useQuestionOpener } from "./toasts";
 import { useShownCards } from "./shown-cards";
 import { useReportTabShowing, useTabShowing } from "./tab-showing";
-import { RaiseSlot } from "./float-over";
 
 export { overviewKey, workspaceKey };
 
@@ -261,8 +259,20 @@ function ShippedCard({ workspace: w, theme, compact, now }: { workspace: Workspa
   </Reveal>;
 }
 
+/** The wide view's Needs-you column with nothing waiting (invariant 196): one line in the same place, never a jump. */
+function CalmLine({ theme }: { theme: Theme }) {
+  const c = theme.colors; const t = text(c);
+  return <View testID="follow-up-calm" accessibilityRole="summary" style={{ marginHorizontal: 12, marginTop: 12, paddingHorizontal: 12, paddingVertical: 12, borderRadius: 8, borderWidth: 1, borderColor: c.border, flexDirection: "row", gap: 8 }}>
+    <View style={{ paddingTop: 2 }}><Icon name="CircleCheck" size={14} color={c.statusSuccess} /></View>
+    <View style={{ flex: 1, gap: 2 }}>
+      <Text style={t.label}>Nothing needs you right now</Text>
+      <Text style={t.meta}>Questions, reviews and merges show up here when the agents need you.</Text>
+    </View>
+  </View>;
+}
+
 /** Quiet extras: the main agent, optional recovery and the Graphite merge-when-ready connection. */
-function WorkspaceCard({ workspace: w, theme, compact, openAgent, browserReady, openOverview, editSpec }: { workspace: Workspace; theme: Theme; compact: boolean; openAgent?: (id: string) => void; browserReady: boolean | null; openOverview: () => void; editSpec: () => void }) {
+function WorkspaceCard({ workspace: w, theme, compact, openAgent, browserReady }: { workspace: Workspace; theme: Theme; compact: boolean; openAgent?: (id: string) => void; browserReady: boolean | null; openOverview: () => void }) {
   const c = theme.colors; const t = text(c);
   const control = useRpc(controlRpc); const send = useRpc(sendRpc); const runRecovery = useRpc(recoverRpc); const cache = useQueryClient(); const toast = useToast();
   const invalidate = () => { void cache.invalidateQueries({ queryKey: workspaceKey(w.id) }); void cache.invalidateQueries({ queryKey: overviewKey }); };
@@ -276,10 +286,8 @@ function WorkspaceCard({ workspace: w, theme, compact, openAgent, browserReady, 
   const active = w.prs.some(p => !settledForDisplay(p));
   const openUrl = (url: string) => openLinkQuietly(url, { workspaceId: w.id });
   // Quiet and folded by default; open or closed is remembered per device, like every panel section.
-  return <Card theme={theme} compact={compact} icon="SlidersHorizontal" title="Spec, agent and recovery" fold={{ id: "workspace", defaultOpen: false }}>
+  return <Card theme={theme} compact={compact} icon="SlidersHorizontal" title="Agent and recovery" fold={{ id: "workspace", defaultOpen: false }}>
     <>
-      <SpecRow workspace={w} theme={theme} compact={compact} onEdit={editSpec} />
-      <LinkedItemsRow workspace={w} theme={theme} compact={compact} />
       <CardRow theme={theme} compact={compact}><SummaryRow workspaceId={w.id} theme={theme} compact={compact} /></CardRow>
       <CardRow theme={theme} compact={compact}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
@@ -397,12 +405,6 @@ function OtherRootAgent({ agentId, mainAgentId, workspace: w, theme, compact, op
   </View>;
 }
 
-function historyLabel(w: Workspace): string {
-  const stacks = new Set(w.prs.map(p => p.stack)).size;
-  const tasks = followUpObligations(w).filter(o => finishedTask(o)).length;
-  return [`${w.prs.length} PR${w.prs.length === 1 ? "" : "s"} in ${stacks} stack${stacks === 1 ? "" : "s"}`, tasks ? `${tasks} task${tasks === 1 ? "" : "s"} done` : null].filter(Boolean).join(" · ");
-}
-
 export type Folds = { isOpen: (key: string) => boolean; toggle: (key: string) => void };
 /** Fold choices shared by a workspace's panel and its larger view during the app session. */
 const sessionFolds = new Map<string, string[]>();
@@ -412,35 +414,6 @@ export function useSessionFolds(workspaceId: string): Folds {
 }
 
 const folds = z.object({ open: z.array(z.string()) });
-
-/** A card's slot in the layout: measured, and placed by shared/workspace-layout.ts. */
-function Slot({ id, onHeight, children }: { id: string; onHeight: (id: string, h: number) => void; children: ReactNode }) {
-  // A card drawing past its edge (the agent card's open `/` list or ? hint) raises its slot over the ones after it.
-  const [up, setUp] = useState(false);
-  return <View onLayout={e => onHeight(id, Math.round(e.nativeEvent.layout.height))} style={up ? { zIndex: 30 } : undefined}>
-    <RaiseSlot.Provider value={setUp}>{children}</RaiseSlot.Provider>
-  </View>;
-}
-
-type PanelCard = { key: string; node: ReactNode; column?: number };
-/**
- * The cards in columns, placed from their measured heights (invariant 149, a-card-resize-redraws-no-other-card). The
- * heights live here, not in WorkspaceView: a card that grows or shrinks (a question picked or closed in Needs you)
- * redraws these columns alone, and every card in them is the same element as before, so React skips it.
- */
-function Columns({ cards, columns }: { cards: readonly PanelCard[]; columns: number }) {
-  // Measured heights and the last placement (so a card whose height changes with its column doesn't flip back and forth).
-  const [heights, setHeights] = useState<Record<string, number>>({});
-  const placed = useRef<Record<string, number>>({});
-  const onHeight = useCallback((id: string, h: number) => setHeights(prev => prev[id] === h ? prev : { ...prev, [id]: h }), []);
-  const where = placeCards(cards, columns, heights, placed.current);
-  placed.current = where;
-  return <View style={{ flexDirection: "row", alignItems: "flex-start" }}>
-    {Array.from({ length: columns }, (_, col) => <View key={col} style={{ flex: columns === 2 ? (col === 0 ? AGENT_SHARE : 1 - AGENT_SHARE) : 1, minWidth: 0 }}>
-      {cards.filter(x => where[x.key] === col).map(x => <Slot key={x.key} id={x.key} onHeight={onHeight}>{x.node}</Slot>)}
-    </View>)}
-  </View>;
-}
 
 /** A pending permission of one agent in the workspace, with Allow and Deny, in Needs you (`permissions`). */
 function AgentPermissions({ agentId, theme, compact }: { agentId: string; theme: Theme; compact: boolean }) {
@@ -496,17 +469,13 @@ function WorkspaceViewBody({ theme, layout, workspace: w, navigation, loadError,
   const compact = layout.compact;
   const [width, setWidth] = useState(0);
   const lay = layoutFor(compact ? 0 : width);
-  // The tasks footer's "in Activity" link scrolls here (showActivity).
   const scrollRef = useRef<unknown>(null);
-  const logRef = useRef<View>(null);
-  const logY = useRef(0);
   const kept = `${place}:${w.id}`;
   const [sheet, setSheet] = useKept<{ key: string; intent: "merge" | "reviewers" | null } | null>(`${kept}:sheet`, null);
   const [question, setQuestion] = useKept<string | null>(`${kept}:question`, null);
   // An Activity row's question past what follow.get carries (shared/history.ts): the sheet draws the page's copy.
   const [oldQuestion, setOldQuestion] = useKept<Question | null>(`${kept}:old-question`, null);
   useQuestionOpener(w.id, setQuestion);
-  const [specOpen, setSpecOpen] = useKept(`${kept}:spec`, false);
   const [moreMenu, setMoreMenu] = useState<ReactNode>(null);
   // Read when the view opens and again when a PR sheet opens (its Open-in-browser actions use it); nothing polls it.
   const browser = useQuery({ queryKey: browserKey, queryFn: () => browserRead({}), staleTime: 0, refetchOnMount: "always" });
@@ -521,10 +490,11 @@ function WorkspaceViewBody({ theme, layout, workspace: w, navigation, loadError,
   const openAgent = navigation ? (agentId: string) => navigation.openAgent({ agentId }) : undefined;
   const done = summary(w, now).status === "done";
   const openPr = (key: string) => setSheet({ key, intent: null });
+  const more = sources ? <PanelMore w={w} sources={sources} theme={theme} compact={compact} openChat={navigation ? row => openRowChat(row, compact, chatOpeners(navigation, { openView, dockSide })) : undefined} openQuestion={setQuestion} openSettings={() => openSettings()} showMenu={setMoreMenu} /> : undefined;
   const header = <WorkspaceHeader workspace={w} theme={theme} compact={compact} now={now} onSettings={openSettings} onRefresh={() => update.mutate()} refreshing={update.isPending} onAuto={next => auto.mutate(next)} autoPending={auto.isPending} notice={loadError ?? null} onOpenPr={openPr}
     resize={resize} onHome={compact && place === "panel" ? openOverview : undefined} openAgent={openAgent} agentLines={!done}
     titleLead={head?.lead} titleTail={head?.tail} actions={head?.actions} forceTitle={place === "home"} moves={moves?.(lay)}
-    more={sources ? <PanelMore w={w} sources={sources} theme={theme} compact={compact} openChat={navigation ? row => openRowChat(row, compact, chatOpeners(navigation, { openView, dockSide })) : undefined} openQuestion={setQuestion} openSettings={() => openSettings()} showMenu={setMoreMenu} /> : undefined} />;
+more={more} />;
   const running = useWorkspaceRunning(sources?.paseo ?? paseo, w.id);
   const rows = useInbox(inbox ?? NO_INBOX, () => inbox?.rows() ?? NO_ROWS);
   // A pending permission is the developer's to answer: first in Needs you, with Allow and Deny; the agent's row says so.
@@ -533,67 +503,70 @@ function WorkspaceViewBody({ theme, layout, workspace: w, navigation, loadError,
   // one-card-never-takes-the-view-down (invariant 189): a card that throws while drawing becomes one line; the rest stays.
   const guard = (name: string, node: ReactNode): ReactNode => node ? <CardBoundary key={name} theme={theme} compact={compact} name={name} resetKey={w.updatedAt}>{node}</CardBoundary> : node;
   const shipped = guard("shipped", <ShippedCard workspace={w} theme={theme} compact={compact} now={now} />);
-  // The agent card: every agent's line, the Chat section and the reply box (the side panel draws none; a phone's Home docks it).
-  const agentCard = guard("agent", <AgentCard workspace={w} inbox={inbox} theme={theme} compact={compact} steps={lay.steps} now={now} place={place} openAgent={openAgent} onSent={onSent} reply={place !== "panel" && !dock} />);
-  const needs = guard("needs", <NeedsYouBlock workspace={w} theme={theme} compact={compact} now={now} brief={ask?.brief ?? null} briefCard={ask?.card ?? null} permissions={permissions} actions={{ openAgent, openPr: (key, intent) => setSheet({ key, intent }), openQuestion: setQuestion }} fold />);
-  // Your questions (docs/needs-you.md#your-questions): under the agent card in one column.
+  const multi = lay.columns > 1;
+  // The agent card: every agent's line, the Chat section and the reply box. The desktop side panel sits beside the
+  // agent's own chat, so it draws the agent rows alone (invariant 196); a phone's tab and Home keep Chat.
+  const agentCard = guard("agent", <AgentCard workspace={w} inbox={inbox} theme={theme} compact={compact} steps={lay.steps} now={now} place={place} openAgent={openAgent} onSent={onSent} reply={place !== "panel" && !dock} chat={place !== "panel" || compact} />);
+  const needs = guard("needs", <NeedsYouBlock workspace={w} theme={theme} compact={compact} now={now} brief={ask?.brief ?? null} briefCard={ask?.card ?? null} permissions={permissions} actions={{ openAgent, openPr: (key, intent) => setSheet({ key, intent }), openQuestion: setQuestion }} fold={!multi} pin={multi} />);
+  // Your questions (docs/needs-you.md#your-questions).
   const agentName = (id: string) => id === w.mainAgentId ? "Main agent" : w.taskAgents?.[id]?.title?.trim() || "Agent";
   const questions = guard("questions", <YourQuestionsCard workspaceId={w.id} mainAgentId={w.mainAgentId} theme={theme} compact={compact} openAgent={openAgent} running={running} fold />);
-  // Once shipped, the stack and tasks are history: one quiet fold instead of two near-empty cards.
-  const history = done && <View style={{ marginHorizontal: compact ? 16 : 12, marginTop: 12, borderRadius: 8, borderWidth: 1, borderColor: theme.colors.border, overflow: "hidden" }}>
-    <View style={{ marginTop: -1 }}><FoldRow theme={theme} compact={compact} open={isOpen("history")} onPress={() => toggle("history")} icon="History" iconColor={theme.colors.foregroundMuted} label={historyLabel(w)} /></View>
-  </View>;
-  const showWork = !done || isOpen("history");
-  const multi = lay.columns > 1;
-  const stacks = showWork && guard("stacks", <StacksCard workspace={w} theme={theme} compact={compact} open={isOpen} toggle={toggle} onOpen={openPr} wide={multi} />);
-  // The tasks footer's "in Activity" goes there: on the web the least scroll that shows it (it can sit in another
-  // column), on a phone its offset in the one column.
-  const showActivity = () => {
-    const node = logRef.current as unknown as { scrollIntoView?(o: object): void } | null;
-    if (Platform.OS === "web" && node?.scrollIntoView) node.scrollIntoView({ block: "start", behavior: "smooth" });
-    else (scrollRef.current as NativeScrollView | null)?.scrollTo({ y: logY.current, animated: true });
-  };
-  const tasks = showWork && guard("tasks", <TasksCard workspace={w} theme={theme} compact={compact} open={isOpen} toggle={toggle} onOpenQuestion={setQuestion} openAgent={openAgent} onShowActivity={showActivity} now={now} />);
+  // Pull requests, Tasks and Activity: one card, one tab drawn at a time (client/work-tabs.tsx). The tasks footer's
+  // "in Activity" switches to the Activity tab.
+  const [tab, setTab] = useWorkTab();
+  const hasTasks = followUpObligations(w).length > 0;
+  const tabBody = (k: "prs" | "tasks" | "activity") => k === "prs"
+    ? guard("stacks", <StacksCard workspace={w} theme={theme} compact={compact} open={isOpen} toggle={toggle} onOpen={openPr} wide={multi} />)
+    : k === "tasks" ? hasTasks ? guard("tasks", <TasksCard workspace={w} theme={theme} compact={compact} open={isOpen} toggle={toggle} onOpenQuestion={setQuestion} openAgent={openAgent} onShowActivity={() => setTab("activity")} now={now} />)
+      : <Text style={[text(theme.colors).meta, { padding: 12 }]}>No tasks yet. The main agent records what it still has to do here.</Text>
+    : guard("activity", <ActivityCard workspace={w} theme={theme} compact={compact} now={now} open={isOpen} toggle={toggle} onOpenQuestion={(id, q) => { setOldQuestion(q ?? null); setQuestion(id); }} />);
+  const work = guard("work", <WorkTabs workspace={w} theme={theme} compact={compact} tab={tab} onTab={setTab} body={tabBody} />);
   // The send queue (what Follow-up sends the main agent next, and the repairs in it): the outbox, under the reply box.
-  const messages = showWork && guard("messages", <MessagesCard workspace={w} theme={theme} compact={compact} openAgent={openAgent} now={now} />);
-  const log = <View ref={logRef} onLayout={e => { logY.current = e.nativeEvent.layout.y; }}>{guard("activity", <ActivityCard workspace={w} theme={theme} compact={compact} now={now} open={isOpen} toggle={toggle} onOpenQuestion={(id, q) => { setOldQuestion(q ?? null); setQuestion(id); }} />)}</View>;
-  const workspaceCard = <WorkspaceCard workspace={w} theme={theme} compact={compact} openAgent={openAgent} browserReady={browser.data ? browser.data.ready : null} openOverview={openOverview} editSpec={() => setSpecOpen(true)} />;
+  const messages = !done && guard("messages", <MessagesCard workspace={w} theme={theme} compact={compact} openAgent={openAgent} now={now} />);
+  const workspaceCard = <WorkspaceCard workspace={w} theme={theme} compact={compact} openAgent={openAgent} browserReady={browser.data ? browser.data.ready : null} openOverview={openOverview} />;
   // Home is a screen, with no client state (useAgent throws there): agent titles read the short id.
   const extrasBare = place === "home" ? <AgentTitleSource.Provider value={noClientState}>{workspaceCard}</AgentTitleSource.Provider> : workspaceCard;
   const extras = guard("workspace", extrasBare);
   // What the agents show (client/shown-cards.tsx): a card a question points at right under Needs you, the rest after
-  // Your questions in one column and in the movable pool in more.
+  // Your questions.
   const shown = useShownCards(w, { theme, compact, now, openQuestion: setQuestion });
   const pointedCards = guard("pointed", shown.pointed);
   const shownCards = shown.others.length ? <>{shown.others.map(x => <View key={x.id}>{guard(`card:${x.id}`, x.node)}</View>)}</> : null;
-  // Priority order. The left column (the wide one in two) is the agent's, or Needs you's while anything waits on the
-  // developer: it reads first, as in one column, and the agent card moves to the next column. In two columns the
-  // decisions and PRs stay right and the record joins the shorter column; in three every other card goes to the
-  // shorter of the two right columns.
   const waiting = needsYou(w, now).length > 0 || !!permissions || !!ask?.card;
-  const right = lay.columns === 2 ? 1 : undefined;
-  const agentCol = waiting ? 1 : 0;
-  const cards: PanelCard[] = [
-    { key: "shipped", node: shipped, column: 0 }, ...(waiting ? [{ key: "needs", node: needs, column: 0 }, { key: "pointed", node: pointedCards, column: 0 }] : []),
-    { key: "agent", node: agentCard, column: agentCol }, { key: "messages", node: messages, column: agentCol }, { key: "history", node: history, column: agentCol },
-    ...(waiting ? [] : [{ key: "needs", node: needs, column: right }, { key: "pointed", node: pointedCards, column: right }]), { key: "questions", node: questions, column: right }, { key: "stacks", node: stacks, column: right },
-    { key: "tasks", node: tasks, column: right },
-    // Each card its own slot in the pool (the shorter column); in one column they read together after Your questions.
-    ...(multi ? shown.others.map(x => ({ key: `card:${x.id}`, node: guard(`card:${x.id}`, x.node) })) : [{ key: "shown", node: shownCards }]),
-    { key: "log", node: log }, { key: "extras", node: extras },
-  ].filter(x => !!x.node);
-  const one = <>{shipped}{needs}{pointedCards}{agentCard}{messages}{questions}{shownCards}{history}{stacks}{tasks}{log}{extras}</>;
+  // Fixed regions (invariant 196): every card has one place, whatever waits, so nothing moves column when a question
+  // arrives or is answered. With nothing waiting the Needs-you column says so in one line, in the same place.
+  const calm = multi && !waiting && !done ? <CalmLine theme={theme} /> : null;
+  const nodes: Record<CardKey, ReactNode> = {
+    shipped, needs, pointed: pointedCards, calm, questions, shown: shownCards,
+    agent: agentCard, messages,
+    links: multi ? <>{guard("about", <AboutBlock workspace={w} theme={theme} openAgent={openAgent} />)}{guard("links", <LinksBlock workspace={w} theme={theme} compact={compact} />)}</> : null,
+    work, history: null, extras,
+  };
+  const one = <>{shipped}{needs}{pointedCards}{agentCard}{messages}{questions}{shownCards}{work}{extras}</>;
+  const widths = columnWidths(width);
+  const columns = multi ? Array.from({ length: lay.columns }, (_, col) => {
+    const keys = (Object.keys(REGIONS) as CardKey[]).filter(k => regionColumn(REGIONS[k], lay.columns) === col);
+    const fixed = col === 0 ? null : lay.columns === 3 && col === 1 ? widths.chat : widths.side;
+    return <View key={col} testID={`follow-up-column-${col}`} style={[{ minWidth: 0, minHeight: 0 }, fixed ? { width: fixed, flexShrink: 0, borderLeftWidth: 1, borderLeftColor: theme.colors.border } : { flex: 1 }]}>
+      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 20 }}>{keys.map(k => nodes[k] ? <View key={k}>{nodes[k]}</View> : null)}</ScrollView>
+    </View>;
+  }) : null;
+  const wideHeader = multi ? <WorkspaceHeader workspace={w} theme={theme} compact={compact} now={now} onSettings={openSettings} onRefresh={() => update.mutate()} refreshing={update.isPending} onAuto={next => auto.mutate(next)} autoPending={auto.isPending} notice={loadError ?? null} onOpenPr={openPr}
+    resize={resize} openAgent={openAgent} titleLead={head?.lead} titleTail={head?.tail} actions={head?.actions} moves={moves?.(lay)} more={more} wide /> : null;
   return <View testID={`follow-up-view-${place}`} onLayout={event => setWidth(event.nativeEvent.layout.width)} style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
     {/* Agent rows peek at their agent's turn on hover (client/turn-view.tsx), where Chat section starts folded. */}
     <PeekHost where={place === "panel" ? "panel" : "main"} theme={theme} compact={compact} openAgent={openAgent} names={agentName} enabled={place === "panel"}>
-    <DockedPane compact={compact} scrollRef={scrollRef as never} header={!compact || place !== "panel" ? top : undefined} dock={dock} style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 20 }}>
+    {multi ? <View style={{ flex: 1, minHeight: 0 }}>
+      {place !== "panel" && top}
+      {wideHeader}
+      <View style={{ flex: 1, minHeight: 0, flexDirection: "row" }}>{columns}</View>
+    </View> : <DockedPane compact={compact} scrollRef={scrollRef as never} header={!compact || place !== "panel" ? top : undefined} dock={dock} style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 20 }}>
       {header}
-      {multi ? <Columns cards={cards} columns={lay.columns} /> : one}
-    </DockedPane>
+      {one}
+    </DockedPane>}
     </PeekHost>
     {guard("pr-sheet", <PrSheet workspace={w} prKey={detailPending ? null : sheet?.key ?? null} intent={sheet?.intent ?? null} theme={theme} compact={compact} browserReady={browser.data?.ready ?? false} onClose={() => setSheet(null)} />)}
     {guard("question-sheet", <QuestionSheet workspace={w} questionId={detailPending ? null : question} fallback={oldQuestion} theme={theme} compact={compact} openAgent={openAgent} onClose={() => setQuestion(null)} />)}
-    {guard("spec-sheet", <SpecSheet workspace={w} open={specOpen} theme={theme} compact={compact} onClose={() => setSpecOpen(false)} />)}
     {/* The More menu draws last, at the view's root, so its own content never paints over it. */}
     {moreMenu}
   </View>;

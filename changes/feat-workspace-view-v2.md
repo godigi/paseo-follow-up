@@ -1,0 +1,3 @@
+- The workspace tab is three steady columns: what needs you, the agent's chat, then the spec, links and pull requests. Nothing jumps between columns when a question arrives or is answered.
+- A long question keeps its options and Send to agent in view while you read it, and the spec and each linked issue, thread or doc open in one click.
+- The side panel beside an agent's chat no longer repeats that chat, and Pull requests, Tasks and Activity are tabs in one card.

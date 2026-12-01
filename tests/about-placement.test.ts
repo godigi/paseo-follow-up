@@ -23,12 +23,12 @@ test("Home's detail pane: the Summary sits right under the title on phone and de
 
 test("the workspace panel: the Summary takes the goal's slot under the title; Rewrite lives in Spec, agent and recovery", async () => {
   const header = await source("client/header.tsx");
-  assert.equal([...header.matchAll(/<SummaryLine\b/g)].length, 3, "phone, narrow/large lead and desktop");
+  assert.equal([...header.matchAll(/<SummaryLine\b/g)].length, 4, "phone, narrow/large lead, desktop and the wide view's AboutBlock");
   assert.doesNotMatch(header, /<Text[^>]*>\{w\.goal\}<\/Text>/, "the goal only shows through the Summary line's fallback");
   const panel = await source("client/panel.tsx");
   assert.doesNotMatch(panel, /AboutSection|\babout=\{/);
-  const card = panel.slice(panel.indexOf('title="Spec, agent and recovery"'));
-  assert.ok(card.indexOf("<SummaryRow") > 0 && card.indexOf("<SummaryRow") < card.indexOf("Main agent"), "first row after the spec");
+  const card = panel.slice(panel.indexOf("function WorkspaceCard("));
+  assert.ok(card.indexOf("<SummaryRow") > 0 && card.indexOf("<SummaryRow") < card.indexOf("Main agent"), "the card's first row");
 });
 
 test("no Linked list, label or fold is left in the Summary's UI", async () => {

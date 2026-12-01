@@ -101,7 +101,7 @@ test("cards off draws no card and no link to one", async () => {
     const body = shown.slice(shown.indexOf(`export function ${fn}`)).split("\nexport ")[0];
     assert.match(body, /useCardsOn\(\)/, `${fn} asks the switch`);
   }
-  assert.match(await src("client/linked.tsx"), /useCardsOn\(\) && !!w\.shownCards/);
+  assert.match(await src("client/links-block.tsx"), /useCardsOn\(\) && !!w\.shownCards/);
 });
 
 test("the switches are in Settings with plain labels", async () => {

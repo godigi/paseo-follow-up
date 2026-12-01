@@ -46,7 +46,7 @@ const HOME_REPLY_HINT = " Sending clears Needs you; Sign off & next moves on wit
  * starts folded; the developer's own fold choice wins everywhere (invariant 132). Home's pane and the main tab mark
  * the selected agent's timeline as on screen while its body shows, so its status-line peek stays shut.
  */
-export function AgentCard({ workspace: w, inbox, theme, compact, steps, now, place, openAgent, onSent, reply }: {
+export function AgentCard({ workspace: w, inbox, theme, compact, steps, now, place, openAgent, onSent, reply, chat: chatShown = true }: {
   workspace: Workspace; inbox?: InboxStore; theme: Theme; compact: boolean;
   /** How many rows of steps the layout tier shows (shared/workspace-layout.ts). */
   steps: number; now: number; place: ViewPlace;
@@ -55,6 +55,11 @@ export function AgentCard({ workspace: w, inbox, theme, compact, steps, now, pla
   onSent?: () => void;
   /** Draw the reply box under the Chat section: never in the side panel, and not on a phone's Home, whose dock has it. */
   reply: boolean;
+  /**
+   * Draw the Chat section at all. The desktop side panel sits beside the agent's own chat, so it draws the agent rows
+   * alone (invariant 196, pass 2: "the sidebar shouldn't have the chat thing at all"); a side question goes in that chat.
+   */
+  chat?: boolean;
 }) {
   const c = theme.colors;
   const rows = useInbox(inbox ?? NO_INBOX, () => inbox?.rows() ?? NO_ROWS);
@@ -65,7 +70,7 @@ export function AgentCard({ workspace: w, inbox, theme, compact, steps, now, pla
   const pick = (agentId: string, chat: boolean) => { if (chat && openAgent) openAgent(agentId); else setSelected(agentId); };
   // Beside that same agent's chat (the side panel next to Paseo's agent view), Chat would repeat what's on screen, so
   // the card keeps its agent rows and leaves Chat out (a-chat-beside-isn-t-repeated). Another agent's Chat still shows.
-  const beside = useChatBeside(place === "panel" ? selected : null);
+  const beside = useChatBeside(place === "panel" ? selected : null) || !chatShown;
   const chat = useChat(selected, place, !beside);
   // The reply box's `/` list open below the box draws past the card's edge, like the hint (client/float-over.ts).
   const [listOut, setListOut] = useState(false);

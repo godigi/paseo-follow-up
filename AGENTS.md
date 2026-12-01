@@ -105,7 +105,7 @@ Paseo app (web, desktop, phone)          Paseo daemon (host)                    
 | Onboarding, release notes and What's new, display settings, trust bypass | `server/onboarding.ts`, `server/release-notes.ts`, `server/trust-bypass.ts`, `shared/onboarding.ts`, `shared/setup-popup.ts`, `shared/changelog.ts`, `shared/version.ts`, `shared/display.ts`, `shared/settings-nav.ts` | [settings](docs/settings.md) |
 | Self-update (check, install, watchdog, rollback), 2.0's move from 1.x | `server/plugin-move.ts`, `server/data-move.ts`, `shared/plugin-move.ts`, `shared/legacy.ts`, `server/updater.ts`, `server/update-registry.ts`, `server/update-provenance.ts`, `server/update-watchdog.mjs`, `server/updates.ts`, `shared/updates.ts`, `shared/update-policy.ts`, `client/updates.tsx` | [updates](docs/updates.md) |
 | Resource governor, never waking agents, worker memory, usage meters | `server/governor.ts`, `server/memory.ts`, `server/agent-load.ts`, `server/usage.ts`, `shared/agent-load.ts`, `shared/resources.ts`, `shared/usage.ts` | [resources](docs/resources.md) |
-| The workspace view (Home's pane, side panel, tab), its agent card and section hints; the reply box's `/` list | `client/panel.tsx`, `client/card-boundary.tsx`, `client/agent-card.tsx`, `client/hint.tsx`, `client/tab-showing.ts`, `shared/tab-showing.ts`, `shared/workspace-layout.ts`, `client/large.tsx`, `client/slash-commands.tsx`, `client/float-over.ts`, `shared/agent-commands.ts`, `server/agent-commands.ts` | [client](docs/client.md#the-workspace-view) |
+| The workspace view (Home's pane, side panel, tab), its agent card and section hints, its work tabs and direct links; the reply box's `/` list | `client/panel.tsx`, `client/work-tabs.tsx`, `client/links-block.tsx`, `client/card-boundary.tsx`, `client/agent-card.tsx`, `client/hint.tsx`, `client/tab-showing.ts`, `shared/tab-showing.ts`, `shared/workspace-layout.ts`, `client/large.tsx`, `client/slash-commands.tsx`, `client/float-over.ts`, `shared/agent-commands.ts`, `server/agent-commands.ts` | [client](docs/client.md#the-workspace-view) |
 | The Chat section's body (steady height, read-back, Show more) and the reply box's draft (shared with the agent's composer) and growing height | `shared/turn-clamp.ts`, `client/composers.ts`, `client/draft-text.ts`, `client/reply-draft.ts`, `shared/reply-draft.ts`, `client/grow.ts`, `shared/grow.ts` | [client](docs/client.md#chat-section), [client](docs/client.md#the-reply-draft) |
 | UI | `index.client.tsx`, `client/`, `client/kept.ts`, `client/row-badges.tsx`, `shared/row-badges.ts`, `client/host-slot.tsx`, `client/dialog-frame.tsx`, `shared/dialog-fit.ts`, `client/field.tsx`, `shared/placeholder-fit.ts`, `client/keyboard.tsx`, `client/scroll-allowlist.ts`, `client/split.tsx`, `shared/split.ts`, `client/pane-allowlist.ts`, `client/search-key.ts`, `shared/search-key.ts`, `client/search-focus.ts`, `shared/search-focus.ts`, `shared/send-shortcut.ts`, `shared/home-keys.ts`, `client/open-link.ts`, `shared/link-open.ts`, `shared/markdown.ts`, `client/text-image.tsx`, `client/full-window.tsx` | [client](docs/client.md), [images in agent text](docs/client.md#images-in-agent-text) |
 | Chat card for agents and workspaces an agent creates | `shared/created.ts`, `server/created-items.ts`, `client/created.tsx` | [client](docs/client.md#created-agent-and-workspace-cards) |
@@ -1805,7 +1805,8 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    count and a short plain line, and open or closed is remembered per device and per section (`PANEL_FOLDS`,
    `shared/settings-nav.ts`), never per workspace, so it survives reloads. Open by default, except Agent's tasks and
    Spec, agent and recovery. Unlike Home's Needs you group (invariant 22), the panel's Needs you stays folded once the
-   developer folds it. A new section takes a `PANEL_FOLDS` id or an exemption with a reason. 2026-11-27, the
+   developer folds it. Pull requests, Agent's tasks and Activity are the work card's tabs (invariant 196): the tabs are
+   their fold, and the section their tab doesn't show isn't built. A new section takes a `PANEL_FOLDS` id or an exemption with a reason. 2026-11-27, the
    developer: "Make sure all panels on the right sidebar are collapsable, like the agent's tasks one, also the needs
    you panel." Guarded by `tests/panel-folds.test.ts` (every element the panel lays out, every `Card`) and
    `scripts/screenshots.mjs --only panel-folds` (Enter both ways and a reload).
@@ -1857,10 +1858,10 @@ These are product rules. Each has tests, and breaking one is a bug even when the
 
 135. **One workspace view** (`one-workspace-view`). Home's detail pane, the right side panel (`follow-up`) and the
    main-area tab (`follow-up-view`) draw one `WorkspaceView` (`client/panel.tsx`), its layout from its own width only
-   (`layoutFor`, `shared/workspace-layout.ts`: one dense column under 560, one roomy under 760, two under 1400, then
-   three), never from where it is mounted. In more than one column the left (wide) column is Needs you's while
-   anything waits on the developer, else the agent card's. Only the head's controls and the reply box differ by place: the side panel
-   never draws the reply box and its Chat section starts folded (the developer's fold wins, invariant 132). The agent
+   (`layoutFor`, `shared/workspace-layout.ts`: one dense column under 560, one roomy under 760, two under 1100, then
+   three), never from where it is mounted. In more than one column every card keeps one region (invariant 196). Only the
+   head's controls and the reply box differ by place: the side panel never draws the reply box, and on desktop no Chat
+   section either (invariant 196). The agent
    card has one header line, the selected agent's row with Chat's controls (? hint, caption and fold, Open chat) at its
    right end (2026-11-30, the developer: "the 2 headers can be merged into one header"), and puts the Chat section (the
    peek's `TurnView` rows) and the reply box together, reading the saved transcript for an
@@ -2041,15 +2042,14 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    live-sized fictional seed with streaming turns: 9 of 40 stayed open and 21 rests never opened, every leave event
    delivered. The screenshot harness freezes the page clock, which hid it. Guarded by `tests/agent-peek.test.ts`.
 
-149. **A card resize redraws no other card** (`a-card-resize-redraws-no-other-card`). In the wide workspace view the
-   cards sit in columns placed from their measured heights (`placeCards`, `shared/workspace-layout.ts`); those heights
-   and the last placement live in `Columns` (`client/panel.tsx`), never in `WorkspaceView`'s own state. A card that
-   grows or shrinks (a question opened, picked or closed in Needs you) redraws the columns alone, and
-   every card in them is the element `WorkspaceView` last built, so React skips it. 2026-11-27, the developer: "Needs
+149. **A card resize redraws no other card** (`a-card-resize-redraws-no-other-card`). In the wide workspace view every
+   card sits in its fixed region (invariant 196): no card's height is measured to place it, so a card that grows or
+   shrinks (a question opened, picked or closed in Needs you) redraws only itself. (Until 2.6 the columns were placed
+   from measured heights, kept in a `Columns` component for the same reason.) 2026-11-27, the developer: "Needs
    you question open felt laggy"; the broad perf check found each pick or close in Needs you redrew the whole panel on
    the desktop web, 3,400-3,600 components (every PR row, task and Activity row) for one tap, because every slot's
-   height went to the view's root. Guarded by `tests/card-resize.test.ts` (the real `WorkspaceView`, three columns: one
-   card's new height draws no text).
+   height went to the view's root. Guarded by `tests/card-resize.test.ts` (the real `WorkspaceView`, three columns: no
+   measured slot, and a card's own measure redraws no other card).
 152. **Checks belong to the current head** (`checks-belong-to-the-current-head`). A pass, a failure or a conflict
    (the `wait_for_checks` answer and message, Needs you's checks items, the PR row's chip) is reported only for check
    results read for the PR's current head, at a read asked after the wait began. The head comes from `headRefOid`
@@ -2456,6 +2456,23 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    gates every chat open's side-panel step (`rowOpenSteps`' `dock`). 2026-12-01, the developer before 2.6.0 stable:
    "I want users to be able to turn off the custom agent panels for example, and to configure if the sidebar opens the
    follow-up tab or not". Guarded by `tests/feature-switches.test.ts`.
+
+196. **The wide view has fixed regions** (`fixed-regions`). From two columns on (`layoutFor`, 760 px of the view's own
+   width; three from 1100), every card of the workspace view has one region, one table (`REGIONS`,
+   `shared/workspace-layout.ts`): decide (Shipped, Needs you, a pointed card, Your questions, shown cards, or "Nothing
+   needs you right now" in the same place), talk (the agent card with its Chat and reply box, Messages to the agent)
+   and check (Summary and Why it matters, "Spec and linked", the work card, Agent and recovery). Nothing picks a column
+   by state or by measured height (no `placeCards`), so nothing changes column when a question arrives or is answered;
+   the chat and check columns have fixed widths (`columnWidths`) and each column scrolls on its own under a two-line
+   head. A large question keeps its options, field and Send at the foot of its column while its text scrolls (QuestionBody
+   `pin`, sticky on the web). The spec and each open linked item are one click each (`LinksBlock`, `LinksStrip`), and
+   Pull requests, Tasks and Activity are one card with tabs that builds only the tab on screen (`WorkTabs`). The desktop
+   side panel draws the agent rows without Chat or a reply box: the agent's own chat is beside it. 2026-11-29, the
+   developer: "the sidebar shouldn't have the chat thing at all cause it's beside the chat anyway", "I want the
+   important info like the spec link to be one click", and a large question with options filled the first screen with
+   Send below the fold; the layout placed cards into the shorter column, so the agent card moved column whenever Needs
+   you filled or emptied. Guarded by `tests/workspace-view.test.ts`, `tests/card-resize.test.ts` and
+   `scripts/screenshots.mjs --only view-v2` (Send inside a 900 px window at 1440 and 1280; the side panel draws no Chat).
 
 ## Bugs
 

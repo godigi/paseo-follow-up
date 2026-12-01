@@ -67,7 +67,7 @@ const busy = workspace({
   obligations: Array.from({ length: 10 }, (_, i) => obligationSchema.parse({ id: `t${i}`, title: `Backfill table ${i}`, status: "waiting", afterPrs: [], evidence: "", enable_follow_up: true, revision: 0 })),
 });
 
-test("a-card-resize-redraws-no-other-card: a card that grows in the wide panel redraws no card", { timeout: 60_000 }, async () => {
+test("a-card-resize-redraws-no-other-card: in fixed regions no card reports its height to the view", { timeout: 60_000 }, async () => {
   const probe: Probe = { texts: 0, layouts: [] };
   (globalThis as { __cardResizeProbe?: Probe }).__cardResizeProbe = probe;
   const { WorkspaceView } = await bundleView();
@@ -83,14 +83,15 @@ test("a-card-resize-redraws-no-other-card: a card that grows in the wide panel r
   const mark = probe.layouts.length, drawnNarrow = probe.texts;
   await act(() => { view.onLayout({ nativeEvent: { layout: { width: 1600, height: 900, x: 0, y: 0 } } }); });
   assert.ok(probe.texts - drawnNarrow > 50, `the wide panel draws its cards (${probe.texts - drawnNarrow} texts)`);
-  // Each card's slot reports its height (Slot's onLayout); the scroll and Activity measure themselves for other reasons.
+  // Fixed regions (invariant 196): no card reports its height to anything above it, so a card that grows or shrinks
+  // (a question opened, picked or closed in Needs you) can only redraw itself.
   const slots = probe.layouts.slice(mark).filter(l => !l.testID && /\bonHeight\(/.test(String(l.onLayout)));
-  assert.ok(slots.length >= 5, `the cards sit in measured slots (${slots.length})`);
-  await act(() => { for (const s of slots) s.onLayout({ nativeEvent: { layout: { width: 400, height: 200, x: 0, y: 0 } } }); });
-  // One card grows (a question opened, picked or closed in Needs you).
+  assert.equal(slots.length, 0, "no measured slots: placement never waits on a card's height");
+  // Every card sits in its region's column.
   const drawn = probe.texts;
-  await act(() => { slots[0]!.onLayout({ nativeEvent: { layout: { width: 400, height: 260, x: 0, y: 0 } } }); });
-  assert.equal(probe.texts - drawn, 0, `one card's new height redrew ${probe.texts - drawn} texts: the heights belong to the columns, never WorkspaceView`);
+  const others = probe.layouts.slice(mark).filter(l => !l.testID);
+  await act(() => { for (const l of others) if (!/setWidth|setRowWidth/.test(String(l.onLayout))) l.onLayout({ nativeEvent: { layout: { width: 400, height: 260, x: 0, y: 0 } } }); });
+  assert.ok(probe.texts - drawn < 40, `measures inside cards redraw no other card (${probe.texts - drawn} texts)`);
   await act(() => { r.unmount(); });
   client.clear();
 });

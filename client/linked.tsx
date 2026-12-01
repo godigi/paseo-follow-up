@@ -1,7 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useOpenLink } from "./open-link";
-import { SpecCardChip } from "./shown-cards";
-import { useCardsOn } from "./display";
 import { Platform, View, type TextInput as NativeTextInput } from "react-native";
 import { Pressable, Text } from "./text";
 import { useRpc } from "@getpaseo/plugin/client";
@@ -10,11 +8,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { linkedIndexRpc, linkedItemsRpc, setLinkedItemsRpc } from "../shared/contracts";
 import type { LinkedKind, LinkedView, LinkedViewItem } from "../shared/linked";
 import type { ListWorkspace as Workspace } from "../shared/list";
-import { CHIP_MAX, LINKED_EMPTY, linkedChip, linkedGroups, linkedRow, linkedSpec, pasteToAdd, referencesShown, type LinkedChipModel, type RowGlyph } from "../shared/linked-display";
+import { LINKED_EMPTY, linkedGroups, linkedRow, linkedSpec, pasteToAdd, type RowGlyph } from "../shared/linked-display";
 import { BRAND_ICONS } from "./brand-icons";
-import { Button, CardRow, IconButton, errorText, space, text, type Theme } from "./kit";
+import { Button, IconButton, errorText, space, text, type Theme } from "./kit";
 import { Skeleton } from "./motion";
-import { SpecChip, SpecSheet } from "./spec";
+import { SpecSheet } from "./spec";
 import type { Colors } from "./theme";
 import { Field } from "./field";
 
@@ -62,29 +60,6 @@ export function LinkedGlyph({ glyph, colors: c, size }: { glyph: RowGlyph | { ty
 }
 
 /**
- * The Linked chip: the Spec chip's anatomy (hairline pill, 24px plus hit slop on desktop, 36 plus slop on phones), one
- * mark and count per kind, then +N. No status colour and no arrow: it opens an in-app list.
- */
-export function LinkedChip({ model, theme, compact, onPress }: { model: LinkedChipModel; theme: Theme; compact: boolean; onPress: () => void }) {
-  const c = theme.colors;
-  // 14 on both: at 12 the Linear mark's stripes blur into a blob.
-  const mark = 14;
-  const count = { color: c.foreground, fontSize: 12, lineHeight: 16, fontWeight: "600" as const, fontVariant: ["tabular-nums" as const] };
-  // The desktop tooltip: React Native Web drops `title` on a Pressable, so it goes on the DOM node itself.
-  const ref = useRef<View | null>(null);
-  useEffect(() => { if (Platform.OS === "web") (ref.current as unknown as { setAttribute?: (k: string, v: string) => void } | null)?.setAttribute?.("title", model.tooltip); }, [model.tooltip]);
-  return <Pressable ref={ref} accessibilityRole="button" accessibilityLabel={model.label} onPress={onPress} hitSlop={compact ? 4 : 6}
-    style={state => ({ flexDirection: "row", alignItems: "center", gap: 8, minHeight: compact ? 36 : 24, paddingHorizontal: compact ? 10 : 8, borderRadius: 999, borderWidth: 1, borderColor: c.border,
-      backgroundColor: state.pressed ? c.surface2 : hovered(state) ? c.surface1 : "transparent" })}>
-    {model.parts.map(p => <View key={p.kind} style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-      <LinkedGlyph glyph={{ type: "kind", kind: p.kind }} colors={c} size={mark} />
-      <Text style={count}>{p.count}</Text>
-    </View>)}
-    {model.more > 0 && <Text style={[count, { color: c.foregroundMuted }]}>+{model.more}</Text>}
-  </Pressable>;
-}
-
-/**
  * The Linked sheet plus the spec sheet its spec row edits, as one unit any surface can host. `open(focus)` shows the
  * list; "Edit spec link…" swaps to the spec sheet (one modal at a time).
  */
@@ -99,48 +74,6 @@ export function useLinkedSheets(workspace: Workspace, theme: Theme, compact: boo
     <SpecSheet workspace={workspace} open={which === "spec"} theme={theme} compact={compact} onClose={() => setWhich(null)} />
   </>;
   return { open: () => setWhich("linked"), editSpec: () => setWhich("spec"), element };
-}
-
-/**
- * The references line: the Spec chip (moved out of the title row, so it never jumps) and the Linked chip. Nothing at
- * all when there's no spec and nothing linked, so such a panel looks exactly as before. Phones too:
- * it wraps under the Summary, never in the 44px bar (which can't hold it beside Home and settings at 390pt).
- */
-export function ReferencesLine({ workspace: w, theme, compact }: { workspace: Workspace; theme: Theme; compact: boolean }) {
-  const query = useLinked(w.id);
-  const sheets = useLinkedSheets(w, theme, compact);
-  const counts = query.data?.counts as LinkedView["counts"] | undefined;
-  // The agent keeps its spec as the card `spec` (docs/cards.md): the header's spec link goes to that card.
-  const specCard = useCardsOn() && !!w.shownCards?.some(s => s.id === "spec");
-  if (!referencesShown(w.spec?.url || (specCard ? "card" : null), counts)) return sheets.element;
-  const model = linkedChip(counts, compact ? CHIP_MAX.phone : CHIP_MAX.desktop);
-  return <>
-    <View style={{ flexDirection: "row", alignItems: "center", gap: compact ? 6 : 8, flexWrap: "wrap", marginTop: 2 }}>
-      {specCard ? <SpecCardChip workspace={w} theme={theme} compact={compact} /> : !!w.spec?.url && <SpecChip workspace={w} theme={theme} compact={compact} />}
-      {model && <LinkedChip model={model} theme={theme} compact={compact} onPress={sheets.open} />}
-    </View>
-    {sheets.element}
-  </>;
-}
-
-/** The way in when nothing is linked: a row in "Spec, agent and recovery", under the spec row. */
-export function LinkedItemsRow({ workspace: w, theme, compact }: { workspace: Workspace; theme: Theme; compact: boolean }) {
-  const t = text(theme.colors, compact);
-  const query = useLinked(w.id);
-  const sheets = useLinkedSheets(w, theme, compact);
-  const model = linkedChip(query.data?.counts as LinkedView["counts"] | undefined, 6);
-  const line = query.error ? `Couldn't load: ${errorText(query.error)}` : query.isPending ? "Loading…" : model ? model.tooltip : "None yet. Agents link the issues and threads they start from.";
-  return <CardRow theme={theme} compact={compact}>
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-      <View style={{ flex: 1, minWidth: 160, gap: 2 }}>
-        <Text style={t.label}>Linked items</Text>
-        <Text numberOfLines={2} style={t.meta}>{line}</Text>
-      </View>
-      <Button theme={theme} compact={compact} icon={model ? "List" : "Plus"} title={model ? "Open" : "Add"}
-        accessibilityLabel={model ? "Open linked items" : "Add a linked item"} onPress={sheets.open} />
-    </View>
-    {sheets.element}
-  </CardRow>;
 }
 
 type Removed = { key: string; label: string };

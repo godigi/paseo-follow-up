@@ -50,7 +50,7 @@ const arg = (name, fallback) => { const i = argv.indexOf(name); return i >= 0 ? 
 // What's new reinstalls the plugin as the CHANGELOG's newest stable, so it goes last: every other shot shows the version under test.
 const SHOTS = ["setup", "home", "sidebar", "panel", "questions", "pill", "pr-sheet", "phone", "linked-items", "notes-home", "notes-panel", "tasks", "tasks-sheet", "tasks-phone", "whats-new"];
 /** Opt-in review sets, never part of the README run: they seed extra workspaces of their own. */
-const REVIEW_SHOTS = ["closed-settled", "cards", "badges", "enter-send", "chat-section", "own-sort", "sidebar-search", "menu-bounds", "outside-runs", "tasks-view", "settings-tabs", "dictation", "local-titles", "shortcut", "search-focus", "split", "rowchips", "needs-you-states", "own-answer", "dock-in-view", "keyboard-room", "search-wrap", "strip-wrap", "done-brief", "pick-notes", "review-mode", "deploy-check", "feeds", "put-in-chat", "sending", "pr-link", "merge-click", "reviewers-click", "catch-up", "icon", "home-keys", "more-context", "dismiss", "layout-search", "pr-scale", "paged-lists", "pr-stats-settings", "morning-brief", "older-briefs", "new", "pr-stats", "pr-stats-off", "archive", "paste-images", "attach-images", "compass", "compass-suggest", "compass-readers", "batch-churn", "scheduled-tasks", "your-questions", "now-line", "peek", "steps-md", "chat-images", "pr-now", "panel-folds", "optimistic-answers", "workspace-view", "side-panel", "question-links", "gallery", "frames", "onboarding", "setup-popup", "advanced", "chat-questions", "progress", "slash-commands", "first-frame", "dialog-fit", "agent-card", "feature-switches", "md-list"];
+const REVIEW_SHOTS = ["closed-settled", "cards", "badges", "enter-send", "chat-section", "own-sort", "sidebar-search", "menu-bounds", "outside-runs", "tasks-view", "settings-tabs", "dictation", "local-titles", "shortcut", "search-focus", "split", "rowchips", "needs-you-states", "own-answer", "dock-in-view", "keyboard-room", "search-wrap", "strip-wrap", "done-brief", "pick-notes", "review-mode", "deploy-check", "feeds", "put-in-chat", "sending", "pr-link", "merge-click", "reviewers-click", "catch-up", "icon", "home-keys", "more-context", "dismiss", "layout-search", "pr-scale", "paged-lists", "pr-stats-settings", "morning-brief", "older-briefs", "new", "pr-stats", "pr-stats-off", "archive", "paste-images", "attach-images", "compass", "compass-suggest", "compass-readers", "batch-churn", "scheduled-tasks", "your-questions", "now-line", "peek", "steps-md", "chat-images", "pr-now", "panel-folds", "optimistic-answers", "workspace-view", "view-v2", "side-panel", "question-links", "gallery", "frames", "onboarding", "setup-popup", "advanced", "chat-questions", "progress", "slash-commands", "first-frame", "dialog-fit", "agent-card", "feature-switches", "md-list"];
 /** Pasted images and their Add image button share one harness setup (an Overseer and the fixture provider taking images). */
 const PASTE_LIKE = only => only.includes("paste-images") || only.includes("attach-images");
 const only = arg("--only") ? arg("--only").split(",").map(s => s.trim()).filter(Boolean) : SHOTS;
@@ -121,7 +121,7 @@ if (only.includes("sidebar") && !paseo016) fail(`the sidebar shot needs the Pase
 if (only.includes("feeds") && only.length > 1) fail("run --only feeds on its own (npm run test:feeds)");
 /** 0.15 and every later minor (0.18.1 is the harness CLI today): a new Paseo minor must not fail these shots by its number alone. */
 const PASEO_015_OR_LATER = /(^|\D)0\.(1[5-9]|[2-9]\d)\.\d+/;
-const paseoOk = only.includes("chat-section") ? /(^|\D)0\.1[5-9]\.\d+/ : only.includes("menu-bounds") || only.includes("outside-runs") || only.includes("settings-tabs") || only.includes("new") || only.includes("onboarding") || PASTE_LIKE(only) || only.includes("gallery") || only.includes("search-focus") || only.includes("frames") || only.includes("your-questions") || only.includes("chat-questions") || only.includes("peek") || (only.includes("dialog-fit") && !only.includes("pr-stats-settings")) || (only.includes("keyboard-room") || only.includes("enter-send")) || argv.includes("--parity-review") ? PASEO_015_OR_LATER : only.includes("badges") ? /(^|\D)0\.1[7-9]\.\d+/ : only.includes("own-sort") || only.includes("cards") || only.includes("feature-switches") || only.includes("side-panel") || only.includes("agent-card") || only.includes("sidebar-search") ? /(^|\D)0\.1[6-9]\.\d+/ : only.includes("progress") ? /(^|\D)0\.1[5-9]\.\d+/ : only.includes("sidebar") || only.includes("feeds") || only.includes("put-in-chat") || argv.includes("--sidebar-review") || argv.includes("--overseer-review") || argv.includes("--keys-review") || argv.includes("--rank-review") || argv.includes("--sortfoot-review") || argv.includes("--secsearch-review") || argv.includes("--github-wait-review") ? /(^|\D)0\.1[56]\.\d+/ : /(^|\D)0\.15\.\d+/;
+const paseoOk = only.includes("chat-section") ? /(^|\D)0\.1[5-9]\.\d+/ : only.includes("menu-bounds") || only.includes("outside-runs") || only.includes("settings-tabs") || only.includes("new") || only.includes("onboarding") || PASTE_LIKE(only) || only.includes("gallery") || only.includes("search-focus") || only.includes("frames") || only.includes("your-questions") || only.includes("chat-questions") || only.includes("peek") || (only.includes("dialog-fit") && !only.includes("pr-stats-settings")) || (only.includes("keyboard-room") || only.includes("enter-send")) || argv.includes("--parity-review") ? PASEO_015_OR_LATER : only.includes("badges") ? /(^|\D)0\.1[7-9]\.\d+/ : only.includes("own-sort") || only.includes("cards") || only.includes("feature-switches") || only.includes("side-panel") || only.includes("view-v2") || only.includes("agent-card") || only.includes("sidebar-search") ? /(^|\D)0\.1[6-9]\.\d+/ : only.includes("progress") ? /(^|\D)0\.1[5-9]\.\d+/ : only.includes("sidebar") || only.includes("feeds") || only.includes("put-in-chat") || argv.includes("--sidebar-review") || argv.includes("--overseer-review") || argv.includes("--keys-review") || argv.includes("--rank-review") || argv.includes("--sortfoot-review") || argv.includes("--secsearch-review") || argv.includes("--github-wait-review") ? /(^|\D)0\.1[56]\.\d+/ : /(^|\D)0\.15\.\d+/;
 if (!paseoVersion || !paseoOk.test(paseoVersion)) fail(`needs the Paseo CLI 0.15.x on PATH (found ${paseoVersion ?? "none"}); run through harness-slot or put ~/paseo-harness/cli/0.15.4/bin first`);
 if (changelogArg && !existsSync(changelogArg)) fail(`--whats-new-changelog: no file at ${changelogArg}`);
 const optimiser = await findOptimiser();
@@ -224,6 +224,15 @@ function pulls() {
       314: { title: "Email the export link when ready", state: "OPEN", author: "dana", base: "branch-312", reviewers: ["ravi"], checks: [ok("test"), ok("lint")] },
       315: { title: "Try a streaming batch writer", state: "CLOSED", author: "dana", checks: [ok("test"), ok("lint")] },
       316: { title: "Benchmark the batch writer", state: "CLOSED", author: "dana", base: "branch-315", checks: [ok("test"), ok("lint")] },
+    } : {}),
+    // view-v2 only (fixed-regions, invariant 196): a checkout-retries stack, one failing, one approved, one merged, one closed.
+    ...(only.includes("view-v2") ? {
+      2141: { repo: "acme/storefront", title: "Add a retry policy for declined card payments", state: "MERGED", author: "dana", checks: [ok("test"), ok("lint")] },
+      2142: { repo: "acme/storefront", title: "Idempotency keys for payment retries", state: "OPEN", author: "dana", base: "branch-2141", reviewers: ["ravi"], checks: [failed("unit (payments)"), ok("lint")] },
+      2143: { repo: "acme/storefront", title: "Show retry progress on the order page", state: "OPEN", author: "dana", base: "branch-2142", approved: true, reviewed: ["ravi"], checks: [ok("test"), ok("lint")] },
+      2144: { repo: "acme/storefront", title: "Retry metrics and alert thresholds", state: "OPEN", author: "dana", base: "branch-2143", reviewers: ["kofi"], checks: [ok("test"), ok("lint")] },
+      2146: { repo: "acme/storefront", title: "Retry scheduler: poll for due payments every 30 s", state: "OPEN", author: "dana", base: "branch-2144", draft: true, checks: [running("test"), ok("lint")] },
+      2140: { repo: "acme/storefront", title: "Client-side retry button (replaced by #2141)", state: "CLOSED", author: "dana", checks: [ok("test"), ok("lint")] },
     } : {}),
     // question-links only (checks-say-what-they-are-doing): an upstream fork PR whose required checks never start.
     ...(only.includes("question-links") ? { 8811: { title: "Cap retries for forked builds", state: "OPEN", author: "dana", reviewers: ["ravi"], checks: [] } } : {}),
@@ -1136,6 +1145,43 @@ const PAGED_STATES = [
       msg(`Answered ${PAGED_QUESTIONS} calls in chat and finished ${PAGED_TASKS_DONE} checks; ${PAGED_TASKS_OPEN} backfills are next.`)] },
 ];
 
+/**
+ * view-v2 only (fixed-regions, invariant 196): the workspace view pass 2's large question. A long body with a numbered
+ * list, inline code and links (a PR, a doc, an issue), a context paragraph, four options with long consequences plus
+ * Something else, one recommended; a short second question; a stack with a failing, an approved, a merged and a closed
+ * PR; a spec and linked items. Every name, number and title is invented.
+ */
+const V2_BODY = [
+  "The retry worker needs to know, for each declined payment, how many attempts it has made and when the next one is due. Two things decide where that lives:",
+  "",
+  "1. `payment_attempts` has about 41 M rows and its `(order_id, created_at)` index is the busiest one in `acme-payments-prod`. Adding `next_retry_at` there (see the [payments data model](https://docs.acme.dev/payments/data-model)) means a backfill under live traffic and one more partial index on the hottest table (dry run on a staging copy: 52 min).",
+  "2. The scheduler in acme/storefront#2146 polls every 30 s. A Redis sorted set (`retry:due`) would let it pop due payments in O(log n), but a Redis flush loses every pending retry unless the worker rebuilds the set from `payment_attempts` when it starts, and support's admin panel only reads Postgres ([ACME-431](https://linear.app/acme/issue/ACME-431)).",
+].join("\n");
+const V2_STATES = [
+  { key: "v2-retries", title: "Retry failed card payments at checkout", minute: 196, prompt: "ACME-412: retry declined card payments automatically, show the shopper what is happening, and alert when retries spike.",
+    steps: [rpc("follow.enroll", { goal: "ACME-412 Retry declined card payments with idempotency keys, show the shopper, alert on spikes" }),
+      ...[2140, 2141, 2142, 2143, 2144, 2146].map((number, i, all) => rpc("follow.register-pr", { repo: "acme/storefront", number, stack: number === 2140 ? "Retry button" : "Checkout retries", ...(i > 1 ? { parentNumber: all[i - 1] } : {}) })),
+      rpc("follow.obligation", { title: "Run the idempotency-key backfill after #2142 deploys", status: "waiting", afterPrs: ["acme/storefront#2142"] }),
+      rpc("follow.obligation", { title: "Verify retry metrics in production", status: "waiting", afterPrs: ["acme/storefront#2144"] }),
+      rpc("follow.show", { id: "spec", title: "Checkout retry spec", blocks: [{ type: "text", md: "Retry declined cards up to 3 times with idempotency keys." }, { type: "files", items: [{ url: "https://docs.acme.dev/payments/checkout-retry-spec", label: "Checkout retry spec" }] }] }),
+      rpc("follow.link-item", { ref: "https://example.com/acme/issues/ACME-431", title: "ACME-431 · Retry state survives deploys", why: "What Q1 decides" }),
+      rpc("follow.link-item", { ref: "https://example.slack.com/archives/C0PAYMENTS/p1772614800000200", title: "#support-payments: charged twice on retry?", why: "Where support raised it" }),
+      rpc("follow.link-item", { ref: "https://docs.acme.dev/payments/data-model", title: "Payments data model", why: "The tables a retry touches" }),
+      rpc("follow.ask-question", { title: "Where should retry state live while a payment waits for its next attempt?", question: V2_BODY, mode: "stop",
+        background: "Support's runbook assumes an agent can see a payment's retry state in the admin panel. Writes to `payment_attempts` run at 18 ms p95 today; the on-call asked that nothing add more than 5 ms to that path before the Dec 12 freeze.",
+        links: [{ label: "Payments data model", url: "https://docs.acme.dev/payments/data-model" }, { label: "ACME-431", url: "https://example.com/acme/issues/ACME-431" }], pr: "acme/storefront#2146",
+        options: [
+          { letter: "A", label: "Postgres: two columns on payment_attempts", consequence: "Add `next_retry_at` and `retry_count`, backfill in 10 k-row batches overnight, and index `WHERE next_retry_at IS NOT NULL`. One source of truth and the admin panel shows it for free; costs the 52-minute backfill and one more index on the busiest table." },
+          { letter: "B", label: "Postgres: a separate payment_retries table", consequence: "A narrow table keyed by `payment_id`, written only by the retry worker. No backfill and no lock on `payment_attempts`; the admin panel needs one join and a small change in #2143, and two tables can disagree if the worker crashes between writes." },
+          { letter: "C", label: "Redis sorted set, rebuilt when the worker starts", consequence: "`retry:due` scored by due time and rebuilt from `payment_attempts` on boot. Fastest to poll and no migration at all; a flush between boots delays retries until the next restart, and support can't see retry state without a new admin endpoint." },
+          { letter: "D", label: "Keep it in memory until the dashboards land", consequence: "Ship #2146 with in-process timers and come back to this later. The smallest change today; every deploy drops pending retries, about 40 payments a day, each retried by hand from the support queue." }],
+        recommend: "A" }),
+      rpc("follow.ask-question", { title: "Show the retry banner to guest shoppers too?", question: "Guests have no order page after checkout, only the confirmation email. The banner in #2143 can show on the confirmation screen for 10 minutes, or guests can get a second email when the retry settles.",
+        options: [{ letter: "A", label: "Banner on the confirmation screen", consequence: "Shows for 10 minutes or until the retry settles; nothing new to send." }, { letter: "B", label: "A second email when the retry settles", consequence: "Needs a new template; guests who closed the tab still find out." }], recommend: "A" }),
+      msg("Banner placement noted for #2143. The scheduler in #2146 is next, and before I pick where retry state lives I need a decision: it changes the migration and the admin panel."),
+      rpc("follow.needs-you", { kind: "decision", ask: "Where retry state lives, and the guest banner", questions: ["Q1", "Q2"] })] },
+];
+
 /** review-mode only (a-no-review-repo-never-asks-for-review-or-merge): a PR with no reviewers in a reviewed repository. */
 const REVIEW_MODE_STATES = [
   { key: "rm-audit", title: "Audit log export", minute: 180, prompt: "APP-190: export the audit log as CSV from the admin page.", flag: false,
@@ -1225,7 +1271,7 @@ async function seed({ call, home }) {
   if (only.includes("review-mode") || only.includes("pr-link")) await call("follow.save-reviewers", { repo: "example/app", reviewers: [{ login: "ravi", name: "Ravi" }] });
   // reviewers-click: Ravi and Mina review example/app, so each PR's row reads "Add reviewers to #N: Ravi and Mina".
   if (only.includes("reviewers-click")) await call("follow.save-reviewers", { repo: "example/app", reviewers: [{ login: "ravi", name: "Ravi" }, { login: "mina", name: "Mina" }] });
-  const specs = [...WORKSPACES.filter(w => !only.includes("pr-now") || ["audit", "billing"].includes(w.key)).filter(w => !(argv.includes("--rename-fixup-review") || only.includes("local-titles")) || ["audit", "billing"].includes(w.key)), ...(only.includes("needs-you-states") || only.includes("panel-folds") || only.includes("tasks-view") || only.includes("own-answer") || only.includes("optimistic-answers") || (only.includes("keyboard-room") || only.includes("enter-send")) || only.includes("more-context") || only.includes("dismiss") || only.includes("dock-in-view") || only.includes("catch-up") || only.includes("dictation") || PASTE_LIKE(only) ? NEEDS_YOU_STATES : []), ...(only.includes("done-brief") ? DONE_BRIEF : []), ...(only.includes("closed-settled") ? CLOSED_SETTLED_STATES : []), ...(only.includes("pick-notes") || only.includes("optimistic-answers") || only.includes("dock-in-view") || only.includes("catch-up") || only.includes("dictation") ? PICK_NOTES : []), ...(only.includes("review-mode") || only.includes("pr-link") ? REVIEW_MODE_STATES : []), ...(only.includes("sending") ? SENDING_STATES : []), ...(only.includes("merge-click") || only.includes("dismiss") ? MERGE_CLICK_STATES : []), ...(only.includes("reviewers-click") ? REVIEWERS_CLICK_STATES : []), ...(only.includes("pr-scale") ? PR_SCALE_STATES : []), ...(only.includes("batch-churn") ? BATCH_CHURN_STATES : []), ...(only.includes("scheduled-tasks") ? SCHEDULED_STATES : []), ...(only.includes("paged-lists") ? PAGED_STATES : []), ...(only.includes("now-line") ? NOW_LINE_STATES : []), ...(only.includes("peek") ? PEEK_STATES : []), ...(only.includes("steps-md") ? STEPS_MD_STATES : []), ...(only.includes("chat-images") ? CHAT_IMG_STATES : []), ...(only.includes("chat-section") ? RS_STATES : []), ...(only.includes("pr-now") ? PR_NOW_STATES : []), ...(only.includes("question-links") ? QL_STATES : []), ...(only.includes("progress") ? PROGRESS_STATES : []), ...(only.includes("cards") || only.includes("feature-switches") ? CARD_STATES.slice(0, 1) : []), ...(only.includes("agent-card") ? AC_STATES : []), ...(only.includes("md-list") ? MD_LIST_STATES : [])];
+  const specs = [...WORKSPACES.filter(w => !only.includes("pr-now") || ["audit", "billing"].includes(w.key)).filter(w => !(argv.includes("--rename-fixup-review") || only.includes("local-titles")) || ["audit", "billing"].includes(w.key)), ...(only.includes("needs-you-states") || only.includes("panel-folds") || only.includes("tasks-view") || only.includes("own-answer") || only.includes("optimistic-answers") || (only.includes("keyboard-room") || only.includes("enter-send")) || only.includes("more-context") || only.includes("dismiss") || only.includes("dock-in-view") || only.includes("catch-up") || only.includes("dictation") || PASTE_LIKE(only) ? NEEDS_YOU_STATES : []), ...(only.includes("done-brief") ? DONE_BRIEF : []), ...(only.includes("closed-settled") ? CLOSED_SETTLED_STATES : []), ...(only.includes("pick-notes") || only.includes("optimistic-answers") || only.includes("dock-in-view") || only.includes("catch-up") || only.includes("dictation") ? PICK_NOTES : []), ...(only.includes("review-mode") || only.includes("pr-link") ? REVIEW_MODE_STATES : []), ...(only.includes("sending") ? SENDING_STATES : []), ...(only.includes("merge-click") || only.includes("dismiss") ? MERGE_CLICK_STATES : []), ...(only.includes("reviewers-click") ? REVIEWERS_CLICK_STATES : []), ...(only.includes("pr-scale") ? PR_SCALE_STATES : []), ...(only.includes("batch-churn") ? BATCH_CHURN_STATES : []), ...(only.includes("scheduled-tasks") ? SCHEDULED_STATES : []), ...(only.includes("paged-lists") ? PAGED_STATES : []), ...(only.includes("now-line") ? NOW_LINE_STATES : []), ...(only.includes("peek") ? PEEK_STATES : []), ...(only.includes("steps-md") ? STEPS_MD_STATES : []), ...(only.includes("chat-images") ? CHAT_IMG_STATES : []), ...(only.includes("chat-section") ? RS_STATES : []), ...(only.includes("pr-now") ? PR_NOW_STATES : []), ...(only.includes("question-links") ? QL_STATES : []), ...(only.includes("view-v2") ? V2_STATES : []), ...(only.includes("progress") ? PROGRESS_STATES : []), ...(only.includes("cards") || only.includes("feature-switches") ? CARD_STATES.slice(0, 1) : []), ...(only.includes("agent-card") ? AC_STATES : []), ...(only.includes("md-list") ? MD_LIST_STATES : [])];
   // Keyboard shots need the answer workspace and the Home fixtures, without unrelated held repair turns.
   if ((only.includes("keyboard-room") || only.includes("enter-send"))) specs.splice(0, specs.length, ...specs.filter(w => ["audit", "billing", "ny-lone"].includes(w.key)));
   if (only.includes("overseer-pane")) specs.splice(0, specs.length, ...specs.filter(w => ["audit", "billing"].includes(w.key)));
@@ -3148,6 +3194,7 @@ async function shootAll({ shoot, seeded, plugin, home, cli, call }) {
   if (only.includes("panel-folds")) await panelFoldShots({ shoot });
   if (only.includes("question-links")) await questionLinksShots({ shoot, call, seeded, home });
   if (only.includes("workspace-view")) await workspaceViewShots({ shoot, call, seeded, cli, plugin });
+  if (only.includes("view-v2")) await viewV2Shots({ shoot, seeded });
   if (only.includes("cards")) await cardsShots({ shoot, call, seeded });
   if (only.includes("side-panel")) await sidePanelShots({ shoot, call, seeded });
   if (only.includes("feature-switches")) await featureSwitchShots({ shoot, call, seeded });
@@ -6120,6 +6167,53 @@ async function workspaceViewShots({ shoot, call, seeded, cli, plugin }) {
   }, { scale: 2 });
   if (notesView) await setVersion(JSON.parse(pkgText).version);
   await actPlanned(call, agent, "set_display", { values: { home_detail_fraction: 0.42 } });
+}
+/**
+ * The workspace view, pass 2 (`--only view-v2`, fixed-regions, invariant 196): the tab at 1440 and 1280 (three fixed
+ * columns), the side panel (no Chat) and the phone at 390, light and dark, on a workspace with a large question. The
+ * tab fails when Send to agent is outside the window, a column scrolls the page sideways, or the side panel draws Chat.
+ */
+async function viewV2Shots({ shoot, seeded }) {
+  const spec = V2_STATES[0];
+  const view = (page, place) => page.locator(`[data-testid="follow-up-view-${place}"]`).filter({ visible: true }).first();
+  const sideways = async (page, name) => { if (await page.evaluate(() => document.documentElement.scrollWidth) > page.viewportSize().width) throw new Error(`${name} scrolls sideways`); };
+  const openTab = async page => { await openChat(page, spec.title, spec.prompt); await page.getByRole("button", { name: "Follow-up", exact: true }).last().click(); const v = view(page, "tab"); await v.waitFor({ timeout: 60_000 }); await page.waitForTimeout(1500); return v; };
+  for (const theme of ["light", "dark"]) {
+    for (const width of [1440, 1280]) {
+      await shoot(`v2-tab-${width}-${theme}`, { width, height: 900 }, theme, async page => {
+        await page.setViewportSize({ width, height: 900 });
+        const v = await openTab(page);
+        for (const col of [0, 1, 2]) await v.locator(`[data-testid="follow-up-column-${col}"]`).first().waitFor({ timeout: 30_000 });
+        const send = v.getByRole("button", { name: /^Send your Q1 answer/ }).first();
+        await send.waitFor({ timeout: 30_000 });
+        const box = await send.boundingBox();
+        console.log(`v2-tab-${width}: tab ${Math.round((await v.boundingBox()).width)}px, Send at y=${Math.round(box.y)}`);
+        if (box.y + box.height > 900) throw new Error(`v2-tab-${width}: Send to agent sits below the window (y=${box.y})`);
+        await sideways(page, `v2-tab-${width}`);
+      });
+    }
+    await shoot(`v2-tab-picked-${theme}`, { width: 1440, height: 900 }, theme, async page => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      const v = await openTab(page);
+      await v.getByRole("radio", { name: /^B\. Postgres: a separate/ }).first().click(); await page.waitForTimeout(500);
+      await v.locator('[data-testid="follow-up-column-0"]').first().evaluate(el => { const s = el.querySelector("div[class]"); const sc = [...el.querySelectorAll("*")].find(n => n.scrollHeight > n.clientHeight + 4 && getComputedStyle(n).overflowY !== "visible"); if (sc) sc.scrollTop = 400; });
+      await page.waitForTimeout(400);
+    });
+    await shoot(`v2-panel-${theme}`, { width: 1440, height: 900 }, theme, async page => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await openChat(page, spec.title, spec.prompt);
+      await page.keyboard.press("Control+k"); await page.keyboard.type("Follow-up: open in the side panel");
+      await page.getByText("Follow-up: open in the side panel").first().waitFor(); await page.keyboard.press("Enter");
+      const v = view(page, "panel"); await v.waitFor({ timeout: 60_000 }); await page.waitForTimeout(1500);
+      if (await v.getByRole("button", { name: /^Chat(,|$)/ }).filter({ visible: true }).count()) throw new Error("v2-panel: the side panel draws Chat");
+      await sideways(page, "v2-panel");
+    });
+    await shoot(`v2-phone-${theme}`, PHONE, theme, async page => {
+      await openHome(page); await page.setViewportSize(PHONE); await (await homeRow(page, spec.title)).click();
+      await view(page, "home").waitFor({ timeout: 60_000 }); await page.waitForTimeout(1200);
+      await sideways(page, "v2-phone");
+    });
+  }
 }
 /**
  * Where a picked row opens (`--only side-panel`, invariant 135) at 1280, light and dark: the workspace view's tab alone

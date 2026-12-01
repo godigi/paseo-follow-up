@@ -201,10 +201,10 @@ test("parity: the client's linked RPCs map to the agent tools", () => {
 test("placement: the Spec chip left the title row for the references line, on phones too (never the 44px bar)", async () => {
   const header = await readFile("client/header.tsx", "utf8");
   assert.doesNotMatch(header, /<SpecChip/, "the header no longer draws SpecChip itself");
-  assert.doesNotMatch(header.slice(header.indexOf("const controls"), header.indexOf("const tail")), /ReferencesLine/, "nothing but icons in the bar's controls");
-  assert.equal(header.match(/<ReferencesLine /g)?.length, 2, "the phone panel and the desktop header each draw the line once");
+  assert.doesNotMatch(header.slice(header.indexOf("const controls"), header.indexOf("const tail")), /LinksStrip/, "nothing but icons in the bar's controls");
+  assert.equal(header.match(/<LinksStrip /g)?.length, 2, "the phone panel and the desktop header each draw the strip once (the wide head draws none)");
   const home = await readFile("client/home.tsx", "utf8");
-  assert.match(home, /<ReferencesLine/, "Home's detail pane shows the same line");
+  assert.match(home, /<LinksStrip/, "Home's detail pane shows the same strip");
   const panel = await readFile("client/panel.tsx", "utf8");
-  assert.match(panel, /<SpecRow[^\n]*\/>\n\s*<LinkedItemsRow/, "the Linked items row sits under the spec row");
+  assert.match(panel, /<LinksBlock workspace=\{w\}/, "the wide view lists the spec and each linked item in its work column (invariant 196)");
 });

@@ -34,7 +34,7 @@ import { DismissReveal, useDismiss } from "./dismiss";
 import { NeedsYouList } from "./needs-you";
 import { BriefCard, type BriefDeps } from "./brief";
 import { SummaryLine } from "./about";
-import { ReferencesLine } from "./linked";
+import { LinksStrip } from "./links-block";
 import { openRowCopy, useWorkspace } from "./workspace-data";
 import { mergedColor, withAlpha, tint } from "./theme";
 import { RichText } from "./rich-text";
@@ -423,7 +423,7 @@ function CardViewBody({ card, w, theme, compact, deps, navigation, gone, more, s
       </View>}
     </View>
     {ws && <SummaryLine key={ws.id} workspace={ws} theme={theme} compact={compact} />}
-    {full && <ReferencesLine workspace={full} theme={theme} compact={compact} />}
+    {full && <LinksStrip workspace={full} theme={theme} compact={compact} />}
     {/* One muted line of pinned context (docs/compass.md): the note's own words, never a second reason. */}
     {compassLine && <View style={{ flexDirection: "row", alignItems: "center", gap: 5, minWidth: 0 }}>
       <Icon name="Compass" size={12} color={c.foregroundMuted} />

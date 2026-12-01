@@ -35,8 +35,7 @@ test("the tasks footer's \"in Activity\" is a link to the Activity card", async 
   assert.match(tasks, /<Pressable accessibilityRole="link" accessibilityLabel=\{`\$\{footer\.count\}\. Show finished tasks in Activity`\} onPress=\{onShowActivity\}/, "the whole row is the link, named for a screen reader");
   assert.match(tasks, /minHeight: compact \? 44 : undefined/, "a 44pt target on touch");
   const panel = await src("client/panel.tsx");
-  assert.match(panel, /onShowActivity=\{showActivity\}/);
-  assert.match(panel, /<View ref=\{logRef\}/, "it scrolls to the Activity card, in either column");
+  assert.match(panel, /onShowActivity=\{\(\) => setTab\("activity"\)\}/, "it switches the work card to its Activity tab (invariant 196)");
 });
 
 test("Activity's Questions tab lists and counts decisions; an action ask is in the Timeline only", async () => {

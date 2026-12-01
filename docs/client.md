@@ -103,12 +103,14 @@ Nothing polls while the app is hidden.
 | `client/tab-showing.ts` | Whether a workspace's Follow-up tab is on screen (`useTabShowing`); the tab reports its root (`useReportTabShowing`, web only), and the side panel then draws one line instead of a second copy (invariant 135). Pure part: `shared/tab-showing.ts`. |
 | `client/open-steps.ts` | Runs a picked row's open steps (`rowOpenSteps`, invariant 135): the workspace view's tab alone, or the agent's chat with the view docked in the side panel; `openRowChat` is Open chat's plan wherever it's offered (the view's More, the tab's Open chat). |
 | `client/row-badges.tsx`, `shared/row-badges.ts` | Paseo 0.17.1+: Follow-up's badges on Paseo's own sidebar workspace rows (`addWorkspaceRowBadgeItem`). One item, "Follow-up: Done" in the sidebar's Show menu: a green Done where Home shows the workspace as Done, read from the live store (no poll of its own). It replaces the worker's Done label there; older hosts register nothing and keep the label (invariant 113). |
-| `client/panel.tsx` | The workspace view (`WorkspaceView`) and its two panels: this workspace only. In more than one column the cards' measured heights and placement live in `Columns`, so a card that changes height (a question picked or closed) redraws the columns and no other card (invariant `a-card-resize-redraws-no-other-card`, `tests/card-resize.test.ts`). |
+| `client/panel.tsx` | The workspace view (`WorkspaceView`) and its two panels: this workspace only. In more than one column every card sits in its region's column (`REGIONS`), each column scrolling on its own; nothing is measured to place a card, so a card that changes height (a question picked or closed) redraws only itself (invariants 149 and 196, `tests/card-resize.test.ts`). |
+| `client/work-tabs.tsx` | Pull requests, Tasks and Activity as one card with three tabs (`WorkTabs`): one tab's body is built at a time, each its own `Card` drawn in tab mode (`CardInTab`, `client/kit.tsx`). The picked tab is kept for the app session (`useWorkTab`). |
+| `client/links-block.tsx` | The spec and linked items as direct links, one click each (`directLinks`, `shared/linked-display.ts`): `LinksBlock`, rows at the top of the wide view's work column, and `LinksStrip`, one wrapping line of chips under the header (side panel, phone, Home's pane, Catch up). Past `DIRECT_MAX`, Show N more opens the Linked sheet. |
 | `client/fold.tsx` | The one fold (panel-sections-fold): `useFold` (open or closed per device, per section) and `FoldButton` (the header button with its expanded state), used by every panel section (`Card`'s `fold`, Your questions) and settings' `Disclosure`. Section ids are `PANEL_FOLDS` (`shared/settings-nav.ts`). |
 | `client/recovery-actions.ts` | The Recovery block's one primary action per state (`recovery-offers-one-primary-action`): Retry recovery after a failure, Run recovery (or Run queued recovery) otherwise, plus Open recovery agent when an agent exists. |
 | `client/large.tsx` | The retired larger view's screen id, redirecting to the workspace and its view tab. |
 | `client/agent-card.tsx` | The workspace view's agent card: each agent's row, then the Chat section (`RecentSteps`, the peek's `TurnView` rows) and the reply box. |
-| `shared/workspace-layout.ts` | The workspace view's tiers from width (`layoutFor`) and its card placement into the shorter column (`placeCards`). |
+| `shared/workspace-layout.ts` | The workspace view's tiers from width (`layoutFor`), the fixed widths of its chat and work columns (`columnWidths`) and every card's region (`REGIONS`, `regionColumn`). |
 | `client/hint.tsx` | A section's help behind a ? after its title (`useHint`, `HintIcon`, `HintBubble`). |
 | `client/header.tsx` | The stack bar and the header status. |
 | `client/stacks.tsx` | Stacks drawn top to base. |
@@ -282,8 +284,8 @@ detail pane (`place` "home"), the right side panel (`follow-up`, "panel") and a 
 | --- | --- | --- |
 | under 560 | one column, dense: the head's moves are icon buttons | 5 |
 | 560 to 759 | one column, labelled buttons | 6 |
-| 760 to 1399 | two columns, the left at 55%: Needs you's while it has items, else the agent's | 8 |
-| 1400 and up | three columns, the left one Needs you's or the agent's as in two | 10 |
+| 760 to 1099 | two fixed columns: Needs you and the agent's chat on the left, the spec, links and work (300 or 344 px) on the right | 8 |
+| 1100 and up | three fixed columns: Needs you (the widest), the chat (340-420 px), the spec, links and work (300-380 px) | 12 |
 
 ### A card that can't be drawn
 
@@ -302,13 +304,27 @@ rows of the text's own height (a due or stale task's note, an opened task's note
 Messages card and its preview); the PR and question sheets open once the read lands. With no copy at all
 (the app just started), `PanelSkeleton` draws the view's shape in rows: the header, the agent card, the PR card.
 
-The head spans every column; nothing is centred in a max-width box. In one column the order is Shipped, Needs you, the
-agent card, Messages to the agent, Your questions, what agents show (cards; [cards](cards.md#in-the-view)), the shipped history, Pull requests, Agent's tasks, Activity, then
-Spec, agent and recovery. In more columns the left column (the wide one in two) holds Shipped, the agent card, Messages
-and the history; Needs you, Your questions, Pull requests and Agent's tasks take the next. While anything waits on the
-developer, Needs you takes the left column under Shipped instead and the agent card, Messages and the history move to
-the next, so the decision reads first as it does in one column. Activity and Spec go to the shorter column
-(`placeCards`, with 32 px of hysteresis so a card never flips back and forth).
+In one column the order is Shipped, Needs you, the agent card, Messages to the agent, Your questions, what agents show
+(cards; [cards](cards.md#in-the-view)), the work card (Pull requests, Tasks, Activity as tabs, `client/work-tabs.tsx`),
+then Agent and recovery; the spec and linked items are one line of chips under the header (`LinksStrip`).
+
+In more columns (invariant 196, `fixed-regions`) every card has one region, whatever is open, answered or loading
+(`REGIONS`, `shared/workspace-layout.ts`), and each column scrolls on its own under a two-line head (the title with
+Auto-send and the controls; the status, the stack bar and when GitHub was checked):
+
+- **Decide**, the widest column: Shipped, Needs you, a card a question points at, Your questions, what agents show.
+  With nothing waiting it says "Nothing needs you right now" in the same place. An open question's options, its field
+  and Send stick to the column's foot (QuestionBody's `pin`, `position: sticky` on the web) while its text and context
+  scroll above them; an option's consequence shows one line until it is picked.
+- **Talk**: the agent card (its rows, the Chat section, the reply box) and Messages to the agent.
+- **Check**: the Summary and Why it matters (`AboutBlock`), "Spec and linked" (`LinksBlock`: the spec, then each open
+  linked item, one click each; the pencil edits them in the Linked sheet), the work card, then Agent and recovery.
+
+Two columns put Decide and Talk together on the left. Nothing is placed by height, so no card waits on another's layout.
+
+The side panel on desktop sits beside the agent's own chat, so it draws the agent rows alone: no Chat section and no
+reply box (`AgentCard` `chat={false}`); a side question goes in that chat, and the developer's message reads as their
+question there. A phone's tab and Home keep Chat, since nothing is beside them.
 
 - **The agent card** (`client/agent-card.tsx`): one header line, then the Chat section and the reply box. The header
   is the selected agent's row (who and their state on the left, the work it stated leading when it stated one), with

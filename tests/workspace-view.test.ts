@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { HYSTERESIS, layoutFor, placeCards } from "../shared/workspace-layout";
+import { REGIONS, columnWidths, layoutFor, regionColumn } from "../shared/workspace-layout";
 import { rowOpens, rowOpenSteps } from "../shared/display";
 
 /**
@@ -16,27 +16,23 @@ test("the tier comes from width alone: dense, roomy, two columns, three columns"
   assert.deepEqual(layoutFor(559), { tier: "dense", columns: 1, dense: true, steps: 5 });
   assert.deepEqual(layoutFor(560), { tier: "roomy", columns: 1, dense: false, steps: 6 });
   assert.deepEqual(layoutFor(760), { tier: "two", columns: 2, dense: false, steps: 8 });
-  assert.deepEqual(layoutFor(1399), { tier: "two", columns: 2, dense: false, steps: 8 });
-  assert.deepEqual(layoutFor(1400), { tier: "three", columns: 3, dense: false, steps: 10 });
+  assert.deepEqual(layoutFor(1099), { tier: "two", columns: 2, dense: false, steps: 8 });
+  assert.deepEqual(layoutFor(1100), { tier: "three", columns: 3, dense: false, steps: 12 });
 });
 
-test("free cards go to the shorter column; pinned ones stay; in three columns the agent's column takes none", () => {
-  const cards = [{ key: "agent", column: 0 }, { key: "needs", column: 1 }, { key: "log" }, { key: "spec" }];
-  assert.deepEqual(placeCards(cards, 1, {}), { agent: 0, needs: 0, log: 0, spec: 0 });
-  const two = placeCards(cards, 2, { agent: 300, needs: 100, log: 300, spec: 200 });
-  assert.equal(two.log, 1, "beside the shorter Needs you (100 < 300)");
-  assert.equal(two.spec, 0, "then the agent's column is the shorter (300 < 400)");
-  const three = placeCards(cards, 3, { agent: 100, needs: 300, log: 200, spec: 50 });
-  assert.equal(three.log, 2);
-  assert.equal(three.spec, 2, "column 2 (200) is shorter than 1 (300); never column 0");
+test("fixed-regions: every card has one region, and a region one column per tier", () => {
+  assert.equal(REGIONS.needs, "decide"); assert.equal(REGIONS.agent, "talk"); assert.equal(REGIONS.work, "check"); assert.equal(REGIONS.links, "check");
+  for (const r of ["decide", "talk", "check"] as const) assert.equal(regionColumn(r, 1), 0);
+  assert.deepEqual(["decide", "talk", "check"].map(r => regionColumn(r as never, 2)), [0, 0, 1], "two: decide and talk share the left");
+  assert.deepEqual(["decide", "talk", "check"].map(r => regionColumn(r as never, 3)), [0, 1, 2], "three: decide, talk, check");
+  // The chat and work columns keep fixed widths that leave Needs you the widest at every three-column width.
+  for (const width of [1100, 1240, 1400, 1600]) { const { chat, side } = columnWidths(width); assert.ok(width - chat - side > chat, `${width}: Needs you is the widest`); }
 });
 
-test("a card stays in its column unless the move gains more than the hysteresis", () => {
-  const cards = [{ key: "a", column: 0 }, { key: "b", column: 1 }, { key: "log" }];
-  const near = placeCards(cards, 2, { a: 100, b: 100 + HYSTERESIS, log: 50 }, { log: 1 });
-  assert.equal(near.log, 1, "within the hysteresis it keeps its column");
-  const far = placeCards(cards, 2, { a: 100, b: 100 + HYSTERESIS + 1, log: 50 }, { log: 1 });
-  assert.equal(far.log, 0);
+test("nothing in the view picks a column by state: the regions table is the only placement", async () => {
+  const panel = await src("client/panel.tsx");
+  assert.doesNotMatch(panel, /placeCards|onHeight|waiting \? 1 : 0/, "no measured placement, no column that moves while something waits");
+  assert.match(panel, /regionColumn\(REGIONS\[k\], lay\.columns\)/);
 });
 
 test("a row opens its workspace view by default, the chat on chat, and Cmd/Ctrl flips it", () => {
@@ -50,12 +46,14 @@ test("a row opens its workspace view by default, the chat on chat, and Cmd/Ctrl 
   assert.equal(rowOpens({ agentId: null, workspaceId: null }, "view", false), null);
 });
 
-test("the side panel never draws the reply box, and its Chat section starts folded", async () => {
+test("the side panel never draws the reply box, and on desktop no Chat at all", async () => {
   const card = await src("client/agent-card.tsx");
   assert.match(card, /useFold\(PANEL_FOLDS\.steps, place !== "panel"\)/);
   assert.match(card, /useMarkTimelineOnScreen\(place !== "panel" && open \? agentId : null\)/, "the panel reads, never marks");
+  assert.match(card, /useChatBeside\(place === "panel" \? selected : null\) \|\| !chatShown/, "chat={false} leaves Chat out, like the chat beside");
   const panel = await src("client/panel.tsx");
   assert.match(panel, /reply=\{place !== "panel" && !dock\}/);
+  assert.match(panel, /chat=\{place !== "panel" \|\| compact\}/, "the desktop side panel draws the agent rows alone; a phone keeps Chat");
 });
 
 test("no pane offers to load an agent's chat: the Overseer's reads the Chat section's way, never loading it (invariant 1)", async () => {
@@ -81,14 +79,6 @@ test("the Overseer pane's ask echo shows until the turn has it, capped rows incl
   assert.equal(echoed(turn("assign reviewers on all…"), "assign reviewers on all ready PRs"), true);
   assert.equal(echoed(turn("something else"), "assign reviewers"), false);
   assert.equal(echoed({ rows: [], empty: true }, "assign reviewers"), false);
-});
-
-test("while anything waits on the developer, Needs you takes the left (wide) column and the agent card moves over", async () => {
-  const panel = await src("client/panel.tsx");
-  assert.match(panel, /const agentCol = waiting \? 1 : 0;/);
-  // A card a question points at stays right under Needs you, in its column (client/shown-cards.tsx).
-  assert.match(panel, /\.\.\.\(waiting \? \[\{ key: "needs", node: needs, column: 0 \}, \{ key: "pointed", node: pointedCards, column: 0 \}\] : \[\]\)/);
-  assert.match(panel, /col === 0 \? AGENT_SHARE/, "the left column is the wide one");
 });
 
 test("the retired larger view only redirects to the tab", async () => {

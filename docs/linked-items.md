@@ -57,15 +57,14 @@ and, when someone links one on purpose, any other URL. PRs are not linked items,
 
 The design is §5 of the Linked items design; the rules below are what the code holds to.
 
-- **The references line** (`ReferencesLine`) sits under the Summary and above the status sentence in the panel, the
-  larger view and Home's detail pane. It holds the Spec chip (moved out of the title row, so it never jumps) and the
-  Linked chip. Phones show the same line under the Summary, never in the 44px bar: beside Home and settings it
-  would push settings off-screen at 390pt. With no spec and nothing linked there is no
-  line at all, so the panel looks as it did before (`referencesShown`).
-- **The Linked chip** (`linkedChip`): a mark and a count per kind, in the order linear, slack, artifact, doc, issue,
-  link; at most 4 kinds on desktop and 3 on phones, then `+N` (the hidden kinds' item total). Counts are the view's
-  `counts`: done and cancelled count, the spec, PRs and candidates don't. No status colour and no arrow. The desktop
-  tooltip reads "6 Linear issues · 2 Slack threads · 1 artifact"; the accessible label spells out the `+N` too.
+- **Direct links** (`client/links-block.tsx`, invariant 196): the spec and each open linked item open their page in
+  one click, never through a menu or the sheet (`directLinks`, `shared/linked-display.ts`: the spec first, then open
+  items newest first). The wide workspace view lists them as rows at the top of its work column ("Spec and linked",
+  `LinksBlock`, at most `DIRECT_MAX.rows`); the side panel, phones, Home's detail pane and Catch up show them as one
+  wrapping line of chips under the Summary (`LinksStrip`, at most `DIRECT_MAX.chips`, one fewer on phones), never in
+  the 44px bar. Past the cap, "Show N more" (or "+N") opens the Linked sheet; the pencil (or Edit) opens it to add,
+  remove or edit the spec link. With no spec and nothing linked the strip draws nothing and the block says so in one
+  line. `linkedChip` (a mark and a count per kind) stays the sheet's summary model.
 - **The sheet** (`LinkedSheet`, a host `Modal` titled "Linked"):
   - One field, "Filter, or paste a link or key". Typing filters. A key or URL not in the list becomes a "+ Add …" row
     (`pasteToAdd`), and Enter adds it through `follow.set-linked-items`. The server's refusal shows inline under the
@@ -80,8 +79,6 @@ The design is §5 of the Linked items design; the rules below are what the code 
     hovered or focused (host toasts can't carry an action).
   - First load shows 3 skeleton rows. A change writes the returned view into the `linkedKey` query and invalidates
     Home's index; saving the spec invalidates `linkedKey` too.
-- **The disclosure row** (`LinkedItemsRow`): "Linked items" under the spec row in "Spec, agent and recovery", with
-  Open, or Add when nothing is linked.
 - **Home search** matches linked keys and titles (search field `linked`), and a match through a link says so on the
   row's second line: "Linked · ACME-1312 Vendor sync drops SCIM groups". The index comes from `follow.linked-index`,
   fetched only while the search field has text and kept a minute (`useLinkedIndex`), so Home's list poll never reads

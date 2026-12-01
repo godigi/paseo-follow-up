@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { useOpenLink } from "./open-link";
 import { Platform, View, type StyleProp, type ViewStyle } from "react-native";
 import { Pressable, Text } from "./text";
@@ -196,6 +196,9 @@ export type CardTone = "plain" | "attention" | "success";
  * button (client/fold.tsx), remembered per device per section; folded, the body unmounts and the header keeps the
  * count and `summary`. Controls in `right` (search, tabs) sit outside the button and show only while open.
  */
+/** True inside a work tab (client/work-tabs.tsx): a Card draws its body and its own controls, never its title or fold. */
+export const CardInTab = createContext(false);
+
 export function Card({ theme, icon, title, tone = "plain", count, right, children, compact = false, style, search, fold, hint }: {
   theme: Theme; icon: string | PluginSvgIcon; title: string; tone?: CardTone; count?: string | number; right?: ReactNode; children: ReactNode; compact?: boolean; style?: StyleProp<ViewStyle>; search?: ReactNode;
   /** The section's help text, behind a ? after the title (client/hint.tsx); never in the body. */
@@ -203,8 +206,9 @@ export function Card({ theme, icon, title, tone = "plain", count, right, childre
   fold?: { id: PanelFold; defaultOpen?: boolean; /** Shown while folded. */ summary?: ReactNode; /** Shown while open (the tasks' line). */ openSummary?: ReactNode; /** What a screen reader hears after the title; else the count. */ label?: string };
 }) {
   const c = theme.colors;
-  const state = useFold(fold ? PANEL_FOLDS[fold.id] : null, fold?.defaultOpen ?? true);
-  const open = !fold || state.open;
+  const tabbed = useContext(CardInTab);
+  const state = useFold(fold && !tabbed ? PANEL_FOLDS[fold.id] : null, fold?.defaultOpen ?? true);
+  const open = tabbed || !fold || state.open;
   const [hintOpen, setHintOpen] = useState(false);
   const help = useHint(setHintOpen);
   const accent = tone === "attention" ? c.statusWarning : tone === "success" ? c.statusSuccess : null;
@@ -238,6 +242,11 @@ export function Card({ theme, icon, title, tone = "plain", count, right, childre
       <View style={{ flexDirection: "row", alignItems: "center", paddingRight: compact ? 10 : 8, paddingTop: 2 }}>{right}</View>
     </View> : <View accessibilityRole="header">{button}</View>;
   }
+  // In a tab (client/work-tabs.tsx) the tab names the card and is its fold: no title, no fold, only its own controls.
+  if (tabbed) return <View {...({ dataSet: { pagedTop: "1" } } as object)} style={style}>
+    {search ? <View style={[row, pad]}>{search}</View> : right ? <View style={[row, pad, { justifyContent: "flex-end" }]}>{right}</View> : null}
+    {children}
+  </View>;
   // dataSet: a paged list inside turns its page back to this card's header (client/paged-list.tsx, toListStart).
   // An open hint draws over the card's content and past its edge, so the card stops clipping and sits above its neighbours.
   return <View {...({ dataSet: { pagedTop: "1" } } as object)} style={[{ marginHorizontal: compact ? 16 : 12, marginTop: 12, borderRadius: 8, overflow: hintOpen ? "visible" : "hidden", zIndex: hintOpen ? 30 : undefined, backgroundColor: c.surface0 },
