@@ -2503,7 +2503,7 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    switches the moves, every key has a translator's note, every locale file has only known keys, the export is
    current) and `tests/agent-parity.test.ts` ([docs/translations.md](docs/translations.md)).
 
-199. **A failing check left to a person outlives a push** (`a-failing-check-left-to-a-person-outlives-a-push`). When
+200. **A failing check left to a person outlives a push** (`a-failing-check-left-to-a-person-outlives-a-push`). When
    the agent acknowledges a repair blocked with `humanOnly`, its failing checks stay the developer's by name, not by
    commit: while every required check failing now was left to a person (in one answer or several), no repair is sent
    (invariant 54). An answer covers a check until that check is seen to succeed or the developer hands that repair
