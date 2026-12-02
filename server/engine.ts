@@ -23,7 +23,7 @@ import { recordSnapshot } from "./deployment-anchor";
 import { askRefusal } from "../shared/reopen";
 import { pruneUnsent } from "./batch-archive";
 import { holdSuperseded, liftHold } from "../shared/status";
-import { agentAnswered, DEFAULT_MAX_AUTO_SENDS, runningAutoTurns, changedNotGone, conditionId, holdsQueue, inProgressHolds, IN_PROGRESS_MAX_MS, isCapped, MAIN_WAIT, movedOnReason, personHeld, personPart, QUIET_WAIT, readSince, repairWait, sendDecision, settleUnacknowledged, stillApplies, stuckRepair, UNACKNOWLEDGED_MS, type MainWait } from "../shared/send-decision";
+import { agentAnswered, DEFAULT_MAX_AUTO_SENDS, runningAutoTurns, changedNotGone, conditionId, holdsQueue, inProgressHolds, IN_PROGRESS_MAX_MS, isCapped, MAIN_WAIT, movedOnReason, personAnswer, personPart, QUIET_WAIT, readSince, repairWait, sendDecision, settleUnacknowledged, stillApplies, stuckRepair, UNACKNOWLEDGED_MS, type MainWait } from "../shared/send-decision";
 import { isRepair } from "../shared/task-rows";
 import { outsideQuestions, parseOutsideId, type OutsideRun } from "../shared/outside-run";
 import { dismissItem, undoDismissItem } from "./dismiss";
@@ -881,8 +881,10 @@ export class Engine {
     const held: NonNullable<Workspace["heldTasks"]> = [];
     for (const t of open) {
       if (t.kind === "completion") continue;
-      const why = manual.has(t.key) ? "manual" : personHeld(w, t) ? "person" : isCapped(w, t) ? "capped" : null;
-      if (why) held.push({ task: t, held: why });
+      if (manual.has(t.key)) { held.push({ task: t, held: "manual" }); continue; }
+      const answer = personAnswer(w, t);
+      if (answer) held.push({ task: t, held: "person", ...(answer.result ? { why: answer.result } : {}) });
+      else if (isCapped(w, t)) held.push({ task: t, held: "capped" });
     }
     const fresh = open.filter(t => !held.some(h => h.task === t));
     if (held.length || w.heldTasks?.length) w.heldTasks = held;
@@ -978,6 +980,9 @@ export class Engine {
       delete b.movedOn;
       if (outcome === "completed" && w.inventory) for (const task of b.tasks.filter(t => t.kind === "inventory"))
         w.inventory.syncedRevision = Math.max(w.inventory.syncedRevision, Number(task.fingerprint));
+      // What only a person can move is theirs from this write on: its item shows at once, and a repair queued for a
+      // newer commit during the turn is withdrawn before anything can send it.
+      if (humanOnly) this.settleTasks(w);
       return w;
     });
     return w;

@@ -1,4 +1,4 @@
-import type { Task, Batch as StoredBatch } from "./model";
+import type { Task, Batch as StoredBatch, Workspace as StoredWorkspace } from "./model";
 import type { ListBatch as Batch, ListWorkspace as Workspace } from "./list";
 import { recoveryBatch } from "./follow-up";
 
@@ -190,15 +190,68 @@ export function settleUnacknowledged(w: Workspace, b: Batch, open: readonly Task
     : `The turn ended without an acknowledgment.${done ? ` ${done} done on GitHub.` : ""}${again ? ` ${again} still open ${again === 1 ? "goes" : "go"} in the next message.` : ""}${capped.length ? ` ${capped.length} sent ${NO_PROGRESS_CAP} times with no change ${capped.length === 1 ? "waits" : "wait"} for you.` : ""}`;
 }
 
+/** The batch's human-only answer still stands for this task: the developer hasn't handed it back to the agent. */
+const leftToPerson = (b: Pick<Batch, "state" | "humanOnly" | "handedBack">, taskKey: string) =>
+  b.state === "completed" && !!b.humanOnly && !b.handedBack?.includes(taskKey);
+
 /**
- * The agent said only a person can move this condition (Batch.humanOnly) and it is still the same condition: it waits
- * as the developer's held "person" task, never an agent failure and never sent again on its own. A changed condition
- * (a new review, a new head) has a new fingerprint and goes out as usual. Invariant a-human-only-outcome-is-a-human-item.
+ * The human-only answer (Batch.humanOnly) that holds this condition, else null. It holds the same condition (key and
+ * fingerprint). Failing checks are also held by name: a push alone changes their fingerprint and gives a check that
+ * fails on purpose nothing new to say, so while every check failing now was named in a standing answer for this task,
+ * in one or several, on any commit, it stays the developer's (a-failing-check-left-to-a-person-outlives-a-push). Of
+ * several, the latest one about a check failing now. Records without names (Task.checks) hold their fingerprint only.
  */
-export const personHeld = (w: Pick<Workspace, "batches">, t: Pick<Task, "key" | "fingerprint">) => {
+export function personAnswer(w: Pick<Workspace, "batches">, t: Pick<Task, "key" | "fingerprint" | "checks">): Batch | null {
   const id = conditionId(t);
-  return w.batches.some(b => b.state === "completed" && !!b.humanOnly && b.tasks.some(x => conditionId(x) === id));
-};
+  const uncovered = new Set(t.checks);
+  let latest: Batch | null = null;
+  for (let i = w.batches.length - 1; i >= 0; i--) {
+    const b = w.batches[i]!;
+    if (!leftToPerson(b, t.key)) continue;
+    for (const x of b.tasks) {
+      if (conditionId(x) === id) return latest ?? b;
+      if (x.key !== t.key) continue;
+      for (const name of x.checks ?? []) if (uncovered.delete(name)) latest ??= b;
+    }
+    if (latest && !uncovered.size) return latest;
+  }
+  return null;
+}
+/**
+ * The agent said only a person can move this (personAnswer): it waits as the developer's held "person" task, never an
+ * agent failure and never sent again on its own. Anything else that changed (a new review, a conflict on a new head, a
+ * check no answer named) goes out as usual. Invariant a-human-only-outcome-is-a-human-item.
+ */
+export const personHeld = (w: Pick<Workspace, "batches">, t: Pick<Task, "key" | "fingerprint" | "checks">) => !!personAnswer(w, t);
+
+/** Every check name a standing human-only answer holds, by task key: one pass over the history. */
+export function checksLeftToPerson(w: Pick<Workspace, "batches">): Map<string, Set<string>> {
+  const left = new Map<string, Set<string>>();
+  for (const b of w.batches) {
+    if (b.state !== "completed" || !b.humanOnly) continue;
+    const back = new Set(b.handedBack);
+    for (const t of b.tasks) {
+      if (!t.checks || back.has(t.key)) continue;
+      const names = left.get(t.key) ?? new Set<string>();
+      for (const name of t.checks) names.add(name);
+      left.set(t.key, names);
+    }
+  }
+  return left;
+}
+
+/**
+ * Hand back to agent: no human-only answer holds this task any more, on this commit or a later one. The other tasks of
+ * the same answers stay with the developer; an answer with nothing left to hold stops being human-only.
+ */
+export function handBackToAgent(w: Pick<StoredWorkspace, "batches">, taskKey: string): void {
+  for (const b of w.batches) {
+    if (!leftToPerson(b, taskKey) || !b.tasks.some(t => t.key === taskKey)) continue;
+    const back = [...b.handedBack ?? [], taskKey];
+    if (b.tasks.every(t => back.includes(t.key))) { delete b.humanOnly; delete b.handedBack; }
+    else b.handedBack = back;
+  }
+}
 
 /**
  * a-person-part-is-a-person-item: what the agent's latest answer for this task said only a person can move

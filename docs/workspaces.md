@@ -155,12 +155,25 @@ Tests: `tests/main-claim.test.ts`, `tests/main-handover.test.ts`.
      restores an answer a Retry rewrote, and sets aside an older answer whose exact conditions went out again.
    - **A human-only outcome is a human item** (`a-human-only-outcome-is-a-human-item`). `acknowledge_batch` blocked
      with `humanOnly: true` says nothing is left for an agent: only a person can move it (a reviewer must re-review or
-     dismiss a stale review, access must be granted). The batch settles `completed` with `humanOnly`, and `reconcile`
-     holds each still-open condition as `person` (`personHeld`): never re-sent on its own, never "The tasks didn't
-     finish", and it doesn't hold the queue. Needs you shows a PR item ("#142 waits on its reviewer", the agent's words
+     dismiss a stale review, access must be granted, a check fails on purpose). The batch settles `completed` with
+     `humanOnly`, and the same write (`settleTasks`) holds each still-open condition as `person` (`personAnswer`):
+     never re-sent on its own, never "The tasks didn't finish", and it doesn't hold the queue. Needs you shows a PR item ("#142 waits on its reviewer", the agent's words
      as detail) with Ask for re-review (the PR sheet's reviewers; `add_reviewers`), Hand back to agent (`follow.control`
-     `retryTask`, the `retry_batch` tool with `task`) and the PR link. A changed condition (a new review, a new head)
-     has a new fingerprint and goes out as usual; a merged PR ends it.
+     `retryTask`, the `retry_batch` tool with `task`) and the PR link. A changed condition (a new review, a conflict on
+     a new head) has a new fingerprint and goes out as usual; a merged PR ends it. Failing checks differ (below).
+     Hand back to agent releases that task only (`handBackToAgent`, `Batch.handedBack`): the other tasks of the same
+     answer stay with the developer.
+   - **A failing check left to a person outlives a push** (`a-failing-check-left-to-a-person-outlives-a-push`). A
+     failing-checks condition's fingerprint includes the head, so a push alone makes a new one. Its task lists the
+     failing check names (`Task.checks`), and a human-only answer holds them by name: while every check failing now was
+     named in a standing answer for that PR (one or several), on any commit, nothing is sent, and the person item shows
+     the agent's reason (kept on the held entry, since the answer can be older than the history a list carries). The
+     hold ends only when a check no answer named fails (the repair goes out as usual, with all that fail) or on Hand
+     back to agent. Passes aren't tracked: a covered check that passes and fails again later is still the developer's,
+     shown in Needs you until they hand it back. An answer covers every check its message named, so one that also
+     holds a check the agent did fix keeps that name too. While no check fails (a new commit still running) there is no
+     item. A record saved before names were listed holds its own commit only. Only `humanOnly` does this: after a
+     `completed` or plain `blocked` answer, a new commit's failure is sent as before.
    - **A person part is a person item** (`a-person-part-is-a-person-item`). When only part of a batch waits on a person
      (one review thread needs the reviewer's call), the agent names it in `acknowledge_batch` `waitingOn` with any
      outcome and goes on with the rest (`Batch.waitingOn`). The agent's latest answer for that task decides
@@ -230,6 +243,9 @@ back (`heldTasks`), or a settled message (Done). The batch is the internal deliv
   `retryTask`, the `retry_batch` tool with `task`) records the sends so far in `taskRetries`, re-arming that one
   condition. 2.0 betas that blocked a batch for this are settled by `recover()`, and a message the retired "three
   batches" rule blocked before it went out is re-formed under the cap.
+- **A person's task is never read as capped.** `reconcile` looks for a human-only answer before it counts sends, so a
+  task waiting on a person (`person`, its own Needs-you row) stays that however often its condition went out, a failing
+  check held by name on a later commit included ([above](#repairs-batches)).
 - **Auto per task.** The task sheet's Auto-send switch (`follow.control` `taskAuto`, the `set_auto_send` tool with
   `task`) adds the task key to `manualTasks`; `reconcile` holds it as `manual` ("Auto off · stays with you").
 - **Done.** A task that went out and is gone from GitHub is Done: "Billing fix finished it" when acknowledged,

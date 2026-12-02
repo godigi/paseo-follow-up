@@ -19,7 +19,7 @@ function fingerprint(value: unknown): string { return createHash("sha256").updat
 export type TaskWording = { reviewFix?: (repo: string) => string | null; github?: (repo: string) => boolean };
 export function tasksFor(w: Workspace, now = Date.now(), wording: TaskWording = {}): Task[] {
   const tasks: Task[] = [];
-  const add = (kind: Task["kind"], target: string, title: string, value: unknown, parts?: string[]) => tasks.push({ key: `${kind}:${target}`, kind, target, title, fingerprint: fingerprint(value), ...(parts ? { parts } : {}) });
+  const add = (kind: Task["kind"], target: string, title: string, value: unknown, extra?: Pick<Task, "parts" | "checks">) => tasks.push({ key: `${kind}:${target}`, kind, target, title, fingerprint: fingerprint(value), ...extra });
   for (const pr of w.prs) {
     const s = pr.snapshot;
     if (!s?.complete || pr.error || s.state !== "OPEN" || s.draft) continue;
@@ -29,9 +29,9 @@ export function tasksFor(w: Workspace, now = Date.now(), wording: TaskWording = 
       const n = s.threads.length - (s.threads.length > 1 && personPart(w, `review:${pr.key}`) ? 1 : 0);
       const reason = s.threads.length ? `${n} open thread${n === 1 ? "" : "s"}` : "changes requested";
       const fix = wording.reviewFix ? wording.reviewFix(pr.repo) : "/fix-pr";
-      add("review", pr.key, fix ? `Use ${fix} for ${pr.repo}#${pr.number} (${reason})` : `Address review comments on ${pr.repo}#${pr.number} (${reason}): read the unresolved threads, fix, push, then reply and resolve`, [s.head, s.reviewDecision, [...s.threads].sort((a, b) => a.id.localeCompare(b.id))], s.threads.length ? s.threads.map(t => `${t.id}@${t.updatedAt}`).sort() : undefined);
+      add("review", pr.key, fix ? `Use ${fix} for ${pr.repo}#${pr.number} (${reason})` : `Address review comments on ${pr.repo}#${pr.number} (${reason}): read the unresolved threads, fix, push, then reply and resolve`, [s.head, s.reviewDecision, [...s.threads].sort((a, b) => a.id.localeCompare(b.id))], s.threads.length ? { parts: s.threads.map(t => `${t.id}@${t.updatedAt}`).sort() } : undefined);
     }
-    if (s.failedChecks.length) add("checks", pr.key, `Fix required checks on ${pr.repo}#${pr.number}: ${s.failedChecks.join(", ")}`, [s.head, s.failedChecks.slice().sort()]);
+    if (s.failedChecks.length) { const checks = s.failedChecks.slice().sort(); add("checks", pr.key, `Fix required checks on ${pr.repo}#${pr.number}: ${s.failedChecks.join(", ")}`, [s.head, checks], { checks }); }
     const parent = w.prs.find(p => p.key === pr.parent);
     if (parent?.snapshot?.state === "MERGED") add("restack", pr.key, wording.github?.(pr.repo) || s.prWorkflow === "github" ? `Restack ${pr.repo}#${pr.number} onto ${s.trunk} after ${parent.repo}#${parent.number} merged: rebase, push with --force-with-lease, and retarget with gh pr edit --base ${s.trunk} if GitHub didn't` : `Reconcile stack parent after ${parent.repo}#${parent.number} merged`, [parent.key, parent.snapshot.head]);
   }

@@ -45,7 +45,10 @@ export function activity(w: Workspace): Activity[] {
     const n = sendItems(b.tasks);
     rows.push({ key: `sent:${b.id}`, at: b.sentAt, icon: "Send", tone: "muted", text: `Sent ${n} to the main agent`, detail: b.tasks.map(t => shortRefs(t.title, w)).join(" · "), took: null });
     // A human-only outcome (Batch.humanOnly) isn't finished work: it waits on a person.
-    if (b.settledAt && b.state === "completed" && b.humanOnly) rows.push({ key: `done:${b.id}`, at: b.settledAt, icon: "UserRound", tone: "warning", text: `${n} ${b.tasks.length === 1 ? "waits" : "wait"} on a person, not the agent`, detail: b.result || null, took: duration(b.sentAt, b.settledAt) });
+    if (b.settledAt && b.state === "completed" && b.humanOnly) {
+      const waiting = b.tasks.filter(t => !b.handedBack?.includes(t.key));
+      rows.push({ key: `done:${b.id}`, at: b.settledAt, icon: "UserRound", tone: "warning", text: `${sendItems(waiting)} ${waiting.length === 1 ? "waits" : "wait"} on a person, not the agent`, detail: b.result || null, took: duration(b.sentAt, b.settledAt) });
+    }
     // The agent is already on it (Batch.inProgress): progress, not a finish and not a failure, so no "took".
     else if (b.settledAt && b.state === "completed" && b.inProgress) rows.push({ key: `done:${b.id}`, at: b.settledAt, icon: "Hourglass", tone: "muted", text: `Main agent is already on ${n}`, detail: b.result || null, took: null });
     // Moved on since it went out (Batch.movedOn): updated, sent again, or no longer needed. Never a failure on screen.

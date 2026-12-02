@@ -136,6 +136,11 @@ export const taskSchema = z.object({
    * shared/send-decision.ts). Absent on older records and on tasks without parts.
    */
   parts: z.array(z.string().max(300)).optional(),
+  /**
+   * A failing-checks task's required checks that were failing, by name. A human-only answer covers these on any commit
+   * (personAnswer in shared/send-decision.ts). Absent on other kinds and on records saved before they were listed.
+   */
+  checks: z.array(z.string()).optional(),
 });
 export const batchSchema = z.object({
   id: idSchema, tasks: z.array(taskSchema),
@@ -164,6 +169,8 @@ export const batchSchema = z.object({
    * conditions wait as the developer's held "person" tasks (invariant a-human-only-outcome-is-a-human-item).
    */
   humanOnly: z.boolean().optional(),
+  /** Task keys of a human-only batch the developer handed back to the agent: its answer no longer holds them. */
+  handedBack: z.array(z.string()).optional(),
   /**
    * The part of this batch only a person can move, in the agent's words ("thread 2 needs the reviewer's call"), with
    * any outcome. A person item in Needs you until a later answer for the same task drops it, and the next message
@@ -281,7 +288,7 @@ export const workspaceSchema = z.object({
   /** The main agent's title from Paseo, for "Next message to <title>". Absent: "the main agent". */
   mainAgentTitle: z.string().nullable().optional(),
   /** Open tasks kept out of the next message (reconcile): capped (sent NO_PROGRESS_CAP times unchanged), manual (Auto off for that task) or person (the agent said only a person can move it: Batch.humanOnly). */
-  heldTasks: z.array(z.object({ task: taskSchema, held: z.enum(["capped", "manual", "person"]) })).optional(),
+  heldTasks: z.array(z.object({ task: taskSchema, held: z.enum(["capped", "manual", "person"]), /** person: the agent's reason, kept here because its answer can be older than the history a list carries. */ why: z.string().optional() })).optional(),
   /** Task keys the developer keeps for themselves: never auto-sent (shared/send-decision.ts). */
   manualTasks: z.array(z.string()).optional(),
   /** Per condition ("<key>:<fingerprint>"), the unacknowledged sends counted when the developer pressed Retry. */

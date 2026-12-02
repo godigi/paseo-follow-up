@@ -2549,6 +2549,16 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    and maintainers can merge. Guarded by `tests/who-merges.test.ts`, `tests/pr-workflow.test.ts` and `INVARIANTS`
    ([docs/prs.md](docs/prs.md#who-merges)).
 
+204. **A failing check left to a person outlives a push** (`a-failing-check-left-to-a-person-outlives-a-push`). A
+   human-only answer to a failing-checks repair holds the check names it covered (`Task.checks`, `personAnswer` in
+   `shared/send-decision.ts`), not just that commit: while every failing check of the PR is named in a standing answer,
+   nothing is auto-sent on any commit, and Needs you shows the person item with the agent's reason. It ends only when a
+   check outside them fails or the developer presses Hand back to agent, which releases that task alone
+   (`handBackToAgent`); passes are deliberately not tracked, so a covered check that fails again stays visible and
+   theirs. Records without names hold their own fingerprint. 2026-12-02: an agent said a check failed on purpose and
+   the same repair went out after each push, four times, because a checks fingerprint includes the head. Guarded by
+   `tests/expected-failing-check.test.ts` ([docs/workspaces.md](docs/workspaces.md#repairs-batches)).
+
 ## Bugs
 
 Every bug is fixed for its whole class:

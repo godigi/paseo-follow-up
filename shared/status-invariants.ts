@@ -15,7 +15,7 @@ import { liveLine, needsYou, reviewersAskStands, type NeedItem } from "./attenti
 import { HOME_GROUPS, homeCounts, prChip, trackedGroup, type HomeModel } from "./home";
 import { freshPriorities, type Priority } from "./priorities";
 import { agentCard, automaticHold, batchView, holdSuperseded } from "./status";
-import { conditionId, isCapped, mainWait, NO_PROGRESS_CAP, personHeld, personPart, sendDecision, stuckRepair } from "./send-decision";
+import { checksLeftToPerson, conditionId, isCapped, mainWait, NO_PROGRESS_CAP, personHeld, personPart, sendDecision, stuckRepair } from "./send-decision";
 import { messageStrip, obligationDelivery, repairRows } from "./task-rows";
 import { followUpObligations } from "./follow-up";
 import { PRESENCE, claimsWorking, taskStatus } from "./task-status";
@@ -277,6 +277,17 @@ export const INVARIANTS: Invariant[] = [
       if (stuck) return `${stuck.id} is human-only but ${stuck.state}`;
       const retry = needsYou(w, now).find(i => i.kind === "retry" && w.batches.find(b => b.id === i.batchId)?.humanOnly);
       return retry ? `${retry.key} shows a human-only outcome as an agent failure` : null;
+    },
+  },
+  {
+    id: "a-failing-check-left-to-a-person-outlives-a-push",
+    why: "2026-12-02: a check that fails on purpose (a redesign in progress, a review that blocks until a new design lands) was answered by the agent as one only a person can move, and the same repair went out again after every push, four times: a failing-checks condition is told by its head commit as well as its checks, so the answer held one commit only. While every failing check was named in a standing human-only answer, nothing queues it again until the developer hands it back.",
+    check(w) {
+      const queued = w.batches.filter(b => b.state === "pending" && !recoveryBatch(b)).flatMap(b => b.tasks).filter(t => t.checks?.length);
+      if (!queued.length) return null;
+      const left = checksLeftToPerson(w);
+      const again = queued.find(t => t.checks!.every(name => left.get(t.key)?.has(name)));
+      return again ? `${again.key} is queued again though ${again.checks!.join(", ")} was left to a person` : null;
     },
   },
   {
