@@ -386,6 +386,7 @@ export default function contribute(server: PluginServerContext) {
   const inbox: Inbox = new Inbox(directory, {
     writeMs: INBOX_WRITE_MS,
     enabled: inboxSettings,
+    trackedMain,
     overseer: async () => (await overseer?.state())?.agentId ?? null,
     briefs: {
       sink: (agentId, brief) => briefTimeline.sink(agentId, brief),

@@ -4,12 +4,13 @@ import assert from "node:assert/strict";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { followUpEvents, Inbox, type AgentInfo, type Directory } from "../server/inbox";
+import { followUpEvents, Inbox, type AgentInfo, type Directory, type InboxOptions } from "../server/inbox";
 import { needsYou, liveLine } from "../shared/attention";
 import { buildHome } from "../shared/home";
 import { emptyReviewerConfig, setReviewerConfig } from "../shared/reviewers";
 import type { InboxRow } from "../shared/inbox";
 import type { Workspace } from "../shared/model";
+import { tasksFor } from "../server/tasks";
 import { clock, pr, snapshot, workspace } from "./fixtures";
 
 /**
@@ -48,12 +49,12 @@ test("a PR the agent merges itself asks the developer for neither reviewers nor 
 // ---------- the inbox: an outside fact's flag lasts only as long as the fact ----------
 
 const agent = (id: string): AgentInfo => ({ id, workspaceId: "workspace", parentAgentId: null, title: "Main", status: "idle", archivedAt: null, updatedAt: iso(), lastUserMessageAt: null, requiresAttention: false, attentionReason: null });
-async function inbox(agents: AgentInfo[]) {
+async function inbox(agents: AgentInfo[], trackedMain?: InboxOptions["trackedMain"]) {
   const dir = await mkdtemp(join(tmpdir(), "in-flight-"));
   const directory: Directory = { async agents() { return agents; }, async workspaces() { return [{ id: "workspace", name: "Migration rollout" }]; }, async agent(id) { return agents.find(a => a.id === id) ?? null; }, async tail() { return []; }, async clearAttention() {} };
   let now = clock + 60_000;
   const box: Inbox = testStore(Inbox, dir, {
-    enabled: async () => ({ enable_inbox: true, enable_inbox_pr_closed: false }), directory,
+    enabled: async () => ({ enable_inbox: true, enable_inbox_pr_closed: false }), directory, trackedMain,
     sources: { ledger: async () => [], defer: async () => false, session: async () => false, schedule: async () => false },
     guard: async () => null, graceMs: 5, settleMs: 40, settleStepMs: 5, now: () => now,
     briefs: { async sink() {}, async call() { return null; }, async pr() { return null; }, async prs() { return []; } },
@@ -153,4 +154,54 @@ test("a declared wait absorbs a finish that states no ask; the agent's own ask s
   await s.box.observeFollowUp({ version: 1, workspaces: [workspace({ ...waiting, obligations: [] })] } as never);
   assert.ok((await rowOf()).needs, "the wait ended: the finish shows again");
   await s.done();
+});
+
+test("a manually sent repair handed to another agent withdraws its flag and absorbs a plain finish", async t => {
+  const main = agent("main-agent");
+  const review = pr({ snapshot: snapshot({ threads: [{ id: "thread", updatedAt: iso() }] }) });
+  const open = workspace({ enable_auto_sends: false, prs: [review] });
+  let current: Workspace = open;
+  const s = await inbox([main], async () => current);
+  t.after(s.done);
+  const observe = (w: Workspace) => s.box.observeFollowUp({ version: 1, workspaces: [w] } as never);
+  await observe(open);
+  assert.deepEqual((await s.entry()).needs?.reasons.map(r => r.reason), ["review"]);
+
+  // No inbox observation between sending the message and the agent acknowledging the handoff.
+  const task = tasksFor(open, clock).find(t => t.kind === "review")!;
+  current = { ...open, batches: [{ ...sentBatch, state: "completed", settledAt: iso(), tasks: [task], agentOnly: true, waitingOnAgent: "reviewer" }] };
+  s.advance(2);
+  await s.box.turnEnded(main, { kind: "completed" }, "turn");
+  assert.deepEqual((await s.entry()).needs?.reasons.map(r => r.reason), ["review"], "the turn adds no stored finish flag");
+  await observe(current);
+  assert.equal((await s.entry()).needs, null, "the review withdraws even before repair reconciliation");
+
+  const held: Workspace = { ...current, heldTasks: [{ task, held: "agent", on: { agentId: "reviewer", since: iso() } }] };
+  assert.deepEqual(needsYou(held, clock), []);
+  const { rows } = await s.box.list();
+  assert.equal(rows.some(r => r.agentId === main.id && r.needs), false);
+  const home = buildHome({ rows, tracked: [held], paseo: [], now: clock });
+  assert.equal([...home.byKey.values()].find(r => r.workspaceId === held.id)?.group, "waiting");
+
+  const changed = { ...held, heldTasks: [], prs: [pr({ ...review, snapshot: snapshot({ threads: [{ id: "new-thread", updatedAt: iso(2) }] }) })] };
+  await observe(changed);
+  assert.ok((await s.entry()).needs?.reasons.some(r => r.reason === "review"), "a new review condition can flag");
+});
+
+test("a plain finish raises no visible Needs you flag while an obligation waits on an agent, CI or a date", async t => {
+  const main = agent("main-agent");
+  const s = await inbox([main]);
+  t.after(s.done);
+  for (const kind of ["agent", "ci", "date"] as const) {
+    const o = { ...obligation("waiting", "Publish the preview"),
+      waitingOn: { kind, since: iso(), ...(kind === "agent" ? { agentId: "reviewer" } : kind === "date" ? { until: iso(60) } : {}) } };
+    const w = workspace({ prs: [], obligations: [o] as Workspace["obligations"] });
+    await s.box.observeFollowUp({ version: 1, workspaces: [w] } as never);
+    s.advance(1);
+    await s.box.turnEnded(main, { kind: "completed" }, `turn-${kind}`);
+    assert.equal((await s.entry()).needs, null, kind);
+    assert.equal((await s.entry()).brief?.flagged ?? false, false, kind);
+    assert.equal((await s.box.list()).rows.some(r => r.agentId === main.id && r.needs), false, kind);
+    assert.deepEqual(needsYou(w, clock), [], kind);
+  }
 });

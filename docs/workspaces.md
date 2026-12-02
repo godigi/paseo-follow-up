@@ -175,7 +175,8 @@ Tests: `tests/main-claim.test.ts`, `tests/main-handover.test.ts`.
    - **A wait on an agent is not a person's** (`a-waiting-item-names-its-blocker`). `acknowledge_batch` `waitingOnAgent`
      (another agent's id, which Paseo must know) names whom the work waits on; with `humanOnly` it is refused. Blocked
      with it, the batch settles `completed` with `agentOnly` and `reconcile` holds each still-open condition as `agent`
-     (`agentHeld`): no Needs-you item, a Messages row "Waiting on <agent>" with Hand back to agent in its sheet
+     (`agentHeld`): the matching CI or review flag clears even with Auto-send off, and a turn that states no ask
+     creates no finish flag while the wait stands. Its Messages row says "Waiting on <agent>" with Hand back to agent in its sheet
      (`retry_batch` with `task`), and the live line names it. It goes out again when the condition changes, on Hand
      back, or once that agent is archived. With `waitingOn` (any other outcome) only that part waits: later messages say
      "Leave this part to <agent>". After `WAIT_STALE_HOURS` without progress, and while that agent isn't working, both

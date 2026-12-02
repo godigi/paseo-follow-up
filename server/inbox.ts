@@ -16,6 +16,8 @@ import { BRIEF_ORIGINS_MAX, briefOriginSchema, emptyInbox, entrySchema, expired,
 import type { State as FollowState, Workspace as FollowWorkspace } from "../shared/model";
 import { reviewersAskStands } from "../shared/attention";
 import { followUpObligations } from "../shared/follow-up";
+import { agentHeld, agentWaits, personHeld } from "../shared/send-decision";
+import { tasksFor } from "./tasks";
 import { configuredReviewers, reviewerLabel, withoutAuthor } from "../shared/reviewers";
 import { classify, compactionOnly, finishedReply, turnPrompt, type Sources } from "./inbox-classifier";
 import { isCompactCommand } from "../shared/status";
@@ -273,6 +275,8 @@ export type InboxOptions = {
   writeMs?: number;
   enabled: () => Promise<{ enable_inbox: boolean; enable_inbox_pr_closed: boolean }>;
   briefs?: BriefHost;
+  /** The worker’s stored main workspace, including waits recorded since the last inbox tick. */
+  trackedMain?: (agentId: string) => Promise<FollowWorkspace | null>;
   directory: Directory;
   sources: Sources;
   guard: () => Promise<GuardPause[] | null>;
@@ -499,7 +503,8 @@ export class Inbox {
       // F7: needs_you kind=done means nothing for the developer, and while Paseo still shows the agent running
       // (background work) its own running state is enough. Neither flags; a decision, action or review still does.
       const status = await this.settledStatus(agent.id);
-      const quiet = finishIsQuiet(stated.agent?.kind ?? null, status);
+      const kind = stated.agent?.kind ?? null;
+      const quiet = finishIsQuiet(kind, status) || (kind === null && await this.hasDeclaredWait(root.rootId));
       // The ask replaces the reply's last line as the reason's detail (§4); the fallback keeps the old detail.
       const brief = await this.creator(root.rootId, turnId, "", "finished", stated, !quiet || stated.agent?.kind === "done", quiet);
       await this.apply([{ agentId: root.rootId, event: { type: "turn_end", outcome: "completed", detail: reply?.text ? lastLine(reply.text) : "", delegated: root.delegated, quiet, ...(stated.agent?.kind === "done" ? { done: true } : {}) }, brief }]);
@@ -818,11 +823,18 @@ export class Inbox {
     await this.apply(events);
   }
 
-  /** #8–#10 from Follow-up's own PR observations. The first pass only primes dedupe keys. */
-  /** Main agents whose workspace has a working or waiting task: their declared wait (liveFlag `waiting`). */
+  /** Current waits for showing older inbox entries, which may already have stored a plain finish. */
   private waitingMains = new Set<string>();
+  private async hasDeclaredWait(agentId: string): Promise<boolean> {
+    if (!this.o.trackedMain) return this.waitingMains.has(agentId);
+    const w = await this.o.trackedMain(agentId).catch(() => undefined);
+    return w === undefined ? this.waitingMains.has(agentId) : !!w && workspaceWaits(w, this.now());
+  }
+
+  /** #8–#10 from Follow-up's own PR observations. The first pass only primes dedupe keys. */
   async observeFollowUp(follow: FollowState): Promise<void> {
-    this.waitingMains = new Set(follow.workspaces.filter(w => w.enable_tracking && !w.archived && w.mainAgentId && followUpObligations(w).some(o => o.status === "working" || o.status === "waiting")).map(w => w.mainAgentId!));
+    const now = this.now();
+    this.waitingMains = new Set(follow.workspaces.filter(w => w.enable_tracking && !w.archived && w.mainAgentId && workspaceWaits(w, now)).map(w => w.mainAgentId!));
     const settings = await this.o.enabled().catch(() => ({ enable_inbox: true, enable_inbox_pr_closed: true }));
     if (!settings.enable_inbox) return;
     const events = followUpEvents(follow, settings.enable_inbox_pr_closed);
@@ -1252,11 +1264,23 @@ export function liveFacts(follow: FollowState, events: { agentId: string; event:
   return out;
 }
 
+/** An acknowledgment can land before the engine's next reconcile. Use the same current conditions and hold priority. */
+function agentHeldKeys(w: FollowWorkspace): Set<string> | undefined {
+  if (!w.batches.some(b => b.agentOnly)) return;
+  return new Set(tasksFor(w).filter(t => agentHeld(w, t) && !w.manualTasks?.includes(t.key) && !personHeld(w, t)).map(t => t.key));
+}
+
+function workspaceWaits(w: FollowWorkspace, now: number): boolean {
+  return followUpObligations(w).some(o => o.status === "working" || o.status === "waiting") ||
+    agentWaits(w, now).length > 0 || !!agentHeldKeys(w)?.size;
+}
+
 /** CI, review, reviewer and PR-state events from Follow-up's tracked workspaces, keyed so the same state never re-flags. */
 export function followUpEvents(follow: FollowState, enablePrClosed: boolean): { agentId: string; event: InboxEvent }[] {
   const events: { agentId: string; event: InboxEvent }[] = [];
   for (const w of follow.workspaces.filter(w => w.enable_tracking && !w.archived)) {
     const automatic = repairsGoToAgent(w);
+    const heldByAgent = agentHeldKeys(w);
     for (const pr of w.prs) {
       const s = pr.snapshot;
       if (!s?.complete || pr.error) continue;
@@ -1264,9 +1288,9 @@ export function followUpEvents(follow: FollowState, enablePrClosed: boolean): { 
       // The agent is already repairing: its own turn end will flag when it's done.
       const repairing = w.batches.some(b => (b.recipientAgentId ?? w.mainAgentId) === agentId && ["sending", "sent"].includes(b.state) && !b.settledAt);
       if (s.state === "OPEN") {
-        if (s.failedChecks.length) events.push({ agentId, event: { type: "ci", dedupeKey: `${pr.key}:${s.head}:checks`, detail: `#${pr.number} ${s.failedChecks.slice(0, 3).join(", ")}`, suppressed: repairing || automatic } });
-        if (s.threads.length) events.push({ agentId, event: { type: "review", dedupeKey: `${pr.key}:threads:${s.threads.map(t => t.id).sort().join(",")}`, detail: `${s.threads.length} review thread${s.threads.length === 1 ? "" : "s"} to fix on #${pr.number}`, suppressed: repairing || automatic } });
-        if (s.conflict) events.push({ agentId, event: { type: "review", dedupeKey: `${pr.key}:conflict:${s.head}`, detail: `Merge conflict to fix on #${pr.number}`, suppressed: repairing || automatic } });
+        if (s.failedChecks.length) events.push({ agentId, event: { type: "ci", dedupeKey: `${pr.key}:${s.head}:checks`, detail: `#${pr.number} ${s.failedChecks.slice(0, 3).join(", ")}`, suppressed: repairing || automatic || !!heldByAgent?.has(`checks:${pr.key}`) } });
+        if (s.threads.length) events.push({ agentId, event: { type: "review", dedupeKey: `${pr.key}:threads:${s.threads.map(t => t.id).sort().join(",")}`, detail: `${s.threads.length} review thread${s.threads.length === 1 ? "" : "s"} to fix on #${pr.number}`, suppressed: repairing || automatic || !!heldByAgent?.has(`review:${pr.key}`) } });
+        if (s.conflict) events.push({ agentId, event: { type: "review", dedupeKey: `${pr.key}:conflict:${s.head}`, detail: `Merge conflict to fix on #${pr.number}`, suppressed: repairing || automatic || !!heldByAgent?.has(`conflict:${pr.key}`) } });
         // Reviewers are the developer's job, and don't wait for threads or CI. Skipped only while a reviewer request
         // or merge is already in flight for this PR (so a second request isn't asked for while GitHub catches up).
         if (reviewersAskStands(pr, w))

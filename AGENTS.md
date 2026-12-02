@@ -2514,8 +2514,9 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    progress for `WAIT_STALE_HOURS` (12) reads stale; a change to the task's blocker, title, evidence or PRs is
    progress, and the same words again aren't. Follow-up never guesses a blocker from free text. 2026-12-02: waiting
    items said neither who nor how long, a data change to apply before a deploy sat under Waiting, and a review that
-   waited on a reviewer agent showed in Needs you as waiting on a person. Guarded by `tests/waiting-blocker.test.ts`
-   and `INVARIANTS` ([docs/workspaces.md](docs/workspaces.md#what-a-wait-waits-on)).
+   waited on a reviewer agent showed in Needs you as waiting on a person. An agent-held repair withdraws its inbox
+   flag even with Auto-send off, and a plain finish stays quiet while the wait stands. Guarded by
+   `tests/waiting-blocker.test.ts`, `tests/in-flight-status.test.ts` and `INVARIANTS` ([docs/workspaces.md](docs/workspaces.md#what-a-wait-waits-on)).
 202. **Every remove is instant** (`every-remove-is-instant`). Whatever the developer removes (a shown card's ⋯ → Remove,
    the Needs-you x on any workspace item) is gone on the click, everywhere: the click puts it in
    `client/pending-removals.ts` before the request, and every surface reads its workspaces through one overlay,
