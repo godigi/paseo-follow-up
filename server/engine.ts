@@ -3,7 +3,7 @@ import { taskSchedule } from "../shared/task-trigger";
 import { STOP_WAIT_MS, settleWithin, type Deadline } from "./teardown";
 import { DEVELOPER, type Actor } from "../shared/actor";
 import { randomUUID } from "node:crypto";
-import { completionBlockers, completionCheck, completionGate, revokesDone, settledWithoutDone, type CompletionGate, type Workspace, type State, type Batch, type Task } from "../shared/model";
+import { completionBlockers, completionCheck, completionGate, DONE_CHECK_DECLARED, revokesDone, settledWithoutDone, type CompletionGate, type Workspace, type State, type Batch, type Task } from "../shared/model";
 import { Store } from "./store";
 import { Github } from "./github";
 import { batchPrompt, messageText, tasksFor, isRecovery, needsPrObservations, type TaskWording } from "./tasks";
@@ -363,7 +363,7 @@ export class Engine {
             this.reconcile(w);
           }
         }
-        if (w.completion && revokesDone(w, this.now())) w.completion = null;
+        if (w.completion && revokesDone(w, this.now())) { markDeclared(w); w.completion = null; }
         if (w.completion) settleDoneChecks(w, this.now());
         if (w.declaration && !w.completion) {
           const gate = completionGate(w, this.now());
@@ -709,7 +709,7 @@ export class Engine {
     const current = findWorkspace(await this.store.snapshot(), workspaceId);
     const batch = current.batches.find(b => b.id === batchId && b.state === "pending");
     if (batch && isRecovery(batch)) throw new Error("Recovery requires its own explicit action.");
-    if (!batch || !current.enable_tracking || current.archived || current.hold || this.stopped || (automatic && (!current.enable_auto_sends || this.autoSendsHeld()))) throw new Error("Workspace or queue is no longer ready to send");
+    if (!batch || !current.enable_tracking || current.archived || current.hold || this.stopped || (automatic && (completionCheck(batch) || !current.enable_auto_sends || this.autoSendsHeld()))) throw new Error("Workspace or queue is no longer ready to send");
     if (!this.queue) throw new Error("Follow-up's message queue isn't running.");
     const id = repairItemId(workspaceId, batchId);
     const queued = this.queue.get(id);
@@ -741,6 +741,7 @@ export class Engine {
     if (w.archived) return { cancel: "The workspace was archived." };
     if (!w.enable_tracking || this.stopped) return { cancel: "Follow-up stopped following this workspace." };
     if (item.state !== "queued") return { target: { workspaceId: w.id, recipients: [b.recipientAgentId ?? w.mainAgentId] } };
+    if (item.ref.automatic && completionCheck(b)) return { cancel: "A Done check needs the developer's Send." };
     if (w.hold) return { cancel: w.hold };
     if (item.ref.automatic && (!w.enable_auto_sends || this.autoSendsHeld())) return { cancel: "Auto-send was turned off." };
     if (w.goneAgent?.agentId === w.mainAgentId) return { cancel: GONE_REASON };
@@ -762,6 +763,7 @@ export class Engine {
     const freshBatch = fresh?.batches.find(x => x.id === b.id);
     if (!fresh || !freshBatch || freshBatch.state !== "pending" || fresh.archived || !fresh.enable_tracking) return { cancel: "The workspace changed before it went out." };
     if (fresh.hold) return { cancel: fresh.hold };
+    if (completionCheck(freshBatch) && (item.ref.automatic || !completionCheck(b))) return { cancel: "A Done check needs the developer's Send." };
     if (item.ref.automatic && (!fresh.enable_auto_sends || this.autoSendsHeld())) return { cancel: "Auto-send was turned off." };
     item.text = batchPrompt(fresh, freshBatch);
     return { target: { workspaceId: w.id, recipients: [w.mainAgentId] } };
@@ -908,6 +910,11 @@ export class Engine {
       if (w.nextMessage) w.nextMessage = null;
       return;
     }
+    // A queued repair and a Done check have different Send actions. Never let a saved send inherit the other action.
+    if (pending && completionCheck(pending) !== completionCheck({ tasks: fresh })) {
+      pending.state = "cancelled"; pending.result = "Conditions resolved before delivery";
+      pending = undefined;
+    }
     if (pending) {
       // One queued message per workspace, updated in place: the settle clock stays at the first queued task, so a
       // flapping check can't keep it "in a moment" forever. A changed list gets a fresh try after a refusal.
@@ -918,7 +925,10 @@ export class Engine {
     }
     w.nextMessage = pending.state === "pending" ? messageText(w, pending) : null;
     // New repairs or tasks reopen the work; the Done check itself does not.
-    if (fresh.some(t => t.kind !== "completion")) { w.completion = null; w.declaration = null; }
+    if (fresh.some(t => t.kind !== "completion")) {
+      if (w.completion) markDeclared(w);
+      w.completion = null; w.declaration = null;
+    }
   }
   /**
    * Accepts Done when nothing the agent or developer must do remains. A deploy Follow-up can't confirm is not a
@@ -1082,7 +1092,9 @@ export function healBatches(w: Workspace): HealCounts {
 function settleDoneChecks(w: Workspace, now: number): void {
   for (const b of w.batches.filter(b => completionCheck(b) && ["pending", "sending", "sent", "blocked", "uncertain"].includes(b.state))) {
     const sent = b.state !== "pending";
-    b.state = sent ? "completed" : "cancelled"; b.result = "The main agent declared Done."; if (sent) b.settledAt = new Date(now).toISOString();
+    b.state = sent ? "completed" : "cancelled"; b.result = DONE_CHECK_DECLARED;
+    b.undeclared = false;
+    if (sent) b.settledAt = new Date(now).toISOString();
   }
   markDeclared(w);
   if (w.doneUndeclared) w.doneUndeclared = null;

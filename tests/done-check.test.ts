@@ -14,6 +14,8 @@ import { Inbox } from "../server/inbox";
 import { isSentDoneCheck } from "../server/done-check";
 import { envelopeText } from "../shared/queue";
 import { turnEnded } from "../server/turn-events";
+import { TurnTimeline } from "../server/turn-timeline";
+import type { Daemon } from "../server/daemon";
 import { controlWorkspace } from "../server/agent-actions";
 import { needsYou, headerLine, liveLine } from "../shared/attention";
 import { workspaceHeadline } from "../shared/headline";
@@ -45,7 +47,10 @@ async function fixture(t: { after(fn: () => unknown): void }, w = shipped()) {
   const later = async (ms = 15_000) => { now += ms; await engine.tick(); };
   /** The agent's turn ends with this reply and no acknowledgment; Follow-up then settles the sent check. */
   const reply = async (text: string) => {
-    await turnEnded(store, "main-agent", { kind: "completed" }, "turn", [{ type: "assistant_message", text }], { interruption: null, guarded: false });
+    await turnEnded(store, "main-agent", { kind: "completed" }, "turn", [
+      { type: "user_message", text: sends.at(-1) },
+      { type: "assistant_message", text },
+    ], { interruption: null, guarded: false });
     await later(121_000); await later();
   };
   return { store, engine, sends, get, checks, queued, ask, later, reply, runtime: (r: Runtime) => { runtime = r; }, now: () => now };
@@ -105,18 +110,28 @@ test("only a plain reply to a sent Done-check batch leaves no inbox finish flag"
     ["ordinary prompt", "Continue the work", false, true],
   ] as const) {
     const root = await tempDir(t, "follow-done-inbox-");
+    const entries = [
+      { type: "user_message", text },
+      { type: "assistant_message", text: "I checked the workspace." },
+      { type: "user_message", text: '<hook_prompt hook_run_id="stop:fixture">Do routine bookkeeping silently.</hook_prompt>' },
+      ...Array.from({ length: 25 }, () => ({ type: "assistant_message", text: "Bookkeeping complete." })),
+    ].map((item, seqStart) => ({ item, seqStart, turnId: "check" }));
+    const timeline = new TurnTimeline();
+    const client = {
+      fetchAgentTimeline: async (_id: string, o: { cursor?: { seq: number }; limit: number }) => {
+        const end = o.cursor?.seq ?? entries.length;
+        const start = Math.max(0, end - o.limit);
+        return { entries: entries.slice(start, end), hasOlder: start > 0, startCursor: { epoch: "fixture", seq: start }, endCursor: { epoch: "fixture", seq: end - 1 } };
+      },
+    } as unknown as Daemon;
     const inbox = testStore(Inbox, root, {
       enabled: async () => ({ enable_inbox: true, enable_inbox_pr_closed: true }),
       directory: {
         agents: async () => [],
         workspaces: async () => [],
         agent: async () => ({ ...agent, parentAgentId: null, title: "Main", archivedAt: null, updatedAt: null, lastUserMessageAt: null, requiresAttention: false, attentionReason: null }),
-        tail: async () => [
-          { type: "user_message", text },
-          { type: "assistant_message", text: "I checked the workspace." },
-          { type: "user_message", text: "Stop hook feedback:\nDo routine bookkeeping silently." },
-          { type: "assistant_message", text: "Bookkeeping complete." },
-        ],
+        tail: async () => [],
+        turnItems: async (id, turnId) => timeline.ended(client, id, turnId),
         clearAttention: async () => {},
       },
       sources: { ledger: async () => [], defer: async () => false, session: async () => false, schedule: async () => false },
@@ -152,6 +167,33 @@ test("an acknowledged Done check without a declaration reads Done not declared w
   await f.store.mutate(s => { s.workspaces[0]!.batches.find(completionCheck)!.reply = "Checked what I could."; });
   await f.later();
   assert.equal(doneNotDeclared(await f.get())?.reason, "Checked: a manual step is still open");
+});
+
+test("an upgraded completed acknowledgment keeps its reason and can be asked again", async t => {
+  const f = await fixture(t);
+  await f.engine.tick();
+  const id = await f.ask();
+  await f.engine.acknowledge("main-agent", id, "completed", "An earlier release saved this reason.");
+  await f.store.mutate(s => { delete s.workspaces[0]!.batches.find(completionCheck)!.undeclared; });
+  await f.later();
+  assert.equal(doneNotDeclared(await f.get())?.reason, "An earlier release saved this reason.");
+  await f.engine.sendPending("workspace", id);
+  assert.equal(f.sends.length, 2);
+});
+
+test("an unrelated turn before the acknowledgment timeout cannot overwrite the Done-check reply", async t => {
+  const f = await fixture(t);
+  await f.engine.tick();
+  const id = await f.ask();
+  for (const [prompt, text] of [[f.sends[0], "The deployment still needs a check."], ["Continue the other task", "The other task is finished."]]) {
+    await turnEnded(f.store, "main-agent", { kind: "completed" }, null, [
+      { type: "user_message", text: prompt },
+      { type: "assistant_message", text },
+    ], { interruption: null, guarded: false });
+  }
+  assert.equal((await f.checks()).find(b => b.id === id)?.reply, "The deployment still needs a check.");
+  await f.later(121_000);
+  assert.equal(doneNotDeclared(await f.get())?.reason, "The deployment still needs a check.");
 });
 
 test("acknowledging and then declaring Done is Done, and a Done taken back never reads as not declared", async t => {
@@ -222,10 +264,15 @@ test("Ask again sends the same Done check once more, only on the developer's cli
   assert.deepEqual(violations(await f.get(), f.now()), []);
 });
 
-test("Retry on a blocked Done check keeps the new one across the next refresh", async t => {
+test("Retry on a blocked Done check survives refresh even with an older delivered check for the same work", async t => {
   const f = await fixture(t);
   await f.engine.tick();
-  const id = await f.ask();
+  const older = await f.ask();
+  await f.reply("The checks need another look.");
+  await f.engine.sendPending("workspace", older);
+  const id = (await f.checks()).findLast(b => b.state === "sent")!.id;
+  // An earlier release could leave both attempts counted as delivered.
+  await f.store.mutate(s => { delete s.workspaces[0]!.batches.find(b => b.id === older)!.askedAgain; });
   await f.engine.acknowledge("main-agent", id, "blocked", "No access to the production logs");
   await f.later();
   const stuck = needsYou(await f.get(), f.now()).find(i => i.kind === "retry");
@@ -246,4 +293,20 @@ test("Retry on a blocked Done check can be sent at once, as Ask again", async t 
   await f.engine.sendPending("workspace", id);
   assert.equal(f.sends.length, 2);
   assert.deepEqual(needsYou(await f.get(), f.now()), []);
+});
+
+test("a held workspace offers Resume instead of Ask again on a blocked Done check", async t => {
+  const f = await fixture(t);
+  await f.engine.tick();
+  const id = await f.ask();
+  await f.engine.acknowledge("main-agent", id, "blocked", "No access");
+  await f.store.mutate(s => { s.workspaces[0]!.hold = "Paused by the developer"; });
+  const w = await f.get();
+  const needs = needsYou(w, f.now());
+  const home = buildHome({ rows: [], tracked: [w], paseo: [{ id: w.id, name: w.title, project: null }], now: f.now() } as never);
+  const menu = rowMenu({ s: home.byKey.get(`ws:${w.id}`)!, flagged: false, snoozedUntil: null, w, needs, branch: null, canAsk: false }).flatMap(s => s.items);
+  assert.ok(needs.some(i => i.kind === "retry"), "the blocked check remains visible");
+  assert.ok(menu.some(i => i.action === "clear_hold"));
+  assert.ok(!menu.some(i => i.action === "send_repairs" || i.action === "retry_batch"));
+  await assert.rejects(f.engine.sendPending(w.id, id), /Paused by the developer/);
 });

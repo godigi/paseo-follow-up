@@ -551,7 +551,8 @@ minutes), whatever it said: a reply, or `needs_you` kind=done. Either way its co
 check isn't queued again. Each refresh records the one that still stands on the workspace (`doneUndeclared`: batch,
 reason, time, how often asked). The reason is the agent's acknowledgment. When it never acknowledged, it is the
 agent's last reply on the turn the check ran on (`server/turn-events.ts`, from the tail that turn already read; 500
-characters). A plain reply to a recorded Done check adds no inbox finish flag. An explicit ask still reaches Needs you.
+characters). The reply belongs to the turn prompted by the recorded check, even if a Stop hook continues that turn.
+That turn adds no inbox finish flag when the agent states no ask. An explicit ask still reaches Needs you.
 
 - The workspace view's notice, the header's line and Home's quiet row read "Done not declared · <reason>". Nothing
   shows while the workspace's agents work, so an acknowledgment followed by `declare_done` in one turn never flashes it.
@@ -559,8 +560,10 @@ characters). A plain reply to a recorded Done check adds no inbox finish flag. A
   status (the completion task's fingerprint). While there's new work nothing shows; the same finished work shows it
   again.
 - **Ask again** (the notice, the row menu, `send_repairs`) sends the same check again, three times at most
-  (`DONE_ASKS_MAX`). The settled check keeps the agent's answer and is marked `askedAgain`. `retry_batch` queues it
-  without sending.
+  (`DONE_ASKS_MAX`). Settled attempts for the same work keep their answers and are marked `askedAgain`, so none
+  cancels the replacement. `retry_batch` queues it without sending. A hold disables Ask again until Follow-up resumes.
+- When a repair ends before it was sent, its queued message cannot carry a new Done check. The check has its own
+  batch and waits for the developer's Send.
 - A Done recorded later answers every settled check (`markDeclared`), so a Done taken back never reads as not declared.
 
 Tests: `tests/done-check.test.ts`.

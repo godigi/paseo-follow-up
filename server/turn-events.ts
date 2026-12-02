@@ -1,5 +1,6 @@
 import type { Store } from "./store";
 import { completionCheck, type State, type Workspace } from "../shared/model";
+import { doneCheckPromptId, markDeclared } from "./done-check";
 import { finalMessage } from "../shared/your-questions";
 import { workItems } from "../shared/message-sender";
 import { holdOnTurnEnd, holdSuperseded, liftHold } from "../shared/status";
@@ -37,7 +38,10 @@ export async function turnStarted(store: Store, agent: { id: string; workspaceId
   const held = saved.workspaces.filter(w => w.enable_tracking && w.mainAgentId === agent.id && holdSuperseded(w, turn));
   const lifted: string[] = [];
   for (const w of held) await store.mutateWorkspace(w.id, current => { if (current.enable_tracking && holdSuperseded(current, turn)) { liftHold(current); lifted.push(current.id); } });
-  if (owned && (owned.completion || owned.declaration)) await store.mutateWorkspace(owned.id, w => { w.completion = null; w.declaration = null; });
+  if (owned && (owned.completion || owned.declaration)) await store.mutateWorkspace(owned.id, w => {
+    if (w.completion) markDeclared(w);
+    w.completion = null; w.declaration = null;
+  });
   // A turn runs only on an agent Paseo unarchived (a prompt unarchives it, and Paseo sends no event for that): the main
   // agent's turn reopens the workspace Follow-up read as archived (invariant 111, shared/reopen.ts).
   const reopened = owned?.archived && owned.mainAgentId === agent.id ? owned.id : null;
@@ -63,8 +67,9 @@ export async function turnEnded(store: Store, agentId: string, outcome: TurnOutc
     await store.mutateWorkspace(w.id, current => { if (tracksAgent(current, agentId)) deliveredInChat(current.questions, agentId, sent, new Date().toISOString()); });
   // A Done check out with this agent: its last reply is the reason shown if the turn ends without Done
   // (a-settled-done-check-is-not-asked-again). From the tail just read; no read of its own.
-  const check = (x: Workspace) => x.batches.find(b => b.state === "sent" && completionCheck(b) && (b.recipientAgentId ?? x.mainAgentId) === agentId);
-  const reply = items && outcome.kind === "completed" && check(w) ? finalMessage(workItems(items) as Parameters<typeof finalMessage>[0]).trim().slice(0, 500) : "";
+  const batchId = items && outcome.kind === "completed" ? doneCheckPromptId(items) : null;
+  const check = (x: Workspace) => x.batches.find(b => b.id === batchId && (b.state === "sent" || b.state === "sending") && completionCheck(b) && (b.recipientAgentId ?? x.mainAgentId) === agentId);
+  const reply = items && batchId && check(w) ? finalMessage(workItems(items) as Parameters<typeof finalMessage>[0]).trim().slice(0, 500) : "";
   if (reply) await store.mutateWorkspace(w.id, current => { const b = tracksAgent(current, agentId) ? check(current) : undefined; if (b) b.reply = reply; });
   const interruption = o.interruption;
   if ((outcome.kind === "canceled" || outcome.kind === "failed") && !o.guarded && interruption && w.mainAgentId === agentId) {

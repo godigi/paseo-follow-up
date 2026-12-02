@@ -8,6 +8,8 @@ import { Engine, heldAgentSide, repairItemId, type Gateway, type Runtime } from 
 import { Store } from "../server/store";
 import { askQuestion } from "../server/questions";
 import { envelopeParts } from "../shared/queue";
+import { completionCheck } from "../shared/model";
+import { SETTLE_MS } from "../shared/send-decision";
 import { parseAnswerMessage } from "../shared/questions";
 import { parseBatchPrompt } from "../shared/chat";
 import { clock, workspace, pr, snapshot } from "./fixtures";
@@ -123,4 +125,29 @@ test("a Send held by Session Guard goes on the tick that sees the agent free, ne
 test("holds the tick can't see clear on their own: a tick never retries them", () => {
   for (const r of ["Paseo unreachable", "waits for the last message to finish", "waits until GitHub answers, so the message isn't based on stale PRs"]) assert.equal(heldAgentSide(r), false, r);
   for (const r of ["sends when the main agent's turn ends, so it isn't interrupted", "Session Guard paused this agent", "waiting for the agent's permission prompt"]) assert.equal(heldAgentSide(r), true, r);
+});
+
+test("an Auto-send queued for a conflict cannot send a Done check when the PR merges", async t => {
+  const f = await setup(t, workspace({ enable_auto_sends: true, prs: [pr({ snapshot: snapshot({ conflict: true }) })] }));
+  await f.store.mutate(s => { s.workspaces[0]!.questions = []; });
+  await f.engine.tick();
+  const repair = (await f.get()).batches.find(b => b.state === "pending")!;
+  f.advance(SETTLE_MS + 1);
+  await f.engine.tick();
+  assert.ok(f.queue.get(repairItemId(f.wid, repair.id))?.ref.automatic, "the repair is on the automatic queue before delivery");
+  await f.store.mutate(s => {
+    s.workspaces[0]!.prs[0]!.snapshot = snapshot({ state: "MERGED", mergeCommit: "merge-1" });
+  });
+  await f.engine.tick();
+  await f.engine.idle();
+  const w = await f.get();
+  const check = w.batches.find(b => b.state === "pending" && completionCheck(b))!;
+  assert.equal(f.delivered.length, 0, "the queued Auto-send sent no Done check");
+  assert.ok(check);
+  assert.notEqual(check.id, repair.id);
+  f.timers.now = SETTLE_MS + 1;
+  await f.engine.sendPending(f.wid, check.id);
+  await f.engine.idle();
+  assert.match(f.delivered[0]?.text ?? "", /declare Done/);
+  assert.equal(f.delivered.length, 1);
 });

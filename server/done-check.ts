@@ -59,9 +59,14 @@ export const canAskAgain = (w: Pick<Workspace, "completion" | "doneUndeclared">,
 export function askAgain(w: Workspace, b: Batch, now: number): Batch {
   if (b.attempts >= DONE_ASKS_MAX) throw new Error("The main agent was asked three times. Talk to it in its chat.");
   const at = new Date(now).toISOString();
-  b.askedAgain = true;
-  // A blocked answer stays the check's record and leaves Needs you, as any retried batch does.
-  if (b.state === "blocked") b.movedOn = { at, why: "retried", reason: "Asked again." };
+  const conditions = new Set(b.tasks.map(conditionId));
+  for (const previous of w.batches) {
+    if (!completionCheck(previous) || !["completed", "blocked"].includes(previous.state) ||
+        !previous.tasks.every(task => conditions.has(conditionId(task)))) continue;
+    // Older attempts at the same check must yield too, or their delivery cancels the replacement on refresh.
+    previous.askedAgain = true;
+    if (previous.state === "blocked" && !previous.movedOn) previous.movedOn = { at, why: "retried", reason: "Asked again." };
+  }
   w.doneUndeclared = null; w.completion = null; w.declaration = null;
   // What's finished changed meanwhile and its own check is already queued: that one is the ask.
   const queued = w.batches.find(x => x.state === "pending" && completionCheck(x));

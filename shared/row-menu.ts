@@ -212,7 +212,8 @@ export function rowMenu(input: RowMenuInput): RowMenuSection[] {
   const stuck = needs.find(i => i.kind === "retry" && !i.exhausted);
   const done = w ? finishCheck(w, now.getTime()) : null;
   const blockedCheck = w && stuck?.kind === "retry" ? w.batches.find(b => b.id === stuck.batchId && completionCheck(b) && b.state === "blocked") : undefined;
-  const ask = blockedCheck?.id ?? (done && !(done.state === "not-declared" && done.exhausted) && !askBlocker(w!, done.batchId) ? done.batchId : undefined);
+  const finishId = blockedCheck?.id ?? (done && !(done.state === "not-declared" && done.exhausted) ? done.batchId : undefined);
+  const ask = w && finishId && !askBlocker(w, finishId) ? finishId : undefined;
   const retry = blockedCheck ? undefined : stuck;
   const hold = needs.some(i => i.kind === "hold");
   add("fix", w ? [

@@ -10,7 +10,7 @@ import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useRpc } from "@getpaseo/plugin/client";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { answerQuestionRpc, checkPrActionRpc, controlRpc, queueActionRpc, sendRpc } from "../shared/contracts";
-import { agentName, needsYou, workspaceSnoozed, type NeedItem } from "../shared/attention";
+import { agentName, askBlocker, needsYou, workspaceSnoozed, type NeedItem } from "../shared/attention";
 import { laterLabel } from "./inbox";
 import { sameText } from "../shared/home";
 import type { ListWorkspace as Workspace } from "../shared/list";
@@ -124,14 +124,17 @@ export function NeedsYouList({ workspace: w, theme, compact, actions, now = Date
   const action = (item: NeedItem) => {
     switch (item.kind) {
       case "hold": return <Button theme={theme} compact={compact} kind="primary" icon="Play" title="Resume follow-up" loading={resume.isPending} disabled={busy} onPress={() => resume.mutate()} />;
-      case "retry": return item.exhausted
-        ? openMain && <Button theme={theme} compact={compact} icon="MessageSquare" title="Open main agent" onPress={openMain} />
-        : <>
+      case "retry": {
+        if (item.exhausted) return openMain && <Button theme={theme} compact={compact} icon="MessageSquare" title="Open main agent" onPress={openMain} />;
+        const check = blockedCheck(item.batchId);
+        const blocker = check ? askBlocker(w, item.batchId) : null;
+        return <>
           {/* A Done check the agent answered blocked never goes out on its own, so asking again sends it. */}
-          {blockedCheck(item.batchId) ? <Button theme={theme} compact={compact} icon="RotateCcw" title="Ask again" accessibilityLabel={`Ask again: ${FINISH_ASK}`} loading={deliver.isPending} disabled={busy} onPress={() => deliver.mutate(item.batchId)} />
+          {check ? <Button theme={theme} compact={compact} icon="RotateCcw" title="Ask again" accessibilityLabel={`Ask again: ${FINISH_ASK}`} accessibilityHint={blocker ?? undefined} loading={deliver.isPending} disabled={busy || !!blocker} onPress={() => deliver.mutate(item.batchId)} />
             : <Button theme={theme} compact={compact} icon="RotateCcw" title="Retry" accessibilityLabel="Queue the message again" loading={retry.isPending} disabled={busy} onPress={() => retry.mutate(item.batchId)} />}
           {openMain && <Button theme={theme} compact={compact} kind="ghost" icon="MessageSquare" title="Open agent" accessibilityLabel="Open main agent" onPress={openMain} />}
         </>;
+      }
       case "capped": return <>
           <Button theme={theme} compact={compact} kind="primary" icon="RotateCcw" title="Retry" accessibilityLabel={`Retry: ${item.title}`} loading={retryTask.isPending} disabled={busy} onPress={() => retryTask.mutate(item.taskKey)} />
           {openMain && <Button theme={theme} compact={compact} icon="MessageSquare" title="Open agent" accessibilityLabel="Open main agent" onPress={openMain} />}

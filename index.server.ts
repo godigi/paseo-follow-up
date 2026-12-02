@@ -383,8 +383,8 @@ export default function contribute(server: PluginServerContext) {
   // Who sent a message (server/inbox-classifier.ts): the inbox and the Overseer's new-workspace gate read one ledger.
   const senderSources = fileSources(paseoHome, async () => (await inbox.store.snapshot()).ledger);
   const inbox: Inbox = new Inbox(directory, {
-    async sentDoneCheck(agentId, batchId) { return isSentDoneCheck(await trackedMain(agentId), agentId, batchId); },
     writeMs: INBOX_WRITE_MS,
+    async sentDoneCheck(agentId, batchId) { return isSentDoneCheck(await trackedMain(agentId), agentId, batchId); },
     enabled: inboxSettings,
     overseer: async () => (await overseer?.state())?.agentId ?? null,
     briefs: {

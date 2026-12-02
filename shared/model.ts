@@ -187,7 +187,7 @@ export const batchSchema = z.object({
   reply: z.string().max(500).optional(),
   /**
    * A Done check only: true once the agent settled it, false once Done was declared after it. Absent (a check settled
-   * before this was kept): one whose turn ended without an acknowledgment reads as true (settledWithoutDone).
+   * before this was kept): a completed send stands until Done is recorded (settledWithoutDone).
    */
   undeclared: z.boolean().optional(),
   /** A Done check only: the developer asked for it again, so its condition may be queued once more (askAgain). */
@@ -362,8 +362,9 @@ export const completionCheck = (b: Pick<Batch, "tasks">): boolean => b.tasks.len
 /** Why a settled Done check didn't end in Done: the agent's acknowledgment, else the last reply of a turn that ended without one. */
 export const undeclaredReason = (b: Pick<Batch, "result" | "reply" | "unacknowledged">): string => b.unacknowledged ? b.reply || b.result : b.result || b.reply || "";
 /** A Done check the agent settled with no Done declared since (a-settled-done-check-is-not-asked-again). */
-export const settledWithoutDone = (b: Pick<Batch, "tasks" | "state" | "undeclared" | "unacknowledged">): boolean =>
-  b.state === "completed" && completionCheck(b) && !!(b.undeclared ?? b.unacknowledged);
+export const DONE_CHECK_DECLARED = "The main agent declared Done.";
+export const settledWithoutDone = (b: Pick<Batch, "tasks" | "state" | "undeclared" | "unacknowledged" | "sentAt" | "result">): boolean =>
+  b.state === "completed" && completionCheck(b) && (b.undeclared ?? ((!!b.sentAt || !!b.unacknowledged) && b.result !== DONE_CHECK_DECLARED));
 export function completionGate(w: ListWorkspace, now = Date.now()): CompletionGate {
   const blockers: Blocker[] = [];
   const unconfirmed: string[] = [];
