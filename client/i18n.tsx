@@ -1,6 +1,6 @@
 import * as sdk from "@getpaseo/plugin/client";
 import { useMemo, useSyncExternalStore } from "react";
-import { english, LOCALES, resolveLocale, translator, type Tr } from "../shared/i18n";
+import { english, localesNow, resolveLocale, translator, type Tr } from "../shared/i18n";
 import { displayValues, subscribeDisplay } from "./display";
 
 /**
@@ -28,8 +28,9 @@ export function useText(): Tr {
   const app = useAppLocale();
   const setting = useLanguageSetting();
   const locale = resolveLocale(setting, app);
-  // LOCALES is read at lookup time, so a language added under test reaches the next render.
-  return useMemo(() => locale === "en" ? english : translator(locale), [locale, LOCALES[locale]]);
+  // The locales are read at render time, so a language added under test or by a render run reaches the next render.
+  const resource = localesNow()[locale];
+  return useMemo(() => locale === "en" ? english : translator(locale), [locale, resource]);
 }
 
 let appLocaleNow: () => string | undefined = () => undefined;

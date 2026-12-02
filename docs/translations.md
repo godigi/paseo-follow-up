@@ -12,6 +12,11 @@ app's language, so a language Paseo doesn't offer would never show. Follow-up's 
 translation runtime (Paseo 0.16) and the host's `client.i18n.locale` where no hook can run (⌘K items, the row menu).
 Paseo 0.15 has neither, so Same as Paseo reads English there.
 
+Settings → General shows the Language row only once a second language ships (`languageRowShown`): with English alone
+it would be a picker with one real choice. The setting, `display_settings`/`set_display` and the lookup exist either
+way. `scripts/screenshots.mjs --only i18n` renders the row by handing the page a bracketed pseudo-locale
+(`__FOLLOW_UP_RENDER_LOCALES__`, read by `localesNow`); nothing in the product sets it.
+
 ## The layer
 
 - `EN` is the source. Keys name a meaning, not a word: `moves.later` is the move, `moves.laterStatus` the status the

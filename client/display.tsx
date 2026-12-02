@@ -13,7 +13,7 @@ import { DEFAULT_OPEN_WORKSPACE_ON, displayPreferences, displayRpc, trustCountTe
 import { sidebarVisibility } from "./sidebar-visibility";
 import { appVisible, onVisible } from "./visibility";
 import { NEW_NAME } from "../shared/new-name";
-import { isLanguageChoice, languageOptions, SAME_AS_PASEO } from "../shared/i18n";
+import { isLanguageChoice, languageOptions, languageRowShown, localesNow, SAME_AS_PASEO } from "../shared/i18n";
 import { useText } from "./i18n";
 
 type Display = import("zod").infer<typeof displayPreferences.schema>;
@@ -110,8 +110,10 @@ export function AgentFeatureRows({ theme }: Pick<PluginSurfaceProps, "theme">) {
 export function LanguageSection({ theme }: Pick<PluginSurfaceProps, "theme">) {
   const settings = useSettings(displayPreferences);
   const t = useText();
-  if (settings.status !== "ready") return null;
-  const value = isLanguageChoice(settings.values.language) ? settings.values.language : SAME_AS_PASEO;
+  // With English the only language, a picker has one real choice: no row (the setting and set_display still exist).
+  if (settings.status !== "ready" || !languageRowShown()) return null;
+  const locales = localesNow();
+  const value = isLanguageChoice(settings.values.language, locales) ? settings.values.language : SAME_AS_PASEO;
   return <SettingsSection title={t("settings.language.title")} info={t("settings.language.info")}>
     <SettingsCard>
       <SettingsSelect label={t("settings.language.label")} hint={t("settings.language.hint")} value={value} options={languageOptions(t)} disabled={settings.saving}

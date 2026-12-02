@@ -91,6 +91,21 @@ export type Tr = (key: TextKey, vars?: TextVars) => string;
  * here (and to LANGUAGE_NAMES). Tests add a test-only locale to prove the switch.
  */
 export const LOCALES: Record<string, TextResource> = { en: EN };
+
+/**
+ * The languages on offer now: LOCALES, plus any a render run hands the page (`scripts/screenshots.mjs --only i18n`
+ * sets `__FOLLOW_UP_RENDER_LOCALES__` before the app loads, so the Language row can be rendered while only English
+ * ships). Nothing in the product sets it.
+ */
+export function localesNow(): Record<string, TextResource> {
+  const extra = (globalThis as { __FOLLOW_UP_RENDER_LOCALES__?: Record<string, TextResource> }).__FOLLOW_UP_RENDER_LOCALES__;
+  return extra && typeof extra === "object" ? { ...extra, ...LOCALES } : LOCALES;
+}
+
+/** Settings shows the Language row only once there's a real choice: a second language besides English. */
+export function languageRowShown(locales: Record<string, TextResource> = localesNow()): boolean {
+  return Object.keys(locales).length > 1;
+}
 export const SOURCE_LOCALE = "en";
 /** The Display `language` value that follows Paseo's app (also what an unset value means). */
 export const SAME_AS_PASEO = "app";
@@ -101,10 +116,16 @@ export const LANGUAGE_NAMES: Record<string, string> = {
   ru: "Русский", tr: "Türkçe", "zh-CN": "简体中文",
 };
 
+/** A language's name in itself from Intl, capitalised ("eo" → "Esperanto"); the code when Intl can't say. */
+function ownName(code: string): string {
+  try { const name = new Intl.DisplayNames([code], { type: "language" }).of(code); if (name && name !== code) return name[0].toLocaleUpperCase(code) + name.slice(1); } catch { /* old engines */ }
+  return code;
+}
+
 /** The picker's choices: Same as Paseo, then every shipped language in its own name. */
-export function languageOptions(t: Tr, locales: Record<string, TextResource> = LOCALES): { value: string; label: string }[] {
+export function languageOptions(t: Tr, locales: Record<string, TextResource> = localesNow()): { value: string; label: string }[] {
   return [{ value: SAME_AS_PASEO, label: t("settings.language.sameAsPaseo") },
-    ...Object.keys(locales).sort().map(code => ({ value: code, label: LANGUAGE_NAMES[code] ?? code }))];
+    ...Object.keys(locales).sort().map(code => ({ value: code, label: LANGUAGE_NAMES[code] ?? ownName(code) }))];
 }
 
 /** True when `value` is a Display `language` set_display accepts: Same as Paseo or a shipped language. */
@@ -147,7 +168,7 @@ const fill = (text: string, vars: TextVars | undefined) =>
  * A lookup in `locale` that falls back key by key (`pt-BR`, then `pt`, then English) and never shows a raw key: a
  * key missing everywhere reads as nothing, not as "moves.signOff".
  */
-export function translator(locale: string, locales: Record<string, TextResource> = LOCALES): Tr {
+export function translator(locale: string, locales: Record<string, TextResource> = localesNow()): Tr {
   const chain = localeChain(locale);
   return (key, vars) => {
     for (const code of chain) {

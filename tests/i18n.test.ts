@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
 import { register } from "node:module";
 import { createElement } from "react";
-import { CONTEXT, EN, LOCALES, english, exportEnglish, flatKeys, isLanguageChoice, languageOptions, localeChain, localeProblems, resolveLocale, translator, type TextResource } from "../shared/i18n";
+import { CONTEXT, EN, LOCALES, languageRowShown, localesNow, english, exportEnglish, flatKeys, isLanguageChoice, languageOptions, localeChain, localeProblems, resolveLocale, translator, type TextResource } from "../shared/i18n";
 
 register("./support/native/hooks.mjs", import.meta.url);
 type Node = { type: unknown; props: Record<string, unknown>; children: unknown[] };
@@ -56,6 +56,19 @@ test("the setting picks the language; Same as Paseo, or unset, follows the app",
   assert.ok(isLanguageChoice("app") && isLanguageChoice("en"));
   assert.ok(!isLanguageChoice("tr") && !isLanguageChoice(""), "only shipped languages are choices");
   assert.deepEqual(languageOptions(english, { ...LOCALES, zz: ZZ }).map(o => o.label), ["Same as Paseo", "English", "zz"]);
+});
+
+test("the Language row shows only once a second language ships, or a render run adds one", () => {
+  assert.equal(languageRowShown(LOCALES), false, "English alone: no row, a picker with one real choice is clutter");
+  assert.equal(languageRowShown({ ...LOCALES, zz: ZZ }), true);
+  const g = globalThis as { __FOLLOW_UP_RENDER_LOCALES__?: unknown };
+  g.__FOLLOW_UP_RENDER_LOCALES__ = { zz: ZZ };
+  try {
+    assert.equal(languageRowShown(), true);
+    assert.equal(translator("zz")("moves.signOff"), "ZZ sign off");
+    assert.equal(LOCALES.en, localesNow().en, "a render locale never replaces a shipped one");
+  } finally { delete g.__FOLLOW_UP_RENDER_LOCALES__; }
+  assert.equal(languageRowShown(), false);
 });
 
 test("every key has a context note, and every locale file has only known keys", async () => {

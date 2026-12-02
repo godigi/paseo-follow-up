@@ -2490,7 +2490,8 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    the language Display `language` picks: Same as Paseo (the default) reads the app's language from the SDK, any
    other choice is Follow-up's alone, so a language Paseo doesn't offer can still ship. A lookup falls back key by key
    to English and never shows a raw key; resources keep the SDK's `defineTranslations` shape; a word with several
-   meanings has a key per meaning; agent-facing text stays English. `set_display` sets it (planned) and accepts only
+   meanings has a key per meaning; agent-facing text stays English. Settings shows the Language row only once a second language ships
+   (`languageRowShown`). `set_display` sets it (planned) and accepts only
    shipped languages; a stored one no longer shipped still parses and reads English. Issue #461 asked for a language
    Paseo doesn't offer, which the SDK alone could never show. Guarded by `tests/i18n.test.ts` (a test-only locale
    switches the moves, every key has a translator's note, every locale file has only known keys, the export is

@@ -8578,11 +8578,14 @@ async function dialogFitShots({ shoot, billing }) {
 async function galleryShots({ shoot, call, home, billing }) {
   const G = only.includes("gallery"), F = only.includes("frames"), I = only.includes("i18n");
   // `--only i18n` (invariant 199): the Language setting and the moves it translates, at 1440 and 390, light and dark.
-  const quad = async (name, drive) => { if (I) for (const vp of [DESKTOP, PHONE]) for (const theme of ["light", "dark"]) await shoot(`i18n-${name}-${vp.width}-${theme}`, vp, theme, async page => {
+  const quad = async (name, drive, options) => { if (I) for (const vp of [DESKTOP, PHONE]) for (const theme of ["light", "dark"]) await shoot(`i18n-${name}-${vp.width}-${theme}`, vp, theme, async page => {
     const clip = await drive(page, vp);
     if (await page.evaluate(() => document.documentElement.scrollWidth) > vp.width) throw new Error(`i18n-${name}-${vp.width} scrolls sideways`);
     return clip;
-  }); };
+  }, options); };
+  // Only English ships, so the Language row is hidden; a render-only pseudo-locale (shared/i18n.ts localesNow) shows
+  // it. Bracketed, so nobody mistakes it for a translation. (tests/i18n.test.ts proves the moves switch.)
+  const renderLocale = `globalThis.__FOLLOW_UP_RENDER_LOCALES__ = { eo: { moves: { signOff: "[Ŝign off]", signOffNext: "[Ŝign off & next]", later: "[Later]", laterOpen: "[Later…]", laterSheet: "[Remind me later]" }, laterChoices: { hour: "[In 1 hour]", hourShort: "[1 hour]", tonight: "[Tonight 18:00]", tomorrow: "[Tomorrow 09:00]", nextEvent: "[Next event]" } } };`;
   const pair = async (name, drive, vp = FRAME) => { if (F) for (const theme of ["light", "dark"]) await shoot(`frame-${name}-${theme}`, vp, theme, page => drive(page, vp)); };
   const both = async (surface, drive, { desktop = DESKTOP, phone = PHONE, phoneDrive = drive, desktopOnly = false, scale } = {}) => {
     if (!G) return;
@@ -8795,7 +8798,7 @@ async function galleryShots({ shoot, call, home, billing }) {
     await narrow(page, vp); await openSettingsAt(page, "general", vp);
     const row = page.getByText("Follow-up's language", { exact: true }).filter({ visible: true }).first();
     await row.waitFor({ timeout: 60_000 }); await row.evaluate(el => el.scrollIntoView({ block: "center" })); await page.waitForTimeout(600);
-  });
+  }, { init: renderLocale });
   await quad("moves-home", async (page, vp) => {
     await openHome(page); await narrow(page, vp);
     await (await homeRow(page, "Billing retries")).click();
