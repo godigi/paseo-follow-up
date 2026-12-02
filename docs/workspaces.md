@@ -541,14 +541,17 @@ text view of it. Each blocker has an owner:
   waiting or observation gaps.
 - **Hysteresis.** A queued Done check survives the agent's own turns, and completion checks never auto-send.
 
+Done labels (or, on Paseo 0.17.1+, badges) the workspace but never archives it. Tests: `tests/done-loop.test.ts`.
+
 ### A Done check that settles without Done
 
 `a-settled-done-check-is-not-asked-again` (`server/done-check.ts`). Only `declare_done` answers a Done check. A sent
 one settles when the agent acknowledges it, or when its turn ends without an acknowledgment (after the usual two quiet
 minutes), whatever it said: a reply, or `needs_you` kind=done. Either way its condition stays delivered, so the same
 check isn't queued again. Each refresh records the one that still stands on the workspace (`doneUndeclared`: batch,
-reason, time, how often asked). The reason is the agent's last reply on the turn the check ran on
-(`server/turn-events.ts`, from the tail that turn already read; 500 characters), else its acknowledgment's result.
+reason, time, how often asked). The reason is the agent's acknowledgment. When it never acknowledged, it is the
+agent's last reply on the turn the check ran on (`server/turn-events.ts`, from the tail that turn already read; 500
+characters).
 
 - The workspace view's notice, the header's line and Home's quiet row read "Done not declared · <reason>". Nothing
   shows while the workspace's agents work, so an acknowledgment followed by `declare_done` in one turn never flashes it.
@@ -560,7 +563,7 @@ reason, time, how often asked). The reason is the agent's last reply on the turn
   without sending.
 - A Done recorded later answers every settled check (`markDeclared`), so a Done taken back never reads as not declared.
 
-Done labels (or, on Paseo 0.17.1+, badges) the workspace but never archives it. Tests: `tests/done-loop.test.ts`.
+Tests: `tests/done-check.test.ts`.
 
 ## Deploy state and the latch
 

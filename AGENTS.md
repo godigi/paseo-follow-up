@@ -2549,7 +2549,7 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    and maintainers can merge. Guarded by `tests/who-merges.test.ts`, `tests/pr-workflow.test.ts` and `INVARIANTS`
    ([docs/prs.md](docs/prs.md#who-merges)).
 
-199. **A settled Done check is not asked again; a Done check never demands a click**
+207. **A settled Done check is not asked again; a Done check never demands a click**
    (`a-settled-done-check-is-not-asked-again`, `a-done-check-never-demands-a-click`). The only answer that finishes a
    Done check is `declare_done`: a reply or `needs_you` kind=done isn't one. However a sent check settles
    (acknowledged, or a turn that ended without an acknowledgment), its condition stays delivered, so it is queued again

@@ -191,7 +191,7 @@ const brief = (text: string) => { const line = text.replace(/\s+/g, " ").trim();
 export type NotDeclared = { batchId: string; reason: string; line: string; at: string | null; exhausted: boolean };
 /**
  * a-settled-done-check-is-not-asked-again: the main agent was asked to check and declare Done, answered, and didn't
- * declare it; nothing finished has changed since (server/done-check.ts). The reason is its reply, else its result.
+ * declare it; nothing finished has changed since (server/done-check.ts). The reason is `undeclaredReason` (shared/model.ts).
  * Quiet while the workspace's agents work: declare_done may still follow in the same turn.
  */
 export function doneNotDeclared(w: Workspace): NotDeclared | null {
