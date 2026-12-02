@@ -1,5 +1,5 @@
 import type { Daemon } from "./daemon";
-import { messageSender } from "../shared/message-sender";
+import { isProviderHookFeedback } from "../shared/message-sender";
 
 /**
  * A turn's timeline is read once (a-turn-s-timeline-is-read-once). Run T, 2026-11-13 (a copy of a live install, 20
@@ -30,9 +30,8 @@ export const TURN_READ_KEEP_MS = 120_000;
 export const startsTurn = (item: unknown): boolean => {
   const i = item as { type?: string; name?: string; callId?: string; agentMessage?: unknown; text?: unknown } | null;
   if (i?.type === "user_message") {
-    const sender = typeof i.text === "string" ? messageSender(i.text) : null;
     // Codex includes Follow-up's Stop-hook feedback in the same turn as a user message.
-    return sender?.kind !== "follow-up" || sender.what !== "hook";
+    return typeof i.text !== "string" || !isProviderHookFeedback(i.text);
   }
   return i?.type === "tool_call" && (i.name === "agent_message" || !!i.agentMessage || !!i.callId?.startsWith("paseo-agent-message:") || i.name === "heartbeat" && !!i.callId?.startsWith("paseo-system:"));
 };

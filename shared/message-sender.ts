@@ -70,6 +70,12 @@ function hookBody(text: string): string | null {
 export const ANY_HOOK_TEXT_PREFIXES: readonly string[] = [...HOOK_TEXT_PREFIXES, ...LEGACY_HOOK_TEXT_PREFIXES];
 const isHookText = (text: string) => ANY_HOOK_TEXT_PREFIXES.some(p => text.startsWith(p));
 
+/** Follow-up feedback injected inside a provider turn, as opposed to its separately sent prompts. */
+export function isProviderHookFeedback(text: string): boolean {
+  const body = hookBody(text.trim());
+  return body !== null && isHookText(body);
+}
+
 /** Harness text that is never typed: a message that opens with a tag and ends with one, or a known instruction header. */
 const HARNESS = /^(?:<([A-Za-z][\w-]*)\b[^>]*>[\s\S]*<\/[A-Za-z][\w-]*>\s*$|# AGENTS\.md instructions|<INSTRUCTIONS>|Caveat: The messages below)/;
 
