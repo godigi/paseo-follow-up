@@ -133,6 +133,12 @@ export const taskSchema = z.object({
    * shared/send-decision.ts). Absent on older records and on tasks without parts.
    */
   parts: z.array(z.string().max(300)).optional(),
+  /**
+   * A failing-checks task: the required checks it is about. On a batch the agent left to a person (Batch.humanOnly) this
+   * is what stays theirs on any commit, and a check that passes afterwards drops off it (releasePassedChecks). Absent on
+   * older records, which hold their own commit only.
+   */
+  checks: z.array(z.string()).optional(),
 });
 export const batchSchema = z.object({
   id: idSchema, tasks: z.array(taskSchema),
@@ -157,8 +163,10 @@ export const batchSchema = z.object({
   unacknowledged: z.boolean().optional(),
   /**
    * The agent acknowledged it blocked with nothing left for an agent: only a person can move what is still open (a
-   * reviewer re-reviews or dismisses a stale review, access is granted). Settled completed, and its still-open
-   * conditions wait as the developer's held "person" tasks (invariant a-human-only-outcome-is-a-human-item).
+   * reviewer re-reviews or dismisses a stale review, access is granted, a check fails on purpose). Settled completed,
+   * and its still-open conditions wait as the developer's held "person" tasks (invariant
+   * a-human-only-outcome-is-a-human-item), its failing checks on later commits too
+   * (a-failing-check-left-to-a-person-outlives-a-push).
    */
   humanOnly: z.boolean().optional(),
   /**

@@ -5,7 +5,7 @@ import { finishedPr } from "../shared/finished";
 import { searchRows } from "../shared/search";
 import { sendingOf } from "../shared/sending";
 import { agentActor, type Actor } from "../shared/actor";
-import { conditionId, noProgressSends, personPart } from "../shared/send-decision";
+import { conditionId, leftAbout, noProgressSends, personPart } from "../shared/send-decision";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { ActionPlan } from "../shared/pr-actions";
@@ -111,7 +111,8 @@ export function controlWorkspace(state: State, input: { workspaceId: string; ena
   if (input.retryTask && w.heldTasks?.some(h => (h.held === "capped" || h.held === "person") && h.task.key === input.retryTask)) {
     const h = w.heldTasks.find(h => (h.held === "capped" || h.held === "person") && h.task.key === input.retryTask)!;
     const id = conditionId(h.task);
-    if (h.held === "person") for (const b of w.batches) if (b.humanOnly && b.tasks.some(t => conditionId(t) === id)) delete b.humanOnly;
+    // Every answer that left it to a person, an earlier commit's too (leftAbout).
+    if (h.held === "person") for (const b of w.batches) if (b.humanOnly && b.tasks.some(t => leftAbout(t, h.task))) delete b.humanOnly;
     w.taskRetries = { ...w.taskRetries, [id]: (w.taskRetries?.[id] ?? 0) + noProgressSends(w, h.task) };
     w.heldTasks = w.heldTasks!.filter(x => x !== h);
   }

@@ -268,3 +268,12 @@ test("fixture (2026-11-25, archived asks): a Done, archived workspace whose agen
   const archived = workspace({ id: "w1", mainAgentId: "main", archived: true });
   assert.equal(violations(archived, clock).some(v => v.id === "an-ask-from-a-live-agent-reaches-the-developer"), false);
 });
+
+test("fixture (2026-12-02, a check that fails on purpose): the check catches it queued again after a push", () => {
+  const at = (min: number) => new Date(clock + min * 60_000).toISOString();
+  const task = (head: string) => ({ key: "checks:example/app#1", kind: "checks" as const, target: "example/app#1", title: "Fix required checks on example/app#1: design-review", fingerprint: head, checks: ["design-review"] });
+  const batch = (id: string, head: string, patch: Partial<Batch>): Batch => ({ id, messageId: id, attempts: 1, result: "", recipientAgentId: "main-agent", contextPath: null, activityAt: null, acknowledgmentError: null, recoveryHandoffs: [], tasks: [task(head)], state: "completed", createdAt: at(0), sentAt: at(1), settledAt: at(5), ...patch });
+  const w = workspace({ prs: [pr({ snapshot: snapshot({ head: "second", failedChecks: ["design-review"] }) })],
+    batches: [batch("left", "first", { humanOnly: true, result: "Fails on purpose until the new design lands." }), batch("again", "second", { state: "pending", createdAt: at(8), sentAt: null, settledAt: null })] });
+  assert.ok(violations(w, clock + 10 * 60_000).some(v => v.id === "a-failing-check-left-to-a-person-outlives-a-push"));
+});

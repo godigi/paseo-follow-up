@@ -11,7 +11,7 @@ import { briefAnswer, briefAnswers, briefAsks, briefStep, reviewersBriefPr, shou
 import { workspaceHeadline, sayNew, repeatsRow, flagHeadline, HEADLINE_WORD, FYI_KEYS, isAsk } from "./headline";
 import { finishOutlived, flagFate, newEntry, prEndEvent, REASONS, reduce, type InboxRow } from "./inbox";
 import { blockedOnDeveloper, completionCheck, liveWorkingTask, summary } from "./model";
-import { liveLine, needsYou, reviewersAskStands, type NeedItem } from "./attention";
+import { allNeeds, liveLine, needsYou, reviewersAskStands, type NeedItem } from "./attention";
 import { HOME_GROUPS, homeCounts, prChip, trackedGroup, type HomeModel } from "./home";
 import { freshPriorities, type Priority } from "./priorities";
 import { agentCard, automaticHold, batchView, holdSuperseded } from "./status";
@@ -237,6 +237,23 @@ export const INVARIANTS: Invariant[] = [
       if (stuck) return `${stuck.id} is human-only but ${stuck.state}`;
       const retry = needsYou(w, now).find(i => i.kind === "retry" && w.batches.find(b => b.id === i.batchId)?.humanOnly);
       return retry ? `${retry.key} shows a human-only outcome as an agent failure` : null;
+    },
+  },
+  {
+    id: "a-failing-check-left-to-a-person-outlives-a-push",
+    why: "A check that fails on purpose (a redesign in progress, a review that blocks until a new design lands) was answered by the agent and sent again on every push: a failing-checks condition was told by its head commit as well as its checks, so the human-only answer held one commit only. Checks left to a person stay theirs on any commit until another check fails, they pass, or the developer hands them back, and Needs you keeps showing them.",
+    check(w, now) {
+      if (!w.enable_tracking || w.archived) return null;
+      // Only a message formed after the answer: one queued behind the open message is re-derived on the next refresh.
+      for (const queued of w.batches.filter(b => b.state === "pending" && !recoveryBatch(b))) for (const t of queued.tasks) {
+        if (!t.checks) continue;
+        const left = new Set(w.batches.filter(b => b.humanOnly && b.state === "completed" && !!b.settledAt && Date.parse(b.settledAt) < Date.parse(queued.createdAt))
+          .flatMap(b => b.tasks.filter(x => x.key === t.key).flatMap(x => x.checks ?? [])));
+        if (t.checks.every(name => left.has(name))) return `${t.key} is queued again though ${t.checks.join(", ")} was left to a person`;
+      }
+      const shown = new Set(allNeeds(w, now).flatMap(i => i.kind === "person" ? [i.taskKey] : []));
+      const lost = (w.heldTasks ?? []).find(h => h.held === "person" && h.task.checks && !shown.has(h.task.key));
+      return lost ? `${lost.task.key} is held for a person but Needs you doesn't show it` : null;
     },
   },
   {

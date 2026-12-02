@@ -2503,6 +2503,18 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    switches the moves, every key has a translator's note, every locale file has only known keys, the export is
    current) and `tests/agent-parity.test.ts` ([docs/translations.md](docs/translations.md)).
 
+199. **A failing check left to a person outlives a push** (`a-failing-check-left-to-a-person-outlives-a-push`). When
+   the agent acknowledges a repair blocked with `humanOnly`, its failing checks stay the developer's by name, not by
+   commit: while every required check failing now was left to a person (in one answer or several), no repair is sent,
+   and Needs you keeps the person item (invariant 54). A check no answer covered, or Hand back to agent, sends it
+   again; a covered check that passes once every required check has reported drops off the answer, so a later failure
+   is new. Unknown is not passed (invariant 7): a commit still running or an unread PR releases nothing. Conflicts,
+   reviews and answers without `humanOnly` stay keyed by their exact condition. 2026-12-02: an agent answered that a
+   failing check was intentional (it blocks until a redesign lands) and got the same repair again after each push: the
+   condition's fingerprint is the head plus the failing checks, so the answer held one commit. A cap across commits was
+   rejected: a new failure under the same check name after a real attempt is ordinary work. Guarded by
+   `tests/expected-failing-check.test.ts` and `INVARIANTS` ([docs/workspaces.md](docs/workspaces.md#repairs-q49-q141)).
+
 ## Bugs
 
 Every bug is fixed for its whole class:

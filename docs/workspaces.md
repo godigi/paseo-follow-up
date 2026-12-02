@@ -155,12 +155,22 @@ Tests: `tests/main-claim.test.ts`, `tests/main-handover.test.ts`.
      restores an answer a Retry rewrote, and sets aside an older answer whose exact conditions went out again.
    - **A human-only outcome is a human item** (`a-human-only-outcome-is-a-human-item`). `acknowledge_batch` blocked
      with `humanOnly: true` says nothing is left for an agent: only a person can move it (a reviewer must re-review or
-     dismiss a stale review, access must be granted). The batch settles `completed` with `humanOnly`, and `reconcile`
-     holds each still-open condition as `person` (`personHeld`): never re-sent on its own, never "The tasks didn't
-     finish", and it doesn't hold the queue. Needs you shows a PR item ("#142 waits on its reviewer", the agent's words
+     dismiss a stale review, access must be granted, a check fails on purpose). The batch settles `completed` with
+     `humanOnly`, and `reconcile` holds each still-open condition as `person` (`personHeld`): never re-sent on its own,
+     never "The tasks didn't finish", and it doesn't hold the queue. Needs you shows a PR item ("#142 waits on its reviewer", the agent's words
      as detail) with Ask for re-review (the PR sheet's reviewers; `add_reviewers`), Hand back to agent (`follow.control`
-     `retryTask`, the `retry_batch` tool with `task`) and the PR link. A changed condition (a new review, a new head)
-     has a new fingerprint and goes out as usual; a merged PR ends it.
+     `retryTask`, the `retry_batch` tool with `task`) and the PR link. A changed condition (a new review, a conflict on
+     a new head) has a new fingerprint and goes out as usual; a merged PR ends it. Failing checks differ (below).
+   - **A failing check left to a person outlives a push** (`a-failing-check-left-to-a-person-outlives-a-push`). A
+     failing-checks condition's fingerprint includes the head, so a push alone makes a new one. A human-only answer is
+     held by check name instead (`Task.checks`, `personHeld`): while every required check failing now was left to a
+     person, on any head and in one answer or several, nothing is sent and the person item stays in Needs you. It goes
+     out again when a check no answer covered fails, or on Hand back to agent. A covered check that passes drops off
+     the answer once every required check has reported on the head (`releasePassedChecks`), so its next failure is
+     new; a head still running or a PR GitHub didn't answer for releases nothing. The hold is by name, so a different
+     failure under the same check name stays with the developer until the check has passed. A record saved before
+     checks were listed holds its own head only. Only `humanOnly` does this: after a `completed` or plain `blocked`
+     answer, a new head's failure is sent as before.
    - **A person part is a person item** (`a-person-part-is-a-person-item`). When only part of a batch waits on a person
      (one review thread needs the reviewer's call), the agent names it in `acknowledge_batch` `waitingOn` with any
      outcome and goes on with the rest (`Batch.waitingOn`). The agent's latest answer for that task decides

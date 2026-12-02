@@ -190,15 +190,47 @@ export function settleUnacknowledged(w: Workspace, b: Batch, open: readonly Task
     : `The turn ended without an acknowledgment.${done ? ` ${done} done on GitHub.` : ""}${again ? ` ${again} still open ${again === 1 ? "goes" : "go"} in the next message.` : ""}${capped.length ? ` ${capped.length} sent ${NO_PROGRESS_CAP} times with no change ${capped.length === 1 ? "waits" : "wait"} for you.` : ""}`;
 }
 
+type Condition = Pick<Task, "key" | "fingerprint" | "checks">;
 /**
- * The agent said only a person can move this condition (Batch.humanOnly) and it is still the same condition: it waits
- * as the developer's held "person" task, never an agent failure and never sent again on its own. A changed condition
- * (a new review, a new head) has a new fingerprint and goes out as usual. Invariant a-human-only-outcome-is-a-human-item.
+ * Whether a task of a human-only answer (`left`) is about what `t` shows now. Failing checks are told by their names,
+ * not the commit (a-failing-check-left-to-a-person-outlives-a-push): about it while one of those still fails.
+ * Everything else, and a record from before checks were listed, is the exact condition.
  */
-export const personHeld = (w: Pick<Workspace, "batches">, t: Pick<Task, "key" | "fingerprint">) => {
-  const id = conditionId(t);
-  return w.batches.some(b => b.state === "completed" && !!b.humanOnly && b.tasks.some(x => conditionId(x) === id));
-};
+export const leftAbout = (left: Condition, t: Condition) =>
+  left.checks && t.checks ? left.key === t.key && left.checks.some(name => t.checks!.includes(name)) : conditionId(left) === conditionId(t);
+
+/**
+ * The agent said only a person can move this (Batch.humanOnly) and nothing about it is new: it waits as the developer's
+ * held "person" task, never an agent failure and never sent again on its own. For failing checks that is every check
+ * failing now having been left to a person, in one answer or several, on any commit: a push alone gives a check that
+ * fails on purpose nothing new to say. A changed condition (a new review, a conflict on a new head, a check no answer
+ * covered) goes out as usual. Invariant a-human-only-outcome-is-a-human-item.
+ */
+export function personHeld(w: Pick<Workspace, "batches">, t: Condition): boolean {
+  const left: Condition[] = [];
+  for (const b of w.batches) if (b.state === "completed" && b.humanOnly) for (const x of b.tasks) if (leftAbout(x, t)) left.push(x);
+  if (!t.checks || left.some(x => !x.checks)) return left.length > 0;
+  return t.checks.every(name => left.some(x => x.checks!.includes(name)));
+}
+
+/**
+ * A check left to a person that has passed since is no longer theirs: once every required check has reported on the
+ * commit, only those still failing stay covered, so its next failure goes out again. A commit still running, or a PR
+ * GitHub didn't answer for, releases nothing: unknown is not passed.
+ */
+export function releasePassedChecks(w: Pick<Workspace, "prs" | "batches">): void {
+  for (const b of w.batches) {
+    if (!b.humanOnly) continue;
+    for (const t of b.tasks) {
+      if (!t.checks?.length) continue;
+      const pr = w.prs.find(p => p.key === t.target);
+      const s = pr?.snapshot;
+      if (!s?.complete || pr!.error || s.checksPending !== false || !s.failedChecks) continue;
+      const failing = t.checks.filter(name => s.failedChecks!.includes(name));
+      if (failing.length < t.checks.length) t.checks = failing;
+    }
+  }
+}
 
 /**
  * a-person-part-is-a-person-item: what the agent's latest answer for this task said only a person can move
