@@ -309,7 +309,9 @@ export const workspaceSchema = z.object({
   /** The main agent's title from Paseo, for "Next message to <title>". Absent: "the main agent". */
   mainAgentTitle: z.string().nullable().optional(),
   /** Open tasks kept out of the next message (reconcile): capped (sent NO_PROGRESS_CAP times unchanged), manual (Auto off for that task) person (the agent said only a person can move it: Batch.humanOnly) or agent (it waits on another agent: Batch.agentOnly). */
-  heldTasks: z.array(z.object({ task: taskSchema, held: z.enum(["capped", "manual", "person", "agent"]) })).optional(),
+  heldTasks: z.array(z.object({ task: taskSchema, held: z.enum(["capped", "manual", "person", "agent"]),
+    /** On "agent": whom it waits on and since when, so the list copy reads it after its batch left for history. */
+    on: z.object({ agentId: idSchema, since: z.string() }).optional() })).optional(),
   /** Task keys the developer keeps for themselves: never auto-sent (shared/send-decision.ts). */
   manualTasks: z.array(z.string()).optional(),
   /** Per condition ("<key>:<fingerprint>"), the unacknowledged sends counted when the developer pressed Retry. */

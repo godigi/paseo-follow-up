@@ -908,8 +908,9 @@ export class Engine {
     const held: NonNullable<Workspace["heldTasks"]> = [];
     for (const t of open) {
       if (t.kind === "completion") continue;
-      const why = manual.has(t.key) ? "manual" : personHeld(w, t) ? "person" : agentHeld(w, t) ? "agent" : isCapped(w, t) ? "capped" : null;
-      if (why) held.push({ task: t, held: why });
+      const agent = agentHeld(w, t);
+      const why = manual.has(t.key) ? "manual" : personHeld(w, t) ? "person" : agent ? "agent" : isCapped(w, t) ? "capped" : null;
+      if (why) held.push({ task: t, held: why, ...(why === "agent" ? { on: { agentId: agent!.waitingOnAgent!, since: agent!.settledAt! } } : {}) });
     }
     const fresh = open.filter(t => !held.some(h => h.task === t));
     if (held.length || w.heldTasks?.length) w.heldTasks = held;

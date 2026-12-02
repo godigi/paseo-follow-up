@@ -265,15 +265,12 @@ export type AgentWait = { task: Task; agentId: string; name: string; stale: bool
 export function agentWaits(w: Pick<Workspace, "batches" | "heldTasks" | "prs" | "taskAgents">, now: number): AgentWait[] {
   const out: AgentWait[] = [];
   // Most workspaces have none, and the live line asks on every Home build: nothing is built for them.
-  if (!w.batches.some(b => b.waitingOnAgent)) return out;
+  if (!w.heldTasks?.some(h => h.on) && !w.batches.some(b => b.waitingOnAgent)) return out;
   const add = (task: Task, agentId: string, since: string) => {
     const name = blockerAgent(w.taskAgents, agentId), stale = noProgress(since, now, w.taskAgents, agentId);
     out.push({ task, agentId, name, stale, line: stale ? staleWaitText(name) : `Waiting on ${name}` });
   };
-  for (const h of w.heldTasks ?? []) {
-    const b = h.held === "agent" ? agentHeld(w, h.task) : null;
-    if (b) add(h.task, b.waitingOnAgent!, b.settledAt!);
-  }
+  for (const h of w.heldTasks ?? []) if (h.on) add(h.task, h.on.agentId, h.on.since);
   const latest = new Map<string, Task>();
   for (const b of w.batches) if (b.waitingOnAgent) for (const t of b.tasks) latest.set(t.key, t);
   for (const t of latest.values()) {

@@ -19,6 +19,8 @@ import { nowOf } from "../shared/now";
 import { repairRows } from "../shared/task-rows";
 import { violations, INVARIANTS } from "../shared/status-invariants";
 import { WAIT_STALE_HOURS, WAIT_STALE_MS } from "../shared/waiting";
+import { listEntry, type ListWorkspace } from "../shared/list";
+import { HISTORY_KEPT } from "../shared/history";
 import { clock, workspace, pr, snapshot } from "./fixtures";
 
 // a-waiting-item-names-its-blocker. A waiting task didn't say who or what it waited on, or for how long. Work that
@@ -178,6 +180,16 @@ test("an agent is never a person: a repair blocked on a reviewer agent waits out
   f.observe(review([thread("t1", "2026-01-01T11:00:00Z")]));
   await f.step(10 * 60_000);
   assert.equal(f.sends.length, 2);
+});
+
+test("the list copy keeps the batch a held wait reads, however much settled after it", async t => {
+  const f = await fixture(t);
+  await f.engine.acknowledge("main-agent", f.first.id, "blocked", "The review agent must re-review.", undefined, undefined, undefined, "reviewer");
+  await f.step();
+  const w = await f.get();
+  const later = Array.from({ length: HISTORY_KEPT + 5 }, (_, i) => ({ ...w.batches.find(b => b.id === f.first.id)!, id: `later-${i}`, agentOnly: undefined, waitingOnAgent: undefined, tasks: [], settledAt: new Date(f.now() + (i + 1) * 1000).toISOString() }));
+  const listed = listEntry({ ...w, batches: [...w.batches, ...later] }) as ListWorkspace;
+  assert.deepEqual(repairRows(listed as Workspace, 20, f.now()).open.map(r => r.text), ["Waiting on Reviewer"]);
 });
 
 test("a repair waiting on an agent goes back on Hand back, and when that agent is archived", async t => {
