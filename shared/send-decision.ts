@@ -232,13 +232,16 @@ export function personHeld(w: Pick<Workspace, "batches">, t: Condition): boolean
  * is not a pass.
  */
 export function recordPassedChecks(w: Pick<FullWorkspace, "prs" | "batches" | "taskRetries">): void {
+  // One look per PR, however long the history (a-check-costs-linear-in-its-workspace).
+  const passing = new Map<string, readonly string[]>();
+  for (const p of w.prs) if (!p.error && p.snapshot?.complete && p.snapshot.passedChecks?.length) passing.set(p.key, p.snapshot.passedChecks);
+  if (!passing.size) return;
   for (const b of w.batches) {
     if (!b.sentAt) continue;
     for (const t of b.tasks) {
-      if (!t.checks) continue;
-      const pr = w.prs.find(p => p.key === t.target);
-      if (!pr?.snapshot?.complete || pr.error) continue;
-      const fresh = t.checks.filter(name => pr.snapshot!.passedChecks?.includes(name) && !t.passed?.includes(name));
+      const names = passing.get(t.target);
+      if (!names || !t.checks) continue;
+      const fresh = t.checks.filter(name => names.includes(name) && !t.passed?.includes(name));
       if (!fresh.length) continue;
       t.passed = [...t.passed ?? [], ...fresh];
       // A Retry's recorded count was about the sends that no longer count.
