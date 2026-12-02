@@ -21,6 +21,7 @@ export { blockedOnDeveloper, waitsOnDeveloper };
 import { artifactSchema, specSchema } from "./spec";
 import { CARD_LIMITS } from "./cards";
 import { storedMilestoneSchema } from "./now";
+import { waitingOnSchema } from "./waiting";
 import type { ListPr, ListWorkspace } from "./list";
 
 /** Why a main-agent turn ended canceled (shared/status.ts cancelCause). */
@@ -107,6 +108,11 @@ export const obligationSchema = z.object({
    * (one-ask-one-item). Set by update_obligation `need`; without it Follow-up reads the ask (shared/questions.ts taskNeed).
    */
   need: z.enum(["decision", "action"]).optional(),
+  /**
+   * While waiting: what it waits on, an agent, CI or a date (a-waiting-item-names-its-blocker, shared/waiting.ts). A wait
+   * on the developer is never stored here: it is status blocked with its ask.
+   */
+  waitingOn: waitingOnSchema.optional(),
   /** Background the task carries for whoever works it: Make a task from Your questions puts the question and its answer here. */
   note: z.string().max(2000).optional(),
   enable_follow_up: z.boolean().default(false), revision: z.number().int().nonnegative(),
@@ -178,6 +184,13 @@ export const batchSchema = z.object({
    * tells the agent to leave that part (a-person-part-is-a-person-item).
    */
   waitingOn: z.string().max(500).optional(),
+  /**
+   * The agent that `waitingOn` (a part) or, with `agentOnly`, the whole message waits on. An agent is never a person:
+   * neither is a Needs-you item (a-waiting-item-names-its-blocker).
+   */
+  waitingOnAgent: idSchema.optional(),
+  /** Nothing is left for the recipient and `waitingOnAgent` must move it: the still-open conditions are held as "agent". */
+  agentOnly: z.boolean().optional(),
   /**
    * The agent acknowledged it in_progress: it (or its own subagent) is already working on it. Settled completed, not a
    * failure; its unchanged conditions are not sent again while that work runs (inProgressHolds, shared/send-decision.ts),
@@ -295,8 +308,8 @@ export const workspaceSchema = z.object({
   githubOff: z.enum(GITHUB_OFF).nullable().optional(),
   /** The main agent's title from Paseo, for "Next message to <title>". Absent: "the main agent". */
   mainAgentTitle: z.string().nullable().optional(),
-  /** Open tasks kept out of the next message (reconcile): capped (sent NO_PROGRESS_CAP times unchanged), manual (Auto off for that task) or person (the agent said only a person can move it: Batch.humanOnly). */
-  heldTasks: z.array(z.object({ task: taskSchema, held: z.enum(["capped", "manual", "person"]) })).optional(),
+  /** Open tasks kept out of the next message (reconcile): capped (sent NO_PROGRESS_CAP times unchanged), manual (Auto off for that task) person (the agent said only a person can move it: Batch.humanOnly) or agent (it waits on another agent: Batch.agentOnly). */
+  heldTasks: z.array(z.object({ task: taskSchema, held: z.enum(["capped", "manual", "person", "agent"]) })).optional(),
   /** Task keys the developer keeps for themselves: never auto-sent (shared/send-decision.ts). */
   manualTasks: z.array(z.string()).optional(),
   /** Per condition ("<key>:<fingerprint>"), the unacknowledged sends counted when the developer pressed Retry. */

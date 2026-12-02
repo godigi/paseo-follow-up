@@ -172,6 +172,14 @@ Tests: `tests/main-claim.test.ts`, `tests/main-handover.test.ts`.
      message for that task ends its item with "Leave this part for a person: "…"", and its review count leaves that part
      out ("3 open threads" where the PR row says 4). An `in_progress` answer without `waitingOn` carries the part over; a
      completed or blocked answer without it, Hand back to agent (`retryTask`) or a merged PR ends it.
+   - **A wait on an agent is not a person's** (`a-waiting-item-names-its-blocker`). `acknowledge_batch` `waitingOnAgent`
+     (another agent's id, which Paseo must know) names whom the work waits on; with `humanOnly` it is refused. Blocked
+     with it, the batch settles `completed` with `agentOnly` and `reconcile` holds each still-open condition as `agent`
+     (`agentHeld`): no Needs-you item, a Messages row "Waiting on <agent>" with Hand back to agent in its sheet
+     (`retry_batch` with `task`), and the live line names it. It goes out again when the condition changes, on Hand
+     back, or once that agent is archived. With `waitingOn` (any other outcome) only that part waits: later messages say
+     "Leave this part to <agent>". After `WAIT_STALE_HOURS` without progress, and while that agent isn't working, both
+     read "Stale · waiting on <agent> · no progress in 12h".
    - A recovery batch follows the same rule: one that ends without an acknowledgment but caught the PR list up
      (`inventory.syncedRevision`) is done.
    - A reload mid-send makes it `uncertain` (`engine.recover()`). The next refresh reads the recipient's chat for the
@@ -296,6 +304,10 @@ nothing is known, the state is the whole line.
 | 4 | Its one open PR, only when it owns exactly one | "#77 · In review" |
 | 5 | A contributor's Paseo title (never the main agent's: that is the workspace) | "Retry tests" |
 
+An idle agent that keeps a task waiting on a named blocker (the main agent, or the task's working agent) reads it as its
+state ("Waiting on Reviewer", `waitingOn` in `workspace_now`), after a permission, a question, background jobs and
+running CI ([what a wait waits on](#what-a-wait-waits-on)).
+
 `shared/pr-status.ts` holds `prRowStatus`, the exact shared PR wording used by the list row and agent line,
 and `prReference`, their shared reference formatter. The PR fallback uses the
 PR row's words (Conflicts, Checks failed, Checking, Checks not started, Changes requested, In review, Approved, Draft, thread counts,
@@ -412,6 +424,27 @@ waiting one, and a waiting one says what moves it ("Check alert emails in stagin
   unless something still reads them (`pruneBlocked`): every task finished in a workspace not yet declared done (the
   completion batch's fingerprint lists every task), an unsettled batch carrying it, an open question naming it.
   Batches and Activity keep their own copy of a task's title.
+### What a wait waits on
+
+`shared/waiting.ts`, invariant `a-waiting-item-names-its-blocker`. `update_obligation` `waitingOn`, with
+`status: waiting`, is `{kind, agentId?, label?, until?}`:
+
+| Kind | Needs | The row reads |
+| --- | --- | --- |
+| `agent` | `agentId` (an agent Paseo knows, not the caller) or `label` | "Waiting on Reviewer" (its Paseo title, else the label; "(archived)" once it is), with Open agent |
+| `ci` | nothing; `label` names a job | "Waiting on CI for #12" (the task's PRs), "Waiting on CI · the nightly build" |
+| `date` | `until` ("YYYY-MM-DD") | "Waiting until Jan 9"; it also sets `recheck` unless the agent passes one |
+| `developer` | `ask`, or `question` | not stored: the task becomes `blocked` with that ask and shows in Needs you |
+
+A waiting update that leaves `waitingOn` out keeps it, `null` clears it, and any other status drops it. A waiting write
+with no `waitingOn`, PRs or send time gets one line in the reply's `note` asking for it; it isn't refused.
+
+**Stale.** A wait on an agent or CI with no progress for `WAIT_STALE_HOURS` (12) is stale: the row ("Stale · waiting on
+Reviewer · no progress in 12h", counted with the stale tasks, not the due ones), the live line and the agent line.
+Progress is a change to the blocker, title, evidence or PRs (`waitingOn.since`); the same words written again aren't,
+and an agent being waited on that is working right now holds it off. A date ahead is never stale. It only marks: due
+by fact, its nudges and its re-check dates work as before.
+
 - **Lifecycle-only tasks.** `shared/follow-up.ts` drops approve, merge and deploy checklist tasks (`lifecycleOnly`),
   and decides `deployed` and recovery batches. `server/deployment-anchor.ts` pins the merge commit a deploy was
   seen for.

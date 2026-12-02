@@ -6,10 +6,11 @@ import { batchView, FINISH_LINE, perSnapshot, stuckLine, unconfirmedRefs } from 
 import { deliveryStatus } from "./queue";
 import { sentence } from "./errors";
 import { blockedOnDeveloper, completionCheck, liveWorkingTask, statusKnown, summary, type Task, type Status } from "./model";
-import type { ListBatch as Batch, ListPr as Pr, ListWorkspace as Workspace } from "./list";
-import { BASELINE_REASON, backlogOnly, STALE_REASON, MAIN_WAIT, NO_PROGRESS_CAP, QUIET_WAIT, holdsQueue, mainWait, personPart, stuckBatch } from "./send-decision";
+import type { ListBatch as Batch, ListObligation, ListPr as Pr, ListWorkspace as Workspace } from "./list";
+import { BASELINE_REASON, backlogOnly, STALE_REASON, MAIN_WAIT, NO_PROGRESS_CAP, QUIET_WAIT, agentWaits, holdsQueue, mainWait, personPart, stuckBatch } from "./send-decision";
 import { workingLine } from "./task-status";
 import { owedTask } from "./task-view";
+import { waitLine, waitOf, waitPhrase, waitStale } from "./waiting";
 import { taskDue } from "./task-due";
 import { clockLabel, pendingAt } from "./task-trigger";
 import { followUpObligations, recoveryBatch } from "./follow-up";
@@ -496,13 +497,15 @@ export function headline(w: Workspace, now = Date.now()): HeadlinePart[] {
   parts.push({ text: bar.total ? prCountText(bar) : "No PRs registered yet" });
   const need = needsYou(w, now).length;
   if (need) parts.push({ text: `${need} need${need === 1 ? "s" : ""} you`, tone: "warning" });
-  // A PR whose only open condition waits on a person (a-human-only-outcome-is-a-human-item) isn't the agent's to fix.
-  const personOnly = (p: Pr) => !p.snapshot?.conflict && !p.snapshot?.failedChecks?.length && !!w.heldTasks?.some(h => h.held === "person" && h.task.target === p.key);
+  // A PR whose only open condition waits on a person (a-human-only-outcome-is-a-human-item) or on another agent isn't
+  // the agent's to fix.
+  const personOnly = (p: Pr) => !p.snapshot?.conflict && !p.snapshot?.failedChecks?.length && !!w.heldTasks?.some(h => (h.held === "person" || h.held === "agent") && h.task.target === p.key);
   const repair = w.prs.filter(p => needsRepair(p) && !personOnly(p)).length;
   if (repair) parts.push({ text: `${repair} to fix`, tone: "danger" });
   return parts;
 }
 
+const WAIT_WHAT: Partial<Record<Task["kind"], string>> = { conflict: "conflicts", review: "review feedback", checks: "failing checks", restack: "restack" };
 export type LiveIcon = "spinner" | "sent" | "done" | "paused" | "waiting" | "alert" | "failing" | "idle";
 /** What is happening right now, in one line, with the time it started when known. */
 /**
@@ -548,17 +551,25 @@ export function liveLine(w: Workspace, now = Date.now()): { icon: LiveIcon; text
   // With what moves it ("· after #232 merges"), so the line never reads as if that task were happening now.
   // A wait with its own check-back time names the time (the soonest one): "Registry publish · checks back 12:15".
   const timed = followUpObligations(w).filter(o => o.status === "waiting" && o.enable_follow_up && pendingAt(o.trigger)).sort((a, b) => a.trigger!.at!.localeCompare(b.trigger!.at!))[0];
-  if (timed) return { icon: "waiting", text: `${timed.title} · checks back ${clockLabel(timed.trigger!.at!, now)}`, since: null };
-  const waiting = followUpObligations(w).find(o => o.status === "waiting");
+  // a-waiting-item-names-its-blocker: a named wait says who or what, and says so when it went stale.
+  const named = (o: ListObligation) => waitOf(o) ? ` · ${waitPhrase(waitStale(w, o, now), waitLine(w, o))}` : "";
+  if (timed) return { icon: "waiting", text: `${timed.title}${named(timed)} · checks back ${clockLabel(timed.trigger!.at!, now)}`, since: null };
+  const all = followUpObligations(w);
+  const waiting = all.find(o => waitStale(w, o, now)) ?? all.find(o => o.status === "waiting");
+  if (waiting && waitOf(waiting)) return { icon: "waiting", text: `${waiting.title}${named(waiting)}`, since: null };
   if (waiting) { const d = taskDue(waiting, w, now); const moves = d && !d.due && !titleSaysTrigger(waiting.title, d.label) ? d.label : null; return { icon: "waiting", text: moves ? `${waiting.title} · ${moves[0].toLowerCase()}${moves.slice(1)}` : waiting.title, since: null }; }
   // GitHub off (works-without-github): nothing is retrying and the statuses below are from before, so the line says
   // why, in the Pull requests card's words (githubOffLine), never "retrying".
   if (w.githubOff && w.prs.some(p => p.snapshot?.state !== "MERGED" && p.snapshot?.state !== "CLOSED")) return { icon: "waiting", text: githubOffLine(w.githubOff)!.title, since: null };
   if (w.prs.some(p => !statusKnown(p))) return { icon: "alert", text: "Some PR status is unavailable · retrying", since: null };
   // The worst open PR first (a-pr-summary-says-the-worst): failing checks before running ones, never the reverse.
+  // A repair that waits on another agent names it, after any failing check (that one is a repair).
   const failing = w.prs.filter(p => p.snapshot?.state === "OPEN" && p.snapshot.failedChecks?.length);
   // Red, in the rows' words ("Checks failed"): a failed check is a repair, not something waiting on the developer.
   if (failing.length) return { icon: "failing", text: failing.length === 1 ? `Checks failed on #${failing[0]!.number}` : `Checks failed on ${failing.length} PRs`, since: null };
+  const onAgents = agentWaits(w, now);
+  const onAgent = onAgents.find(x => x.stale) ?? onAgents[0];
+  if (onAgent) return { icon: "waiting", text: `#${onAgent.task.target.split("#")[1] ?? onAgent.task.target} ${WAIT_WHAT[onAgent.task.kind] ?? "repair"} · ${waitPhrase(onAgent.stale, `Waiting on ${onAgent.name}`)}`, since: null };
   if (w.prs.some(p => p.snapshot?.state === "OPEN" && checksState(p.snapshot) === "running")) return { icon: "waiting", text: "Checks are running", since: null };
   const open = w.prs.filter(p => p.snapshot?.state === "OPEN");
   // Every open PR is one only its repository's maintainers can merge: say who it waits on (a-pr-you-cant-merge-never-asks-you).

@@ -4,6 +4,7 @@ import type { ListObligation as Obligation, ListWorkspace as Workspace } from ".
 import { taskSchedule } from "./task-trigger";
 import { isLive } from "./agent-load";
 import { obligationDelivery } from "./task-rows";
+import { waitOf, waitText } from "./waiting";
 
 /**
  * A task's status line, shared by the task row and the Task sheet (invariant `a-task-only-says-working-when-its-agent-is`).
@@ -94,6 +95,13 @@ export function taskStatus(o: Obligation, w: Workspace, agents: TaskAgents = w.t
   // An Auto task riding the next message reads like every task in it: just Queued or Sent (the strip says when and why).
   const delivery = obligationDelivery(w, o);
   if (delivery) return { text: delivery === "sent" ? "Sent" : "Queued", tone: delivery, agentId: null };
+  // a-waiting-item-names-its-blocker: a wait on an agent links it, when Paseo can still open it.
+  const wait = waitOf(o);
+  if (wait) {
+    const live = wait.agentId ? agents[wait.agentId] : undefined;
+    const open = live && PRESENCE[live.state].opens;
+    return { text: waitText({ ...w, taskAgents: agents }, o, now), tone: "blocked", agentId: open ? wait.agentId! : null, link: open ? PRESENCE[live.state].link : null };
+  }
   const schedule = taskSchedule(o, w, now);
   return schedule.ready ? { text: "Ready to send", tone: "ready", agentId: null } : { text: schedule.label, tone: "scheduled", agentId: null };
 }

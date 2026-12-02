@@ -7,6 +7,7 @@ import { storedTrigger, type TaskTrigger, type TaskTriggerInput } from "../share
 import { currentQuestion } from "../shared/questions";
 import { RECHECK_DAYS } from "../shared/task-due";
 import { resolveTask, sameTask, similarLines, similarOpen } from "../shared/task-dup";
+import { parseWait, sameWait, type WaitingOn, type WaitingOnInput } from "../shared/waiting";
 
 type Update = {
   id?: string; title: string; status: Obligation["status"]; afterPrs?: string[]; evidence?: string;
@@ -16,6 +17,11 @@ type Update = {
   question?: string;
   /** While blocked: what the ask wants of the developer, a decision or an action they take and report back. */
   need?: "decision" | "action";
+  /**
+   * While waiting: what it waits on. Kept when a waiting update leaves it out; null clears it. Kind "developer" makes the
+   * task blocked with its ask (or question): a wait on the developer is a real ask (a-waiting-item-names-its-blocker).
+   */
+  waitingOn?: WaitingOnInput | WaitingOn | null;
   /** Background for whoever works it (Make a task: the question and its answer). Kept when an update leaves it out. */
   note?: string;
   dependencyStage?: "merged" | "deployed"; enable_follow_up?: boolean; communication?: Pick<Communication, "threadUrl" | "recipient"> & Partial<Communication>;
@@ -45,9 +51,32 @@ function newTaskCheck(w: Workspace, input: Update): Obligation | undefined {
   return undefined;
 }
 
-export function updateObligation(w: Workspace, input: Update): Obligation {
-  const { id, title, status, dependencyStage, enable_follow_up, communication } = input;
-  const existing = id ? resolveTask(w, id) : (communication ? w.obligations.find(o => o.communication && !finishedTask(o) && communicationKey(o.communication) === communicationKey(communicationSchema.parse(communication))) : undefined) ?? newTaskCheck(w, input);
+/**
+ * a-waiting-item-names-its-blocker: a wait on the developer is blocked with the ask they read, so every surface that
+ * shows an ask shows it. Anything else goes with status waiting.
+ */
+function waitingInput(input: Update, existing: Obligation | undefined): Update {
+  const on = input.waitingOn;
+  if (!on) return input;
+  if (on.kind !== "developer") {
+    if (input.status !== "waiting") throw new Error("waitingOn goes with status=waiting.");
+    return input;
+  }
+  if (input.status !== "waiting" && input.status !== "blocked") throw new Error("waitingOn kind \"developer\" goes with status=blocked (or waiting, which becomes blocked).");
+  if (!input.ask && !input.question && !(existing?.status === "blocked" && existing.ask)) throw new Error("A wait on the developer is a real ask: pass ask (what they must decide or do, one line; need=\"action\" when they do something and tell you), or question=\"Q<n>\" if you already asked it.");
+  return { ...input, status: "blocked", waitingOn: undefined };
+}
+/** What a waiting write that names nothing is told: its PRs and a send time name a wait on their own. */
+export function waitNote(o: Obligation): string | undefined {
+  if (o.status !== "waiting" || o.waitingOn || o.afterPrs.length || o.enable_follow_up && o.trigger) return undefined;
+  return "This waiting task doesn't say what it waits on: pass waitingOn={kind:\"agent\"|\"ci\"|\"date\"}. If the developer must decide or do something, it isn't waiting: waitingOn={kind:\"developer\"} with ask.";
+}
+
+export function updateObligation(w: Workspace, raw: Update): Obligation {
+  const { id, title, communication } = raw;
+  const existing = id ? resolveTask(w, id) : (communication ? w.obligations.find(o => o.communication && !finishedTask(o) && communicationKey(o.communication) === communicationKey(communicationSchema.parse(communication))) : undefined) ?? newTaskCheck(w, raw);
+  const input = waitingInput(raw, existing);
+  const { status, dependencyStage, enable_follow_up } = input;
   const afterPrs = input.afterPrs ?? existing?.afterPrs ?? [];
   const evidence = input.evidence ?? existing?.evidence ?? "";
   // question="Q7": blocked on an open (or answered) question; its words become the ask and it covers the task, so the
@@ -80,7 +109,15 @@ export function updateObligation(w: Workspace, input: Update): Obligation {
   const followUp = enable_follow_up ?? (input.trigger !== undefined ? !!trigger : existing?.enable_follow_up ?? false);
   // due-by-fact: every open task knows what moves it. With no PRs that is a re-check date: the agent's, else
   // RECHECK_DAYS from this update (an update is the agent looking at it). A finished task records when.
-  const recheck = input.recheck === undefined ? undefined : /^\d{4}-\d{2}-\d{2}$/.test(input.recheck) ? Date.parse(`${input.recheck}T00:00:00Z`) : Date.parse(input.recheck);
+  const given = input.waitingOn && input.waitingOn.kind !== "developer" ? parseWait({ ...input.waitingOn, kind: input.waitingOn.kind }) : undefined;
+  const before = existing?.status === "waiting" ? existing.waitingOn : undefined;
+  const wait = status !== "waiting" || input.waitingOn === null ? undefined : given ?? before;
+  // Progress is a change: the blocker, the title, the evidence or the PRs. The same words written again aren't.
+  const still = !!before && sameWait(before, wait) && existing!.title === title && existing!.evidence === evidence && JSON.stringify(existing!.afterPrs) === JSON.stringify(afterPrs);
+  const waitingOn: WaitingOn | undefined = wait && { kind: wait.kind, ...(wait.agentId ? { agentId: wait.agentId } : {}), ...(wait.label ? { label: wait.label } : {}), ...(wait.until ? { until: wait.until } : {}), since: still ? before!.since : new Date(now).toISOString() };
+  // A wait on a date comes due that day unless the agent named another re-check.
+  const asRecheck = input.recheck ?? (given?.until && !sameWait(before, given) ? given.until : undefined);
+  const recheck = asRecheck === undefined ? undefined : /^\d{4}-\d{2}-\d{2}$/.test(asRecheck) ? Date.parse(`${asRecheck}T00:00:00Z`) : Date.parse(asRecheck);
   if (recheck !== undefined && !Number.isFinite(recheck)) throw new Error("recheck is a date: \"YYYY-MM-DD\" or an ISO time.");
   const finished = finishedTask({ status });
   const kept = existing?.recheckAt && Date.parse(existing.recheckAt) > now ? existing.recheckAt : undefined;
@@ -94,18 +131,19 @@ export function updateObligation(w: Workspace, input: Update): Obligation {
   if (worker) Object.assign(record, { workingAgentId: worker });
   if (existing) {
     const reopened = ["done", "waived", "blocked"].includes(existing.status) && ["pending", "waiting"].includes(status);
-    if (reopened || existing.title !== title || JSON.stringify(existing.afterPrs) !== JSON.stringify(afterPrs) || existing.dependencyStage !== stage || JSON.stringify(existing.communication) !== JSON.stringify(destination) || JSON.stringify(existing.trigger) !== JSON.stringify(trigger) || existing.enable_follow_up !== followUp || (existing.ask ?? "") !== (ask ?? "") || existing.need !== need || existing.recheckAt !== recheckAt) existing.revision++;
+    if (reopened || existing.title !== title || JSON.stringify(existing.afterPrs) !== JSON.stringify(afterPrs) || existing.dependencyStage !== stage || JSON.stringify(existing.communication) !== JSON.stringify(destination) || JSON.stringify(existing.trigger) !== JSON.stringify(trigger) || existing.enable_follow_up !== followUp || (existing.ask ?? "") !== (ask ?? "") || existing.need !== need || existing.recheckAt !== recheckAt || !sameWait(existing.waitingOn, waitingOn)) existing.revision++;
     // A changed ask is a new decision: what covered the old one doesn't cover it (syncTaskQuestions looks again).
     if ((existing.ask ?? "") !== (ask ?? "")) delete existing.coveredBy;
     Object.assign(existing, record);
     if (ask) existing.ask = ask; else delete existing.ask;
     if (need) existing.need = need; else delete existing.need;
+    if (waitingOn) existing.waitingOn = waitingOn; else delete existing.waitingOn;
     if (recheckAt) existing.recheckAt = recheckAt; else delete existing.recheckAt;
     if (finishedAt) existing.finishedAt = finishedAt; else delete existing.finishedAt;
     if (pointed && ask) existing.coveredBy = pointed.id;
     if (input.note) existing.note = input.note;
     return existing;
   }
-  const added = { ...record, ...(recheckAt ? { recheckAt } : {}), ...(finishedAt ? { finishedAt } : {}), ...(ask ? { ask } : {}), ...(need ? { need } : {}), ...(pointed && ask ? { coveredBy: pointed.id } : {}), ...(input.caller ? { createdBy: input.caller } : {}), ...(input.note ? { note: input.note } : {}), id: randomUUID(), revision: 0 };
+  const added = { ...record, ...(recheckAt ? { recheckAt } : {}), ...(finishedAt ? { finishedAt } : {}), ...(ask ? { ask } : {}), ...(need ? { need } : {}), ...(waitingOn ? { waitingOn } : {}), ...(pointed && ask ? { coveredBy: pointed.id } : {}), ...(input.caller ? { createdBy: input.caller } : {}), ...(input.note ? { note: input.note } : {}), id: randomUUID(), revision: 0 };
   w.obligations.push(added); return added;
 }

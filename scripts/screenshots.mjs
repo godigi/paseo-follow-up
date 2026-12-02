@@ -50,7 +50,7 @@ const arg = (name, fallback) => { const i = argv.indexOf(name); return i >= 0 ? 
 // What's new reinstalls the plugin as the CHANGELOG's newest stable, so it goes last: every other shot shows the version under test.
 const SHOTS = ["setup", "home", "sidebar", "panel", "questions", "pill", "pr-sheet", "phone", "linked-items", "notes-home", "notes-panel", "tasks", "tasks-sheet", "tasks-phone", "whats-new"];
 /** Opt-in review sets, never part of the README run: they seed extra workspaces of their own. */
-const REVIEW_SHOTS = ["closed-settled", "cards", "badges", "enter-send", "chat-section", "own-sort", "sidebar-search", "sidebar-filter-key", "menu-bounds", "outside-runs", "tasks-view", "settings-tabs", "dictation", "local-titles", "shortcut", "search-focus", "split", "rowchips", "needs-you-states", "own-answer", "dock-in-view", "keyboard-room", "search-wrap", "strip-wrap", "done-brief", "pick-notes", "review-mode", "deploy-check", "feeds", "put-in-chat", "sending", "pr-link", "merge-click", "reviewers-click", "catch-up", "icon", "home-keys", "more-context", "dismiss", "layout-search", "pr-scale", "paged-lists", "pr-stats-settings", "morning-brief", "older-briefs", "new", "pr-stats", "pr-stats-off", "archive", "paste-images", "attach-images", "compass", "compass-suggest", "compass-readers", "batch-churn", "scheduled-tasks", "your-questions", "now-line", "peek", "steps-md", "chat-images", "pr-now", "panel-folds", "optimistic-answers", "workspace-view", "side-panel", "question-links", "gallery", "frames", "onboarding", "setup-popup", "advanced", "chat-questions", "progress", "slash-commands", "first-frame", "dialog-fit", "agent-card", "feature-switches", "md-list", "notes-after-update", "i18n", "instant-remove", "who-merges"];
+const REVIEW_SHOTS = ["closed-settled", "cards", "badges", "enter-send", "chat-section", "own-sort", "sidebar-search", "sidebar-filter-key", "menu-bounds", "outside-runs", "tasks-view", "settings-tabs", "dictation", "local-titles", "shortcut", "search-focus", "split", "rowchips", "needs-you-states", "own-answer", "dock-in-view", "keyboard-room", "search-wrap", "strip-wrap", "done-brief", "pick-notes", "review-mode", "deploy-check", "feeds", "put-in-chat", "sending", "pr-link", "merge-click", "reviewers-click", "catch-up", "icon", "home-keys", "more-context", "dismiss", "layout-search", "pr-scale", "paged-lists", "pr-stats-settings", "morning-brief", "older-briefs", "new", "pr-stats", "pr-stats-off", "archive", "paste-images", "attach-images", "compass", "compass-suggest", "compass-readers", "batch-churn", "scheduled-tasks", "your-questions", "now-line", "peek", "steps-md", "chat-images", "pr-now", "panel-folds", "optimistic-answers", "workspace-view", "side-panel", "question-links", "gallery", "frames", "onboarding", "setup-popup", "advanced", "chat-questions", "progress", "slash-commands", "first-frame", "dialog-fit", "agent-card", "feature-switches", "md-list", "notes-after-update", "i18n", "instant-remove", "who-merges", "waiting-blocker"];
 /** Pasted images and their Add image button share one harness setup (an Overseer and the fixture provider taking images). */
 const PASTE_LIKE = only => only.includes("paste-images") || only.includes("attach-images");
 const only = arg("--only") ? arg("--only").split(",").map(s => s.trim()).filter(Boolean) : SHOTS;
@@ -121,7 +121,7 @@ if (only.includes("sidebar") && !paseo016) fail(`the sidebar shot needs the Pase
 if (only.includes("feeds") && only.length > 1) fail("run --only feeds on its own (npm run test:feeds)");
 /** 0.15 and every later minor (0.18.1 is the harness CLI today): a new Paseo minor must not fail these shots by its number alone. */
 const PASEO_015_OR_LATER = /(^|\D)0\.(1[5-9]|[2-9]\d)\.\d+/;
-const paseoOk = only.includes("chat-section") ? /(^|\D)0\.1[5-9]\.\d+/ : only.includes("menu-bounds") || only.includes("outside-runs") || only.includes("settings-tabs") || only.includes("new") || only.includes("onboarding") || PASTE_LIKE(only) || only.includes("gallery") || only.includes("i18n") || only.includes("search-focus") || only.includes("frames") || only.includes("your-questions") || only.includes("chat-questions") || only.includes("peek") || (only.includes("dialog-fit") && !only.includes("pr-stats-settings")) || (only.includes("keyboard-room") || only.includes("enter-send")) || argv.includes("--parity-review") ? PASEO_015_OR_LATER : only.includes("badges") ? /(^|\D)0\.1[7-9]\.\d+/ : only.includes("own-sort") || only.includes("notes-after-update") || only.includes("cards") || only.includes("instant-remove") || only.includes("feature-switches") || only.includes("side-panel") || only.includes("agent-card") || only.includes("sidebar-search") || only.includes("sidebar-filter-key") ? /(^|\D)0\.1[6-9]\.\d+/ : only.includes("progress") ? /(^|\D)0\.1[5-9]\.\d+/ : only.includes("sidebar") || only.includes("feeds") || only.includes("put-in-chat") || argv.includes("--sidebar-review") || argv.includes("--overseer-review") || argv.includes("--keys-review") || argv.includes("--rank-review") || argv.includes("--sortfoot-review") || argv.includes("--secsearch-review") || argv.includes("--github-wait-review") ? /(^|\D)0\.1[56]\.\d+/ : /(^|\D)0\.15\.\d+/;
+const paseoOk = only.includes("chat-section") ? /(^|\D)0\.1[5-9]\.\d+/ : only.includes("menu-bounds") || only.includes("outside-runs") || only.includes("settings-tabs") || only.includes("new") || only.includes("onboarding") || PASTE_LIKE(only) || only.includes("gallery") || only.includes("i18n") || only.includes("search-focus") || only.includes("frames") || only.includes("your-questions") || only.includes("chat-questions") || only.includes("peek") || only.includes("waiting-blocker") || (only.includes("dialog-fit") && !only.includes("pr-stats-settings")) || (only.includes("keyboard-room") || only.includes("enter-send")) || argv.includes("--parity-review") ? PASEO_015_OR_LATER : only.includes("badges") ? /(^|\D)0\.1[7-9]\.\d+/ : only.includes("own-sort") || only.includes("notes-after-update") || only.includes("cards") || only.includes("instant-remove") || only.includes("feature-switches") || only.includes("side-panel") || only.includes("agent-card") || only.includes("sidebar-search") || only.includes("sidebar-filter-key") ? /(^|\D)0\.1[6-9]\.\d+/ : only.includes("progress") ? /(^|\D)0\.1[5-9]\.\d+/ : only.includes("sidebar") || only.includes("feeds") || only.includes("put-in-chat") || argv.includes("--sidebar-review") || argv.includes("--overseer-review") || argv.includes("--keys-review") || argv.includes("--rank-review") || argv.includes("--sortfoot-review") || argv.includes("--secsearch-review") || argv.includes("--github-wait-review") ? /(^|\D)0\.1[56]\.\d+/ : /(^|\D)0\.15\.\d+/;
 if (!paseoVersion || !paseoOk.test(paseoVersion)) fail(`needs the Paseo CLI 0.15.x on PATH (found ${paseoVersion ?? "none"}); run through harness-slot or put ~/paseo-harness/cli/0.15.4/bin first`);
 if (changelogArg && !existsSync(changelogArg)) fail(`--whats-new-changelog: no file at ${changelogArg}`);
 const optimiser = await findOptimiser();
@@ -214,6 +214,8 @@ function pulls() {
     // batch-churn only: a review that keeps moving (#270; batchChurnShots adds threads and replies) and a PR that later
     // gets a conflict (#271). `replies`: a thread's last comment time, by index (default 08:30).
     270: { title: "Sign outgoing webhook payloads", state: "OPEN", author: "dana", changes: ["sam"], threads: 2, checks: [ok("test"), ok("lint")] },
+    // waiting-blocker only (a-waiting-item-names-its-blocker): a review the agent says another agent must move.
+    ...(only.includes("waiting-blocker") ? { 290: { title: "Email admins on plan changes", state: "OPEN", author: "dana", changes: ["ravi"], threads: 1, checks: [ok("test"), ok("lint")] } } : {}),
     271: { title: "Document webhook signature checks", state: "OPEN", author: "dana", reviewers: ["sam"], checks: [ok("test"), ok("lint")] },
     // closed-settled only (closed-prs-are-settled): an all-closed workspace and one with merged, closed and open PRs.
     ...(only.includes("closed-settled") ? {
@@ -608,6 +610,25 @@ const BATCH_CHURN_STATES = [
   { key: "bc-review", title: "Webhook signatures", minute: 160, prompt: "APP-205: sign outgoing webhook payloads and document how receivers check them.", flag: false,
     steps: [rpc("follow.enroll", { goal: "APP-205 Signed webhooks" }), rpc("follow.register-pr", { repo: "example/app", number: 270, stack: "Webhook signatures" }),
       rpc("follow.register-pr", { repo: "example/app", number: 271, stack: "Webhook docs" }), msg("Opened example/app#270 and #271. Sam is reviewing #270.")] },
+];
+
+/**
+ * waiting-blocker only (a-waiting-item-names-its-blocker): a workspace whose tasks wait on an agent, CI, a date and the
+ * developer, with a review a second agent must move (waitingShots), and one that only waits, for Home's Waiting group.
+ */
+const WAITING_STATES = [
+  { key: "wb-waits", title: "Plan change emails", minute: 150, prompt: "APP-210: email workspace admins when their plan changes.", flag: false,
+    helpers: [{ title: "Reviewer", prompt: "APP-210: review the plan change emails.", steps: [msg("Reading the diff.")] }],
+    steps: [rpc("follow.enroll", { goal: "APP-210 Plan change emails" }), rpc("follow.register-pr", { repo: "example/app", number: 290, stack: "Plan change emails" }),
+      rpc("follow.obligation", { title: "Plan table change before the deploy", status: "waiting", waitingOn: { kind: "developer" }, ask: "Apply the plan table change before this deploys, then tell me it's done.", need: "action" }),
+      rpc("follow.obligation", { title: "Smoke the preview build", status: "waiting", waitingOn: { kind: "ci", label: "the preview build" } }),
+      rpc("follow.obligation", { title: "Switch the old banner off", status: "waiting", waitingOn: { kind: "date", until: "2026-03-09" } }),
+      rpc("follow.obligation", { title: "Get the retry copy reviewed", status: "waiting", waitingOn: { kind: "agent", label: "the copy agent" }, evidence: "Sent the three retry emails for review." }),
+      msg("The emails are in #290. A second agent reviews them.")] },
+  { key: "wb-ci", title: "Nightly roll-up", minute: 158, prompt: "APP-214: roll usage up nightly.", flag: false,
+    steps: [rpc("follow.enroll", { goal: "APP-214 Nightly usage roll-up" }),
+      rpc("follow.obligation", { title: "Check the roll-up totals", status: "waiting", waitingOn: { kind: "ci", label: "the nightly build" } }),
+      msg("The roll-up runs with tonight's build.")] },
 ];
 
 /**
@@ -1241,7 +1262,7 @@ async function seed({ call, home }) {
   if (only.includes("review-mode") || only.includes("pr-link")) await call("follow.save-reviewers", { repo: "example/app", reviewers: [{ login: "ravi", name: "Ravi" }] });
   // reviewers-click: Ravi and Mina review example/app, so each PR's row reads "Add reviewers to #N: Ravi and Mina".
   if (only.includes("reviewers-click")) await call("follow.save-reviewers", { repo: "example/app", reviewers: [{ login: "ravi", name: "Ravi" }, { login: "mina", name: "Mina" }] });
-  const specs = [...WORKSPACES.filter(w => !only.includes("pr-now") || ["audit", "billing"].includes(w.key)).filter(w => !(argv.includes("--rename-fixup-review") || only.includes("local-titles")) || ["audit", "billing"].includes(w.key)), ...(only.includes("needs-you-states") || only.includes("panel-folds") || only.includes("tasks-view") || only.includes("own-answer") || only.includes("optimistic-answers") || (only.includes("keyboard-room") || only.includes("enter-send")) || only.includes("more-context") || only.includes("dismiss") || only.includes("instant-remove") || only.includes("dock-in-view") || only.includes("catch-up") || only.includes("dictation") || PASTE_LIKE(only) ? NEEDS_YOU_STATES : []), ...(only.includes("done-brief") ? DONE_BRIEF : []), ...(only.includes("closed-settled") ? CLOSED_SETTLED_STATES : []), ...(only.includes("pick-notes") || only.includes("optimistic-answers") || only.includes("dock-in-view") || only.includes("catch-up") || only.includes("dictation") ? PICK_NOTES : []), ...(only.includes("review-mode") || only.includes("pr-link") ? REVIEW_MODE_STATES : []), ...(only.includes("sending") ? SENDING_STATES : []), ...(only.includes("merge-click") || only.includes("dismiss") || only.includes("instant-remove") ? MERGE_CLICK_STATES : []), ...(only.includes("reviewers-click") ? REVIEWERS_CLICK_STATES : []), ...(only.includes("pr-scale") ? PR_SCALE_STATES : []), ...(only.includes("batch-churn") ? BATCH_CHURN_STATES : []), ...(only.includes("scheduled-tasks") ? SCHEDULED_STATES : []), ...(only.includes("paged-lists") ? PAGED_STATES : []), ...(only.includes("now-line") ? NOW_LINE_STATES : []), ...(only.includes("peek") ? PEEK_STATES : []), ...(only.includes("steps-md") ? STEPS_MD_STATES : []), ...(only.includes("chat-images") ? CHAT_IMG_STATES : []), ...(only.includes("chat-section") ? RS_STATES : []), ...(only.includes("pr-now") ? PR_NOW_STATES : []), ...(only.includes("question-links") ? QL_STATES : []), ...(only.includes("progress") ? PROGRESS_STATES : []), ...(only.includes("cards") || only.includes("instant-remove") || only.includes("feature-switches") ? CARD_STATES.slice(0, 1) : []), ...(only.includes("agent-card") ? AC_STATES : []), ...(only.includes("md-list") ? MD_LIST_STATES : []), ...(only.includes("who-merges") ? WHO_MERGES_STATES : [])];
+  const specs = [...WORKSPACES.filter(w => !only.includes("pr-now") || ["audit", "billing"].includes(w.key)).filter(w => !only.includes("waiting-blocker") || w.key === "billing").filter(w => !(argv.includes("--rename-fixup-review") || only.includes("local-titles")) || ["audit", "billing"].includes(w.key)), ...(only.includes("needs-you-states") || only.includes("panel-folds") || only.includes("tasks-view") || only.includes("own-answer") || only.includes("optimistic-answers") || (only.includes("keyboard-room") || only.includes("enter-send")) || only.includes("more-context") || only.includes("dismiss") || only.includes("instant-remove") || only.includes("dock-in-view") || only.includes("catch-up") || only.includes("dictation") || PASTE_LIKE(only) ? NEEDS_YOU_STATES : []), ...(only.includes("done-brief") ? DONE_BRIEF : []), ...(only.includes("closed-settled") ? CLOSED_SETTLED_STATES : []), ...(only.includes("pick-notes") || only.includes("optimistic-answers") || only.includes("dock-in-view") || only.includes("catch-up") || only.includes("dictation") ? PICK_NOTES : []), ...(only.includes("review-mode") || only.includes("pr-link") ? REVIEW_MODE_STATES : []), ...(only.includes("sending") ? SENDING_STATES : []), ...(only.includes("merge-click") || only.includes("dismiss") || only.includes("instant-remove") ? MERGE_CLICK_STATES : []), ...(only.includes("reviewers-click") ? REVIEWERS_CLICK_STATES : []), ...(only.includes("pr-scale") ? PR_SCALE_STATES : []), ...(only.includes("batch-churn") ? BATCH_CHURN_STATES : []), ...(only.includes("scheduled-tasks") ? SCHEDULED_STATES : []), ...(only.includes("paged-lists") ? PAGED_STATES : []), ...(only.includes("now-line") ? NOW_LINE_STATES : []), ...(only.includes("peek") ? PEEK_STATES : []), ...(only.includes("steps-md") ? STEPS_MD_STATES : []), ...(only.includes("chat-images") ? CHAT_IMG_STATES : []), ...(only.includes("chat-section") ? RS_STATES : []), ...(only.includes("pr-now") ? PR_NOW_STATES : []), ...(only.includes("question-links") ? QL_STATES : []), ...(only.includes("progress") ? PROGRESS_STATES : []), ...(only.includes("cards") || only.includes("instant-remove") || only.includes("feature-switches") ? CARD_STATES.slice(0, 1) : []), ...(only.includes("agent-card") ? AC_STATES : []), ...(only.includes("md-list") ? MD_LIST_STATES : []), ...(only.includes("who-merges") ? WHO_MERGES_STATES : []), ...(only.includes("waiting-blocker") ? WAITING_STATES : [])];
   // Keyboard shots need the answer workspace and the Home fixtures, without unrelated held repair turns.
   if ((only.includes("keyboard-room") || only.includes("enter-send"))) specs.splice(0, specs.length, ...specs.filter(w => ["audit", "billing", "ny-lone"].includes(w.key)));
   if (only.includes("overseer-pane")) specs.splice(0, specs.length, ...specs.filter(w => ["audit", "billing"].includes(w.key)));
@@ -3073,6 +3094,7 @@ async function shootAll({ shoot, seeded, plugin, home, cli, call }) {
   if (only.includes("sending")) await sendingShots({ shoot, seeded, call, home });
   if (only.includes("advanced")) await advancedShots({ shoot });
   if (only.includes("batch-churn")) await batchChurnShots({ shoot, seeded, call, home, cli });
+  if (only.includes("waiting-blocker")) await waitingShots({ shoot, seeded, call, home, cli });
   if (only.includes("needs-you-states")) {
     // One Needs you block per surface: each state on the panel (desktop) and Home's detail pane (desktop and phone),
     // light and dark. Tall panel frames so the block, Tasks and their neighbours all fit.
@@ -6915,6 +6937,68 @@ async function peekShots({ shoot }) {
     if (await page.locator("[data-follow-peek]").count()) throw new Error("the selected row peeked although its pane shows its turn");
   });
 }
+/**
+ * What each wait waits on (`--only waiting-blocker`, a-waiting-item-names-its-blocker): Needs you's card for the wait on
+ * the developer, Agent's tasks naming the agent (stale after 13h), CI and the date, the repair a second agent must move
+ * with Hand back to agent, and Home. Desktop and phone, light and dark.
+ */
+async function waitingShots({ shoot, seeded, call, home, cli }) {
+  const spec = WAITING_STATES[0];
+  const w = seeded.workspaces.find(x => x.key === spec.key);
+  const ws = async () => (await call("follow.list", {})).workspaces.find(x => x.id === w.workspaceId);
+  let batch = null;
+  await until("Plan change emails review batch", async () => { await call("follow.refresh", {}); batch = (await ws())?.batches.find(b => ["pending", "sending", "sent"].includes(b.state)); return !!batch; }, { tries: 240, every: 500 });
+  const scriptsFile = join(home, "fixture-scripts.json");
+  const scripts = JSON.parse(await fs.readFile(scriptsFile, "utf8"));
+  scripts[`agent:${w.agentId}`] = [msg("The thread on #290 is about the email's wording: the reviewer agent has to settle it.")];
+  await fs.writeFile(scriptsFile, JSON.stringify(scripts));
+  if (batch.state === "pending") await call("follow.send", { workspaceId: w.workspaceId, batchId: batch.id });
+  await until("Plan change emails sent", async () => (await ws())?.batches.find(b => b.id === batch.id)?.state === "sent", { tries: 120, every: 500 });
+  await call("follow.acknowledge", { agentId: w.agentId, batchId: batch.id, outcome: "blocked", waitingOnAgent: w.helpers[0].agentId,
+    result: "The open thread on #290 asks for different wording; the reviewer agent wrote it and has to settle it." });
+  await until("the review waits on the reviewer agent", async () => { await call("follow.refresh", {}); return (await ws())?.heldTasks?.some(h => h.held === "agent"); }, { tries: 120, every: 500 });
+  // 13 hours without progress: the wait's start is moved back while the plugin is off, as time would.
+  await cli("plugin", "disable", "follow-up");
+  await new Promise(r => setTimeout(r, 4000));
+  const stateFile = join(home, "plugin-data", "follow-up", "state.json");
+  const saved = JSON.parse(await fs.readFile(stateFile, "utf8"));
+  const stored = saved.workspaces.find(x => x.id === w.workspaceId);
+  const copy = stored.obligations.find(o => o.title === "Get the retry copy reviewed");
+  copy.waitingOn.since = new Date(BASE + VIEW - 13 * 3600_000).toISOString();
+  await fs.writeFile(stateFile, JSON.stringify(saved));
+  await cli("plugin", "enable", "follow-up").catch(error => { if (!/DAEMON_REQUEST_TIMEOUT/.test(`${error?.stdout ?? ""}${error?.message ?? ""}`)) throw error; });
+  await until("Follow-up back with the older wait", async () => { try { return !!(await ws()); } catch { return false; } }, { tries: 600, every: 500 });
+  const TALL = { width: DESKTOP.width, height: 1300 };
+  const fold = page => page.getByRole("button", { name: /^Agent's tasks, / }).filter({ visible: true }).last();
+  const stale = page => page.getByText(/^Stale/).filter({ visible: true }).last();
+  const expand = async page => {
+    await fold(page).waitFor({ timeout: 60_000 });
+    if ((await fold(page).getAttribute("aria-expanded")) !== "true") await fold(page).click();
+    await stale(page).waitFor({ timeout: 30_000 });
+  };
+  // The workspace has a second agent, so it opens on whichever chat Paseo shows first: wait for either prompt.
+  const panel = async page => {
+    await page.setViewportSize(TALL);
+    await page.getByText(spec.title, { exact: true }).first().click({ timeout: 30000 });
+    await [spec.prompt, ...spec.helpers.map(h => h.prompt)].map(t => page.getByText(t).first()).reduce((a, b) => a.or(b)).first().waitFor();
+    await page.mouse.move(900, 900);
+    await page.getByRole("button", { name: "Follow-up", exact: true }).last().click();
+    await expand(page);
+  };
+  const fits = async (page, name) => { if (await page.evaluate(() => document.documentElement.scrollWidth) > PHONE.width) throw new Error(`${name} scrolls sideways`); };
+  const repair = page => page.getByRole("button", { name: /^Repair: .*Waiting on Reviewer/ }).filter({ visible: true }).last();
+  for (const theme of ["light", "dark"]) {
+    await shoot(`wb-panel-${theme}`, TALL, theme, panel);
+    await shoot(`wb-sheet-${theme}`, TALL, theme, async page => { await panel(page); await repair(page).click(); await page.getByRole("button", { name: "Hand back to agent" }).last().waitFor(); });
+    const phone = async page => { await panel(page); await page.setViewportSize(PHONE); await expand(page); };
+    await shoot(`wb-phone-tasks-${theme}`, PHONE, theme, async page => { await phone(page); await fold(page).evaluate(el => el.scrollIntoView({ block: "start" })); await fits(page, "wb-phone-tasks"); });
+    await shoot(`wb-phone-messages-${theme}`, PHONE, theme, async page => { await phone(page); await repair(page).evaluate(el => el.scrollIntoView({ block: "center" })); await fits(page, "wb-phone-messages"); });
+    await shoot(`wb-phone-sheet-${theme}`, PHONE, theme, async page => { await phone(page); await repair(page).click(); await page.getByRole("button", { name: "Hand back to agent" }).last().waitFor(); await fits(page, "wb-phone-sheet"); });
+    await shoot(`wb-home-${theme}`, TALL, theme, async page => { await page.setViewportSize(TALL); await openHome(page); await page.getByText(/waiting on CI · the nightly build/).filter({ visible: true }).first().waitFor({ timeout: 60_000 }); });
+    await shoot(`wb-home-phone-${theme}`, PHONE, theme, async page => { await openHome(page); await page.setViewportSize(PHONE); const line = page.getByText(/waiting on CI · the nightly build/).filter({ visible: true }).first(); await line.waitFor({ timeout: 60_000 }); await line.evaluate(el => el.scrollIntoView({ block: "center" })); await fits(page, "wb-home-phone"); });
+  }
+}
+
 /**
  * Scheduled tasks (`--only scheduled-tasks`, a-scheduled-task-arrives-once-at-its-time): the Tasks card with a time
  * still to send, one sent and one not sent (and why), the live line naming the check-back time; Send on a schedule's

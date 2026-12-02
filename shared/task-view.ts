@@ -3,7 +3,8 @@ import { followUpObligations } from "./follow-up";
 import { blockedOnDeveloper } from "./model";
 import { ANSWERED_TASK, blockedLine, finishedTask, IN_NEEDS_YOU, linkedQuestion, taskStatus, type TaskAgents, type TaskStatus } from "./task-status";
 import { isStale, staleLabel, taskDue } from "./task-due";
-import { taskSchedule } from "./task-trigger";
+import { pendingAt, taskSchedule } from "./task-trigger";
+import { waitLine, waitOf, waitPhrase, waitStale, waitText } from "./waiting";
 
 // ---------- the developer's view of the agent's tasks (invariant tasks-are-the-agent-s) ----------
 //
@@ -13,9 +14,12 @@ import { taskSchedule } from "./task-trigger";
 // stale is amber. Expanded, a row says what moves it in a few words. The send queue, repairs, finished tasks and the
 // schedule editor live elsewhere (the Messages to the agent card, Activity, the task's own detail).
 
-/** What moves an open task, in the order the card lists them: what needs a look first, what's elsewhere last. */
-export type TaskKind = "stale" | "due" | "working" | "blocked" | "after-pr" | "recheck" | "scheduled" | "open" | "needs-you";
-const ORDER: readonly TaskKind[] = ["stale", "due", "working", "blocked", "after-pr", "recheck", "scheduled", "open", "needs-you"];
+/**
+ * What moves an open task, in the order the card lists them: what needs a look first, what's elsewhere last. "stalled": a
+ * wait on an agent or CI with no progress for WAIT_STALE_HOURS (shared/waiting.ts); stale, but not due.
+ */
+export type TaskKind = "stale" | "due" | "stalled" | "working" | "blocked" | "after-pr" | "recheck" | "scheduled" | "open" | "needs-you";
+const ORDER: readonly TaskKind[] = ["stale", "due", "stalled", "working", "blocked", "after-pr", "recheck", "scheduled", "open", "needs-you"];
 
 export type TaskViewRow = {
   o: Obligation;
@@ -32,6 +36,8 @@ export type TaskViewRow = {
 
 /** A blocked line short enough for one row; the whole reason is in the row's detail. */
 export const BLOCKED_ROW_MAX = 44;
+/** A blocker named on a row: longer than a blocked reason, since the name is the point. */
+const WAIT_ROW_MAX = 64;
 const cut = (s: string, max: number) => s.length <= max ? s : `${s.slice(0, max).replace(/[\s,;:·]+\S*$/, "")}…`;
 
 
@@ -46,10 +52,18 @@ export function taskViewRow(o: Obligation, w: Workspace, agents: TaskAgents = w.
   if (q && !q.answer && !q.closed) return row("needs-you", IN_NEEDS_YOU);
   if (blockedOnDeveloper(o) && !q) return row("needs-you", IN_NEEDS_YOU);
   if (q?.answer && !d) return row("blocked", ANSWERED_TASK);
-  if (d?.due) return isStale(o, d) ? row("stale", staleLabel(d), true) : row("due", d.label, true);
+  const wait = waitOf(o);
+  if (d?.due) return isStale(o, d) ? row("stale", staleLabel(d), true) : row("due", wait && wait.kind !== "date" ? `${d.label} · ${waitPhrase(false, waitLine(w, o))}` : d.label, true);
   if (o.status === "working") return row("working", status.text);
   if (o.status === "blocked") return row("blocked", cut(blockedLine(o, w), BLOCKED_ROW_MAX));
-  if (status.tone === "queued" || status.tone === "sent" || status.tone === "ready") return row("scheduled", status.text);
+  if (status.tone === "queued" || status.tone === "sent") return row("scheduled", status.text);
+  // a-waiting-item-names-its-blocker: the wait names who or what, ahead of its PRs and re-check date.
+  if (wait) {
+    if (waitStale(w, o, now)) return row("stalled", waitText(w, o, now), true);
+    const timed = o.enable_follow_up && pendingAt(o.trigger) ? ` · ${waitPhrase(false, taskSchedule(o, w, now).label)}` : "";
+    return row("blocked", `${cut(waitLine(w, o), WAIT_ROW_MAX)}${timed}`);
+  }
+  if (status.tone === "ready") return row("scheduled", status.text);
   if (o.enable_follow_up && o.trigger) return row("scheduled", taskSchedule(o, w, now).label);
   if (o.afterPrs.length) return row("after-pr", status.text);
   if (o.recheckAt) return row("recheck", status.text);
@@ -87,7 +101,7 @@ export function taskViewRows(w: Workspace, agents: TaskAgents = w.taskAgents ?? 
 
 const WEEK = 7 * 86_400_000;
 
-/** `due` counts stale ones too (a stale task is a due one the agent didn't answer); `waiting` is what's in Needs you. */
+/** `due` counts nudged-stale ones too (a due task the agent didn't answer); `stale` adds stalled waits; `waiting` is what's in Needs you. */
 export type TaskSummary = { open: number; due: number; stale: number; waiting: number; finished: number; finishedThisWeek: number };
 
 export function taskSummary(w: Workspace, now = Date.now(), rows = taskViewRows(w, undefined, now)): TaskSummary {
@@ -96,7 +110,7 @@ export function taskSummary(w: Workspace, now = Date.now(), rows = taskViewRows(
     open: rows.length,
     due: rows.filter(r => r.kind === "due" || r.kind === "stale").length,
     waiting: rows.filter(r => r.kind === "needs-you").length,
-    stale: rows.filter(r => r.kind === "stale").length,
+    stale: rows.filter(r => r.kind === "stale" || r.kind === "stalled").length,
     finished: finished.length,
     finishedThisWeek: finished.filter(o => o.finishedAt && now - Date.parse(o.finishedAt) <= WEEK).length,
   };

@@ -1,6 +1,7 @@
 import type { Task, Batch as StoredBatch } from "./model";
 import type { ListBatch as Batch, ListWorkspace as Workspace } from "./list";
 import { recoveryBatch } from "./follow-up";
+import { blockerAgent, noProgress, staleWaitText } from "./waiting";
 
 /** How long a new batch waits before it goes out on its own, so tasks that land together go in one message. */
 export const SETTLE_MS = 60_000;
@@ -235,12 +236,51 @@ export const personHeld = (w: Pick<Workspace, "batches">, t: Pick<Task, "key" | 
  * later answer without one drops it.
  */
 export function personPart(w: Pick<Workspace, "batches">, taskKey: string): { batchId: string; text: string } | null {
+  const part = leftPart(w, taskKey);
+  return part && !part.agentId ? { batchId: part.batchId, text: part.text } : null;
+}
+/** The part the agent's latest answer for this task left to someone else: a person, or the agent `agentId` names. */
+export function leftPart(w: Pick<Workspace, "batches">, taskKey: string): { batchId: string; text: string; agentId: string | null; since: string } | null {
   for (let i = w.batches.length - 1; i >= 0; i--) {
     const b = w.batches[i]!;
     if (!b.sentAt || !b.settledAt || !["completed", "blocked"].includes(b.state) || b.unacknowledged || !b.tasks.some(t => t.key === taskKey)) continue;
-    return b.waitingOn ? { batchId: b.id, text: b.waitingOn } : null;
+    return b.waitingOn ? { batchId: b.id, text: b.waitingOn, agentId: b.waitingOnAgent ?? null, since: b.settledAt } : null;
   }
   return null;
+}
+/**
+ * a-waiting-item-names-its-blocker: the agent said another agent must move this condition (Batch.agentOnly) and it is
+ * still the same condition: it waits outside Needs you, named, and goes out again once it changes, the developer hands
+ * it back, or that agent is archived (it can't move it any more).
+ */
+export function agentHeld(w: Pick<Workspace, "batches" | "taskAgents">, t: Pick<Task, "key" | "fingerprint">): Batch | null {
+  const id = conditionId(t);
+  return w.batches.findLast(b => b.state === "completed" && !!b.agentOnly && !!b.waitingOnAgent && w.taskAgents?.[b.waitingOnAgent]?.state !== "archived" && b.tasks.some(x => conditionId(x) === id)) ?? null;
+}
+export type AgentWait = { task: Task; agentId: string; name: string; stale: boolean; /** "Waiting on Reviewer", or the stale line. */ line: string };
+/**
+ * Every repair that waits on another agent, whole (held "agent") or in part (the latest answer left a part to it, while
+ * its PR is open): what the Messages rows and the live line name.
+ */
+export function agentWaits(w: Pick<Workspace, "batches" | "heldTasks" | "prs" | "taskAgents">, now: number): AgentWait[] {
+  const out: AgentWait[] = [];
+  // Most workspaces have none, and the live line asks on every Home build: nothing is built for them.
+  if (!w.batches.some(b => b.waitingOnAgent)) return out;
+  const add = (task: Task, agentId: string, since: string) => {
+    const name = blockerAgent(w.taskAgents, agentId), stale = noProgress(since, now, w.taskAgents, agentId);
+    out.push({ task, agentId, name, stale, line: stale ? staleWaitText(name) : `Waiting on ${name}` });
+  };
+  for (const h of w.heldTasks ?? []) {
+    const b = h.held === "agent" ? agentHeld(w, h.task) : null;
+    if (b) add(h.task, b.waitingOnAgent!, b.settledAt!);
+  }
+  const latest = new Map<string, Task>();
+  for (const b of w.batches) if (b.waitingOnAgent) for (const t of b.tasks) latest.set(t.key, t);
+  for (const t of latest.values()) {
+    const part = leftPart(w, t.key), state = w.prs.find(p => p.key === t.target)?.snapshot?.state;
+    if (part?.agentId && (!state || state === "OPEN") && !out.some(x => x.task.key === t.key)) add(t, part.agentId, part.since);
+  }
+  return out;
 }
 
 /** Blocked or unconfirmed: a repair batch whose outcome the developer is shown (Needs you's "The repairs didn't finish"). */

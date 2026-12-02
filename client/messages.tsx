@@ -90,6 +90,7 @@ function RepairGlyph({ row, w, colors }: { row: RepairRow; w: Workspace; colors:
   if (row.state === "done") return <Icon name="Check" size={14} color={colors.statusSuccess} />;
   if (row.state === "capped") return <Icon name="CircleAlert" size={14} color={colors.statusWarning} />;
   if (row.state === "person") return <Icon name="UserRound" size={14} color={colors.statusWarning} />;
+  if (row.state === "agent") return <Icon name="Bot" size={14} color={row.text.startsWith("Stale") ? colors.foreground : colors.foregroundMuted} />;
   if (row.state === "manual") return <View style={{ width: 14, height: 14, alignItems: "center", justifyContent: "center" }}><View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: colors.foregroundMuted, opacity: 0.6 }} /></View>;
   return <DeliveryGlyph state={row.state} w={w} colors={colors} />;
 }
@@ -105,7 +106,7 @@ function RepairTaskRow({ row, w, theme, compact, onOpen }: { row: RepairRow; w: 
       <RichText plain numberOfLines={3} style={[t.body, row.state === "done" ? { color: c.foregroundMuted } : null]}>{repairTitle(row)}</RichText>
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
         <Chip theme={theme} label={row.pr} color={chipColor(row, c)} />
-        <Text style={[t.meta, row.state === "capped" || row.state === "person" ? { color: c.statusWarning } : null, { fontVariant: ["tabular-nums"] }]}>{label}</Text>
+        <Text style={[t.meta, row.state === "capped" || row.state === "person" ? { color: c.statusWarning } : null, row.state === "agent" && row.text.startsWith("Stale") ? { color: c.foreground, fontWeight: "600" } : null, { fontVariant: ["tabular-nums"] }]}>{label}</Text>
       </View>
     </View>
     <View style={{ paddingTop: 2 }}><Icon name="ChevronRight" size={14} color={c.foregroundMuted} /></View>
@@ -127,6 +128,14 @@ function RepairSheet({ row, w, strip, theme, compact, onClose }: { row: RepairRo
     catch (error) { toast.error(error instanceof Error ? error.message : "Couldn't change Auto-send for this repair."); }
     finally { setSaving(false); void cache.invalidateQueries(); }
   };
+  // a-waiting-item-names-its-blocker: the developer takes a repair back from the agent it waits on.
+  const handBack = async () => {
+    if (!row) return;
+    setSaving(true);
+    try { await control({ workspaceId: w.id, retryTask: row.task.key }); toast.show(`Back with ${w.mainAgentTitle?.trim() || "the main agent"}`); onClose(); }
+    catch (error) { toast.error(error instanceof Error ? error.message : "Couldn't hand this repair back."); }
+    finally { setSaving(false); void cache.invalidateQueries(); }
+  };
   const where = row?.state === "queued" && strip?.phase === "queued" ? ` · in the next message to ${strip.to}${strip.reason === SETTLE_REASON && strip.at ? `, at ${clock(strip.at)}` : ""}` : row?.state === "sent" && strip?.phase === "sent" ? ` · ${stripLine(strip).lead.toLowerCase()}${strip.at ? ` at ${clock(strip.at)}` : ""}` : "";
   return <Modal title="Repair" icon={<Icon name="Wrench" size={18} color={c.foreground} />} open={!!row} onOpenChange={next => { if (!next) onClose(); }}>
     <Modal.Content contentContainerStyle={{ padding: compact ? 16 : 20, gap: 14 }}>
@@ -138,6 +147,7 @@ function RepairSheet({ row, w, strip, theme, compact, onClose }: { row: RepairRo
             <Text style={t.meta}>{row.text}{where}</Text>
           </View>
         </View>
+        {row.state === "agent" && <View style={{ alignItems: "flex-start" }}><Button theme={theme} compact={compact} icon="RotateCcw" title="Hand back to agent" loading={saving} disabled={saving} onPress={() => void handBack()} /></View>}
         {row.state !== "done" && row.state !== "sent" && <View style={{ paddingTop: 12, gap: 4, borderTopWidth: 1, borderTopColor: c.border }}>
           <Switch theme={theme} compact={compact} label="Auto-send" value={!manual} disabled={saving} accessibilityLabel={`Auto-send ${row.task.title}`}
             hint={`Follow-up sends this to ${strip?.to ?? w.mainAgentTitle ?? "the main agent"}. ${AUTO_OFF_HINT}.`} onChange={next => void setAuto(next)} />

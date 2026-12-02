@@ -15,7 +15,7 @@ import { liveLine, needsYou, reviewersAskStands, type NeedItem } from "./attenti
 import { HOME_GROUPS, homeCounts, prChip, trackedGroup, type HomeModel } from "./home";
 import { freshPriorities, type Priority } from "./priorities";
 import { agentCard, automaticHold, batchView, holdSuperseded } from "./status";
-import { conditionId, isCapped, mainWait, NO_PROGRESS_CAP, personHeld, personPart, sendDecision, stuckRepair } from "./send-decision";
+import { agentHeld, agentWaits, conditionId, isCapped, mainWait, NO_PROGRESS_CAP, personHeld, personPart, sendDecision, stuckRepair } from "./send-decision";
 import { messageStrip, obligationDelivery, repairRows } from "./task-rows";
 import { followUpObligations } from "./follow-up";
 import { PRESENCE, claimsWorking, taskStatus } from "./task-status";
@@ -34,6 +34,7 @@ import { taskViewRows } from "./task-view";
 import { askRefusal } from "./reopen";
 import { cardRemoval, withPendingRemovals } from "./optimistic-removals";
 import { emptyDraft, patchDraft, questionDraftKey, readDraft, seedDraft } from "./question-draft";
+import { blockerName, waitOf, waitStale } from "./waiting";
 export { reopenViolations } from "./reopen";
 
 /**
@@ -254,6 +255,7 @@ export const INVARIANTS: Invariant[] = [
         if (h.held === "capped" && !isCapped(w, h.task)) return `${h.task.key} is held as capped below ${NO_PROGRESS_CAP} sends`;
         if (h.held === "manual" && !(w.manualTasks ?? []).includes(h.task.key)) return `${h.task.key} is held as manual without the developer's choice`;
         if (h.held === "person" && !personHeld(w, h.task)) return `${h.task.key} is held for a person without the agent's human-only outcome`;
+        if (h.held === "agent" && !agentHeld(w, h.task)) return `${h.task.key} is held for an agent without an agent-only outcome that still stands`;
         if (pending?.tasks.some(t => conditionId(t) === conditionId(h.task))) return `${h.task.key} is held and in the next message`;
       }
       return null;
@@ -710,6 +712,25 @@ export const INVARIANTS: Invariant[] = [
       const live = liveLine(w, now);
       if (owed && followUpObligations(w).some(o => o.status === "waiting" && live.text === o.title)) return `the live line names a waiting task while ${owed.o.id} is ${owed.kind}`;
       return null;
+    },
+  },
+  {
+    id: "a-waiting-item-names-its-blocker",
+    why: "A waiting task didn't say who or what it waited on, or for how long; work that waited on the developer sat under Waiting and never reached Needs you; and a part that waited on a reviewer agent was filed in Needs you as waiting on a person. A wait on an agent, CI or a date names it on its row and never asks the developer, an agent is never a person item, and only a wait with no progress for WAIT_STALE_HOURS reads stalled.",
+    check(w, now) {
+      const rows = taskViewRows(w, w.taskAgents ?? {}, now);
+      const needs = needsYou(w, now);
+      for (const r of rows) {
+        if (r.kind === "stalled" && !waitStale(w, r.o, now)) return `task ${r.o.id} reads stalled before its wait is stale`;
+        if (!waitOf(r.o)) continue;
+        if (needs.some(i => i.kind === "decision" && i.obligationId === r.o.id)) return `task ${r.o.id} waits on ${r.o.waitingOn!.kind} but asks the developer`;
+        const name = blockerName(w, r.o).slice(0, 24);
+        if (r.o.waitingOn!.kind !== "date" && (r.kind === "blocked" || r.kind === "stalled" || r.kind === "due") && !r.meta.includes(name)) return `task ${r.o.id} reads "${r.meta}" without naming ${name}`;
+      }
+      if (w.batches.some(b => b.agentOnly && (b.humanOnly || !b.waitingOnAgent))) return "an agent-only outcome is also a person's, or names no agent";
+      const waits = new Set(agentWaits(w, now).map(x => x.task.key));
+      const person = needs.find(i => i.kind === "person" && waits.has(i.taskKey));
+      return person ? `${person.key} files a wait on an agent as a person's` : null;
     },
   },
 ];

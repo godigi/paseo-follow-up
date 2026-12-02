@@ -113,7 +113,7 @@ function TaskGlyph({ row, w, colors }: { row: TaskViewRow; w: Workspace; colors:
   const muted = colors.foregroundMuted;
   switch (row.kind) {
     // Stale is the one mark with colour, and a size step so it never leans on hue alone; due is muted like the rest.
-    case "stale": return <Dot color={colors.foreground} size={8} />;
+    case "stale": case "stalled": return <Dot color={colors.foreground} size={8} />;
     case "due": return <Dot color={muted} size={7} />;
     case "working": return row.status.tone === "working" ? <Spinner color={colors.accent} size={13} /> : <Dot color={muted} />;
     case "blocked": return <Icon name="CirclePause" size={14} color={muted} />;
@@ -133,7 +133,7 @@ function TaskGlyph({ row, w, colors }: { row: TaskViewRow; w: Workspace; colors:
 /** The meta line: "Stale" in amber, the rest muted; everything else muted. */
 function MetaLine({ row, theme }: { row: TaskViewRow; theme: Theme }) {
   const c = theme.colors; const t = text(c);
-  if (row.kind !== "stale" && !row.meta.startsWith(DIDNT_GO_OUT)) return <Text style={[t.meta, { fontVariant: ["tabular-nums"] }]}>{row.meta}</Text>;
+  if (row.kind !== "stale" && row.kind !== "stalled" && !row.meta.startsWith(DIDNT_GO_OUT)) return <Text style={[t.meta, { fontVariant: ["tabular-nums"] }]}>{row.meta}</Text>;
   const [word, ...rest] = row.meta.split(" · ");
   return <Text style={[t.meta, { fontVariant: ["tabular-nums"] }]}><Text style={{ color: c.foreground, fontWeight: "600" }}>{word}</Text>{rest.length ? ` · ${rest.join(" · ")}` : ""}</Text>;
 }
@@ -172,7 +172,7 @@ function TaskRow({ row, w, theme, compact, open, onPress, openAgent, onSchedule 
       <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
         <RichText plain numberOfLines={detail ? undefined : 2} style={t.body}>{o.title}</RichText>
         <MetaLine row={row} theme={theme} />
-        {row.note && !detail ? <Note text={row.note} theme={theme} full={false} /> : reading && !detail && (row.kind === "stale" || row.kind === "due") ? <NoteSkeleton theme={theme} /> : null}
+        {row.note && !detail ? <Note text={row.note} theme={theme} full={false} /> : reading && !detail && (row.kind === "stale" || row.kind === "stalled" || row.kind === "due") ? <NoteSkeleton theme={theme} /> : null}
       </View>
       {inNeeds && <View style={{ paddingTop: 2 }}><Icon name="ArrowUpRight" size={14} color={c.foregroundMuted} /></View>}
     </Pressable>

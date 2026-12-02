@@ -1,0 +1,3 @@
+- Waiting tasks say what they wait on (another agent, CI or a date), and anything waiting on you shows up in Needs you.
+- Work that waits on another agent, a reviewer agent included, no longer lands in Needs you as waiting on a person.
+- A wait on an agent or CI with no progress for 12 hours is marked stale.

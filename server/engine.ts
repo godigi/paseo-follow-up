@@ -23,7 +23,7 @@ import { recordSnapshot } from "./deployment-anchor";
 import { askRefusal } from "../shared/reopen";
 import { pruneUnsent } from "./batch-archive";
 import { holdSuperseded, liftHold } from "../shared/status";
-import { agentAnswered, autoSentLastHour, autoTurnsPerHour, DEFAULT_MAX_AUTO_SENDS, runningAutoTurns, changedNotGone, conditionId, holdsQueue, inProgressHolds, IN_PROGRESS_MAX_MS, isCapped, MAIN_WAIT, movedOnReason, personHeld, personPart, QUIET_WAIT, readSince, repairWait, sendDecision, settleUnacknowledged, stillApplies, stuckRepair, UNACKNOWLEDGED_MS, type MainWait } from "../shared/send-decision";
+import { agentAnswered, agentHeld, leftPart, autoSentLastHour, autoTurnsPerHour, DEFAULT_MAX_AUTO_SENDS, runningAutoTurns, changedNotGone, conditionId, holdsQueue, inProgressHolds, IN_PROGRESS_MAX_MS, isCapped, MAIN_WAIT, movedOnReason, personHeld, QUIET_WAIT, readSince, repairWait, sendDecision, settleUnacknowledged, stillApplies, stuckRepair, UNACKNOWLEDGED_MS, type MainWait } from "../shared/send-decision";
 import { isRepair } from "../shared/task-rows";
 import { outsideQuestions, parseOutsideId, type OutsideRun } from "../shared/outside-run";
 import { dismissItem, undoDismissItem } from "./dismiss";
@@ -899,7 +899,7 @@ export class Engine {
     // A human-only outcome isn't a delivery that awaits GitHub: its still-open conditions are held as "person" at once.
     // An in-progress answer holds its unchanged conditions while the agent's work runs (inProgressHolds), then they go
     // out again like any unacknowledged condition, toward the same cap.
-    const delivered = new Set(w.batches.filter(b => ["sending", "sent", "completed", "blocked", "uncertain"].includes(b.state) && !(b.state === "completed" && (b.unacknowledged || b.humanOnly || b.inProgress && !inProgressHolds(w, b, this.now()))))
+    const delivered = new Set(w.batches.filter(b => ["sending", "sent", "completed", "blocked", "uncertain"].includes(b.state) && !(b.state === "completed" && (b.unacknowledged || b.humanOnly || b.agentOnly || b.inProgress && !inProgressHolds(w, b, this.now()))))
       .flatMap(b => b.tasks.filter(t => b.state !== "completed" || b.inProgress || !isRepair(t) || !readSince(w, t, b.settledAt)).map(conditionId)));
     const open = tasks.filter(t => !delivered.has(conditionId(t)));
     // One rule for every task in a message (Q49): a task the developer keeps for themselves, or a condition that went
@@ -908,7 +908,7 @@ export class Engine {
     const held: NonNullable<Workspace["heldTasks"]> = [];
     for (const t of open) {
       if (t.kind === "completion") continue;
-      const why = manual.has(t.key) ? "manual" : personHeld(w, t) ? "person" : isCapped(w, t) ? "capped" : null;
+      const why = manual.has(t.key) ? "manual" : personHeld(w, t) ? "person" : agentHeld(w, t) ? "agent" : isCapped(w, t) ? "capped" : null;
       if (why) held.push({ task: t, held: why });
     }
     const fresh = open.filter(t => !held.some(h => h.task === t));
@@ -976,10 +976,16 @@ export class Engine {
   /**
    * Records an agent's outcome. `humanOnly` (with blocked): nothing is left for an agent, only a person can move what is
    * still open. The batch settles completed and its still-open conditions wait as the developer's "person" tasks, a PR
-   * item, never "The tasks didn't finish" (a-human-only-outcome-is-a-human-item).
+   * item, never "The tasks didn't finish" (a-human-only-outcome-is-a-human-item). `waitingOnAgent` names another agent
+   * instead: with blocked the whole message waits on it, with waitingOn that part does; neither reaches Needs you
+   * (a-waiting-item-names-its-blocker).
    */
-  async acknowledge(agentId: string, batchId: string, outcome: "completed" | "blocked" | "in_progress", result: string, workspaceId?: string, humanOnly?: boolean, waitingOn?: string): Promise<Workspace> {
+  async acknowledge(agentId: string, batchId: string, outcome: "completed" | "blocked" | "in_progress", result: string, workspaceId?: string, humanOnly?: boolean, waitingOn?: string, waitingOnAgent?: string): Promise<Workspace> {
     if (humanOnly && outcome !== "blocked") throw new Error("humanOnly goes with outcome \"blocked\": use it when nothing is left for an agent and only a person can move what is still open.");
+    if (humanOnly && waitingOnAgent) throw new Error("An agent isn't a person, a reviewer agent included: drop humanOnly. Acknowledge blocked with waitingOnAgent when nothing is left for you and that agent must move it.");
+    if (waitingOnAgent === agentId) throw new Error("waitingOnAgent names another agent, not you. If you're still on it, acknowledge in_progress.");
+    if (waitingOnAgent && outcome !== "blocked" && !waitingOn?.trim()) throw new Error("Name the part that waits on that agent in waitingOn, or acknowledge blocked when the whole message waits on it.");
+    const agentOnly = !!waitingOnAgent && outcome === "blocked";
     // Resolved on the snapshot, written to that one workspace (a-send-never-clones-the-whole-state), re-checked inside.
     const target = agentWorkspace(await this.store.snapshot(), agentId, "read", workspaceId);
     const w = await this.store.mutateWorkspace(target.id, w => {
@@ -991,16 +997,20 @@ export class Engine {
       if (outcome === "completed" && b.tasks.some(t => t.kind === "obligation" && w.obligations.some(o => o.id === t.target && o.communication && o.status !== "waived" && (o.status !== "done" || !replyRecorded(o.communication))))) throw new Error("Record the sent reply on each communication task before completing this batch, or acknowledge blocked with the posting/access reason.");
       if (humanOnly && (isRecovery(b) || completionCheck(b))) throw new Error("humanOnly is for repair batches. Acknowledge this one blocked with the reason.");
       if (outcome === "in_progress" && (isRecovery(b) || completionCheck(b))) throw new Error("in_progress is for repair batches. Acknowledge this one completed or blocked.");
+      if (waitingOnAgent && (isRecovery(b) || completionCheck(b))) throw new Error("waitingOnAgent is for repair batches. Acknowledge this one with the reason.");
       // in_progress: the agent (or its own subagent) is already on it. Not a failure and not finished: the batch settles
       // completed and its unchanged conditions wait for that work (inProgressHolds), never sent again meanwhile.
-      b.state = humanOnly || outcome === "in_progress" ? "completed" : outcome; b.result = result; b.acknowledgmentError = null; b.settledAt = new Date(this.now()).toISOString();
+      b.state = humanOnly || agentOnly || outcome === "in_progress" ? "completed" : outcome; b.result = result; b.acknowledgmentError = null; b.settledAt = new Date(this.now()).toISOString();
       if (humanOnly) b.humanOnly = true; else delete b.humanOnly;
       // The person part is this answer's: a later answer without one says nothing waits on a person any more.
       // An in_progress answer that names none carries the last one over: "already on it" isn't "nothing waits on a person".
       // A completed or blocked answer without one, or Hand back to agent, clears it.
-      const carried = outcome === "in_progress" && !waitingOn?.trim() ? b.tasks.map(t => personPart({ batches: w.batches.filter(x => x !== b) }, t.key)?.text).find(Boolean) : undefined;
-      const part = waitingOn?.trim() || carried;
+      const carried = outcome === "in_progress" && !waitingOn?.trim() ? b.tasks.map(t => leftPart({ batches: w.batches.filter(x => x !== b) }, t.key)).find(Boolean) : undefined;
+      const part = agentOnly ? undefined : waitingOn?.trim() || carried?.text;
       if (part && !isRecovery(b) && !completionCheck(b)) b.waitingOn = part; else delete b.waitingOn;
+      const on = waitingOnAgent ?? (waitingOn?.trim() ? undefined : carried?.agentId ?? undefined);
+      if (on && (agentOnly || b.waitingOn)) b.waitingOnAgent = on; else delete b.waitingOnAgent;
+      if (agentOnly) b.agentOnly = true; else delete b.agentOnly;
       if (outcome === "in_progress") b.inProgress = true; else delete b.inProgress;
       delete b.movedOn;
       if (outcome === "completed" && w.inventory) for (const task of b.tasks.filter(t => t.kind === "inventory"))
