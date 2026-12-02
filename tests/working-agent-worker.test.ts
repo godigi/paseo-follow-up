@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fakeServer, hanging, hangingHost, type Registered } from "./support/hanging-host";
 import { seed } from "./support/seed";
 import { FIXTURE } from "./support/sample-input";
+import { until } from "./support/until";
 
 /**
  * a-working-agent-asks-only-what-it-cant-move, on the real worker (contribute() from index.server.ts): the main agent's
@@ -32,7 +33,5 @@ test("the worker reads a main agent's permission prompt on its workspace at once
   // Paseo calls every hook; some of them wait on this host's Paseo, which never answers, so none is awaited.
   const event = { agent: { id: FIXTURE.agentId, workspaceId: FIXTURE.workspaceId, parentAgentId: null, provider: "claude" }, request: { id: "r1", name: "Bash", title: "Run the migration" } };
   for (const hook of hooks) void Promise.resolve(hook(event, { paseo })).catch(() => undefined);
-  const until = Date.now() + 5_000;
-  while ((await get()).mainBusy !== "permission" && Date.now() < until) await new Promise(r => setTimeout(r, 25));
-  assert.equal((await get()).mainBusy, "permission");
+  await until(async () => (await get()).mainBusy === "permission", "the prompt on the workspace record");
 });
