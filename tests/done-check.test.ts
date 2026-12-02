@@ -12,7 +12,8 @@ import { Engine, type Gateway, type Runtime } from "../server/engine";
 import { Store } from "../server/store";
 import { turnEnded } from "../server/turn-events";
 import { controlWorkspace } from "../server/agent-actions";
-import { needsYou, liveLine } from "../shared/attention";
+import { needsYou, headerLine, liveLine } from "../shared/attention";
+import { workspaceHeadline } from "../shared/headline";
 import { buildHome, trackedGroup } from "../shared/home";
 import { rowMenu } from "../shared/row-menu";
 import { batchView, doneNotDeclared, finishCheck, FINISH_LINE, NOT_DECLARED } from "../shared/status";
@@ -59,6 +60,7 @@ test("a queued Done check on finished work is a quiet Ready to finish row, never
   const row = home.byKey.get(`ws:${w.id}`)!;
   assert.equal(row.group, "quiet"); assert.equal(row.line, FINISH_LINE); assert.equal(row.icon, "ListChecks");
   assert.equal(finishCheck(w)?.state, "ready");
+  assert.equal(headerLine(w, f.now()).text, "Ready to finish", "the workspace view's notice says the rest");
   assert.deepEqual(violations(w, f.now()), []);
   // The developer can still ask: from the row's menu and the workspace view's own notice.
   const items = rowMenu({ s: row, flagged: false, snoozedUntil: null, w, needs: [], branch: null, canAsk: false }).flatMap(s => s.items);
@@ -97,6 +99,10 @@ test("an acknowledged Done check without a declaration reads Done not declared w
   f.runtime({ busy: false, reason: null, archived: false });
   await f.later(); await f.later(60_000);
   assert.deepEqual(await f.queued(), []);
+  assert.equal(doneNotDeclared(await f.get())?.reason, "Checked: a manual step is still open");
+  // A reply captured on an earlier turn never replaces what the agent acknowledged.
+  await f.store.mutate(s => { s.workspaces[0]!.batches.find(completionCheck)!.reply = "Checked what I could."; });
+  await f.later();
   assert.equal(doneNotDeclared(await f.get())?.reason, "Checked: a manual step is still open");
 });
 
@@ -177,6 +183,8 @@ test("Retry on a blocked Done check keeps the new one across the next refresh", 
   const stuck = needsYou(await f.get(), f.now()).find(i => i.kind === "retry");
   assert.equal(stuck?.title, NOT_DECLARED);
   assert.equal(stuck?.detail, "No access to the production logs");
+  const head = workspaceHeadline(needsYou(await f.get(), f.now()))!;
+  assert.deepEqual([head.word, head.line], [NOT_DECLARED, "No access to the production logs"], "never called a repair");
   await f.store.mutate(s => { controlWorkspace(s, { workspaceId: "workspace", retryBatchId: id }, f.now()); });
   await f.later();
   assert.equal((await f.queued()).length, 1, "the retried check wasn't cancelled as already delivered");

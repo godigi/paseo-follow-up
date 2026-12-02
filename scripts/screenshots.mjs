@@ -50,7 +50,7 @@ const arg = (name, fallback) => { const i = argv.indexOf(name); return i >= 0 ? 
 // What's new reinstalls the plugin as the CHANGELOG's newest stable, so it goes last: every other shot shows the version under test.
 const SHOTS = ["setup", "home", "sidebar", "panel", "questions", "pill", "pr-sheet", "phone", "linked-items", "notes-home", "notes-panel", "tasks", "tasks-sheet", "tasks-phone", "whats-new"];
 /** Opt-in review sets, never part of the README run: they seed extra workspaces of their own. */
-const REVIEW_SHOTS = ["closed-settled", "cards", "badges", "enter-send", "chat-section", "own-sort", "sidebar-search", "sidebar-filter-key", "menu-bounds", "outside-runs", "tasks-view", "settings-tabs", "dictation", "local-titles", "shortcut", "search-focus", "split", "rowchips", "needs-you-states", "own-answer", "dock-in-view", "keyboard-room", "search-wrap", "strip-wrap", "done-brief", "pick-notes", "review-mode", "deploy-check", "feeds", "put-in-chat", "sending", "pr-link", "merge-click", "reviewers-click", "catch-up", "icon", "home-keys", "more-context", "dismiss", "layout-search", "pr-scale", "paged-lists", "pr-stats-settings", "morning-brief", "older-briefs", "new", "pr-stats", "pr-stats-off", "archive", "paste-images", "attach-images", "compass", "compass-suggest", "compass-readers", "batch-churn", "scheduled-tasks", "your-questions", "now-line", "peek", "steps-md", "chat-images", "pr-now", "panel-folds", "optimistic-answers", "workspace-view", "side-panel", "question-links", "gallery", "frames", "onboarding", "setup-popup", "advanced", "chat-questions", "progress", "slash-commands", "first-frame", "dialog-fit", "agent-card", "feature-switches", "md-list", "notes-after-update", "i18n", "instant-remove", "who-merges"];
+const REVIEW_SHOTS = ["closed-settled", "cards", "badges", "enter-send", "chat-section", "own-sort", "sidebar-search", "sidebar-filter-key", "menu-bounds", "outside-runs", "tasks-view", "settings-tabs", "dictation", "local-titles", "shortcut", "search-focus", "split", "rowchips", "needs-you-states", "own-answer", "dock-in-view", "keyboard-room", "search-wrap", "strip-wrap", "done-brief", "pick-notes", "review-mode", "deploy-check", "feeds", "put-in-chat", "sending", "pr-link", "merge-click", "reviewers-click", "catch-up", "icon", "home-keys", "more-context", "dismiss", "layout-search", "pr-scale", "paged-lists", "pr-stats-settings", "morning-brief", "older-briefs", "new", "pr-stats", "pr-stats-off", "archive", "paste-images", "attach-images", "compass", "compass-suggest", "compass-readers", "batch-churn", "scheduled-tasks", "your-questions", "now-line", "peek", "steps-md", "chat-images", "pr-now", "panel-folds", "optimistic-answers", "workspace-view", "side-panel", "question-links", "gallery", "frames", "onboarding", "setup-popup", "advanced", "chat-questions", "progress", "slash-commands", "first-frame", "dialog-fit", "agent-card", "feature-switches", "md-list", "notes-after-update", "i18n", "instant-remove", "who-merges", "done-check"];
 /** Pasted images and their Add image button share one harness setup (an Overseer and the fixture provider taking images). */
 const PASTE_LIKE = only => only.includes("paste-images") || only.includes("attach-images");
 const only = arg("--only") ? arg("--only").split(",").map(s => s.trim()).filter(Boolean) : SHOTS;
@@ -121,7 +121,7 @@ if (only.includes("sidebar") && !paseo016) fail(`the sidebar shot needs the Pase
 if (only.includes("feeds") && only.length > 1) fail("run --only feeds on its own (npm run test:feeds)");
 /** 0.15 and every later minor (0.18.1 is the harness CLI today): a new Paseo minor must not fail these shots by its number alone. */
 const PASEO_015_OR_LATER = /(^|\D)0\.(1[5-9]|[2-9]\d)\.\d+/;
-const paseoOk = only.includes("chat-section") ? /(^|\D)0\.1[5-9]\.\d+/ : only.includes("menu-bounds") || only.includes("outside-runs") || only.includes("settings-tabs") || only.includes("new") || only.includes("onboarding") || PASTE_LIKE(only) || only.includes("gallery") || only.includes("i18n") || only.includes("search-focus") || only.includes("frames") || only.includes("your-questions") || only.includes("chat-questions") || only.includes("peek") || (only.includes("dialog-fit") && !only.includes("pr-stats-settings")) || (only.includes("keyboard-room") || only.includes("enter-send")) || argv.includes("--parity-review") ? PASEO_015_OR_LATER : only.includes("badges") ? /(^|\D)0\.1[7-9]\.\d+/ : only.includes("own-sort") || only.includes("notes-after-update") || only.includes("cards") || only.includes("instant-remove") || only.includes("feature-switches") || only.includes("side-panel") || only.includes("agent-card") || only.includes("sidebar-search") || only.includes("sidebar-filter-key") ? /(^|\D)0\.1[6-9]\.\d+/ : only.includes("progress") ? /(^|\D)0\.1[5-9]\.\d+/ : only.includes("sidebar") || only.includes("feeds") || only.includes("put-in-chat") || argv.includes("--sidebar-review") || argv.includes("--overseer-review") || argv.includes("--keys-review") || argv.includes("--rank-review") || argv.includes("--sortfoot-review") || argv.includes("--secsearch-review") || argv.includes("--github-wait-review") ? /(^|\D)0\.1[56]\.\d+/ : /(^|\D)0\.15\.\d+/;
+const paseoOk = only.includes("chat-section") ? /(^|\D)0\.1[5-9]\.\d+/ : only.includes("menu-bounds") || only.includes("outside-runs") || only.includes("settings-tabs") || only.includes("new") || only.includes("onboarding") || PASTE_LIKE(only) || only.includes("gallery") || only.includes("i18n") || only.includes("done-check") || only.includes("search-focus") || only.includes("frames") || only.includes("your-questions") || only.includes("chat-questions") || only.includes("peek") || (only.includes("dialog-fit") && !only.includes("pr-stats-settings")) || (only.includes("keyboard-room") || only.includes("enter-send")) || argv.includes("--parity-review") ? PASEO_015_OR_LATER : only.includes("badges") ? /(^|\D)0\.1[7-9]\.\d+/ : only.includes("own-sort") || only.includes("notes-after-update") || only.includes("cards") || only.includes("instant-remove") || only.includes("feature-switches") || only.includes("side-panel") || only.includes("agent-card") || only.includes("sidebar-search") || only.includes("sidebar-filter-key") ? /(^|\D)0\.1[6-9]\.\d+/ : only.includes("progress") ? /(^|\D)0\.1[5-9]\.\d+/ : only.includes("sidebar") || only.includes("feeds") || only.includes("put-in-chat") || argv.includes("--sidebar-review") || argv.includes("--overseer-review") || argv.includes("--keys-review") || argv.includes("--rank-review") || argv.includes("--sortfoot-review") || argv.includes("--secsearch-review") || argv.includes("--github-wait-review") ? /(^|\D)0\.1[56]\.\d+/ : /(^|\D)0\.15\.\d+/;
 if (!paseoVersion || !paseoOk.test(paseoVersion)) fail(`needs the Paseo CLI 0.15.x on PATH (found ${paseoVersion ?? "none"}); run through harness-slot or put ~/paseo-harness/cli/0.15.4/bin first`);
 if (changelogArg && !existsSync(changelogArg)) fail(`--whats-new-changelog: no file at ${changelogArg}`);
 const optimiser = await findOptimiser();
@@ -229,6 +229,8 @@ function pulls() {
       315: { title: "Try a streaming batch writer", state: "CLOSED", author: "dana", checks: [ok("test"), ok("lint")] },
       316: { title: "Benchmark the batch writer", state: "CLOSED", author: "dana", base: "branch-315", checks: [ok("test"), ok("lint")] },
     } : {}),
+    // done-check only: three merged PRs.
+    ...(only.includes("done-check") ? Object.fromEntries([331, 332, 333].map(number => [number, { title: { 331: "Number invoices per account", 332: "Add the tax footer to receipts", 333: "Expire exports after 30 days" }[number], state: "MERGED", author: "dana", checks: [ok("test"), ok("lint")] }])) : {}),
     // question-links only (checks-say-what-they-are-doing): an upstream fork PR whose required checks never start.
     ...(only.includes("question-links") ? { 8811: { title: "Cap retries for forked builds", state: "OPEN", author: "dana", reviewers: ["ravi"], checks: [] } } : {}),
     ...(only.includes("pr-now") ? Object.fromEntries([8801, 8802, 8803, 8804].map(number => [number, { repo: number > 8802 ? "acme/widgets" : "example/app", title: number % 2 ? "Review the retry cap" : "Check the retry cap", state: "OPEN", author: "dana", reviewers: ["ravi"], checks: [number % 2 ? ok("test") : running("test"), ok("lint")] }])) : {}),
@@ -1215,6 +1217,24 @@ const DONE_BRIEF = [
       rpc("follow.needs-you", { kind: "done", ask: "Nothing needed: #240 is merged and exports stream." })] },
 ];
 
+/**
+ * done-check only (a-settled-done-check-is-not-asked-again, a-done-check-never-demands-a-click): finished work whose
+ * Done check is queued, answered without declare_done, and answered blocked.
+ */
+const DONE_CHECK_STATES = [
+  { key: "dc-ready", project: "app", after: "signoff", title: "Invoice numbering", minute: 190, prompt: "APP-210: number invoices per account.",
+    steps: [rpc("follow.enroll", { goal: "APP-210 Number invoices per account" }), rpc("follow.register-pr", { repo: "example/app", number: 331, stack: "Invoice numbering" }),
+      msg("#331 is merged: invoices are numbered per account.")] },
+  { key: "dc-missed", project: "app", after: "signoff", title: "Receipt footer", minute: 193, prompt: "APP-211: add the tax footer to receipts.",
+    steps: [rpc("follow.enroll", { goal: "APP-211 Tax footer on receipts" }), rpc("follow.register-pr", { repo: "example/app", number: 332, stack: "Receipt footer" }),
+      msg("#332 is merged: receipts carry the tax footer.")],
+    check: { outcome: "completed", result: "The footer ships on receipts. I didn't declare Done: the printed layout still needs a look on a real receipt printer, which I can't reach from here." } },
+  { key: "dc-blocked", project: "app", after: "signoff", title: "Export retention", minute: 196, prompt: "APP-212: delete exports after 30 days.",
+    steps: [rpc("follow.enroll", { goal: "APP-212 Expire exports after 30 days" }), rpc("follow.register-pr", { repo: "example/app", number: 333, stack: "Export retention" }),
+      msg("#333 is merged: exports expire after 30 days.")],
+    check: { outcome: "blocked", result: "I can't read the production job's logs, so I can't confirm the first expiry ran." } },
+];
+
 /** A fixture agent in workspace `w`. The client's socket can be between reconnects (the crawling clock): that one error is retried for up to 20 s. */
 async function createFixtureAgent(w, title) {
   for (let tries = 0; ; tries++) {
@@ -1241,7 +1261,7 @@ async function seed({ call, home }) {
   if (only.includes("review-mode") || only.includes("pr-link")) await call("follow.save-reviewers", { repo: "example/app", reviewers: [{ login: "ravi", name: "Ravi" }] });
   // reviewers-click: Ravi and Mina review example/app, so each PR's row reads "Add reviewers to #N: Ravi and Mina".
   if (only.includes("reviewers-click")) await call("follow.save-reviewers", { repo: "example/app", reviewers: [{ login: "ravi", name: "Ravi" }, { login: "mina", name: "Mina" }] });
-  const specs = [...WORKSPACES.filter(w => !only.includes("pr-now") || ["audit", "billing"].includes(w.key)).filter(w => !(argv.includes("--rename-fixup-review") || only.includes("local-titles")) || ["audit", "billing"].includes(w.key)), ...(only.includes("needs-you-states") || only.includes("panel-folds") || only.includes("tasks-view") || only.includes("own-answer") || only.includes("optimistic-answers") || (only.includes("keyboard-room") || only.includes("enter-send")) || only.includes("more-context") || only.includes("dismiss") || only.includes("instant-remove") || only.includes("dock-in-view") || only.includes("catch-up") || only.includes("dictation") || PASTE_LIKE(only) ? NEEDS_YOU_STATES : []), ...(only.includes("done-brief") ? DONE_BRIEF : []), ...(only.includes("closed-settled") ? CLOSED_SETTLED_STATES : []), ...(only.includes("pick-notes") || only.includes("optimistic-answers") || only.includes("dock-in-view") || only.includes("catch-up") || only.includes("dictation") ? PICK_NOTES : []), ...(only.includes("review-mode") || only.includes("pr-link") ? REVIEW_MODE_STATES : []), ...(only.includes("sending") ? SENDING_STATES : []), ...(only.includes("merge-click") || only.includes("dismiss") || only.includes("instant-remove") ? MERGE_CLICK_STATES : []), ...(only.includes("reviewers-click") ? REVIEWERS_CLICK_STATES : []), ...(only.includes("pr-scale") ? PR_SCALE_STATES : []), ...(only.includes("batch-churn") ? BATCH_CHURN_STATES : []), ...(only.includes("scheduled-tasks") ? SCHEDULED_STATES : []), ...(only.includes("paged-lists") ? PAGED_STATES : []), ...(only.includes("now-line") ? NOW_LINE_STATES : []), ...(only.includes("peek") ? PEEK_STATES : []), ...(only.includes("steps-md") ? STEPS_MD_STATES : []), ...(only.includes("chat-images") ? CHAT_IMG_STATES : []), ...(only.includes("chat-section") ? RS_STATES : []), ...(only.includes("pr-now") ? PR_NOW_STATES : []), ...(only.includes("question-links") ? QL_STATES : []), ...(only.includes("progress") ? PROGRESS_STATES : []), ...(only.includes("cards") || only.includes("instant-remove") || only.includes("feature-switches") ? CARD_STATES.slice(0, 1) : []), ...(only.includes("agent-card") ? AC_STATES : []), ...(only.includes("md-list") ? MD_LIST_STATES : []), ...(only.includes("who-merges") ? WHO_MERGES_STATES : [])];
+  const specs = [...WORKSPACES.filter(w => !only.includes("pr-now") || ["audit", "billing"].includes(w.key)).filter(w => !(argv.includes("--rename-fixup-review") || only.includes("local-titles")) || ["audit", "billing"].includes(w.key)), ...(only.includes("needs-you-states") || only.includes("panel-folds") || only.includes("tasks-view") || only.includes("own-answer") || only.includes("optimistic-answers") || (only.includes("keyboard-room") || only.includes("enter-send")) || only.includes("more-context") || only.includes("dismiss") || only.includes("instant-remove") || only.includes("dock-in-view") || only.includes("catch-up") || only.includes("dictation") || PASTE_LIKE(only) ? NEEDS_YOU_STATES : []), ...(only.includes("done-brief") ? DONE_BRIEF : []), ...(only.includes("closed-settled") ? CLOSED_SETTLED_STATES : []), ...(only.includes("pick-notes") || only.includes("optimistic-answers") || only.includes("dock-in-view") || only.includes("catch-up") || only.includes("dictation") ? PICK_NOTES : []), ...(only.includes("review-mode") || only.includes("pr-link") ? REVIEW_MODE_STATES : []), ...(only.includes("sending") ? SENDING_STATES : []), ...(only.includes("merge-click") || only.includes("dismiss") || only.includes("instant-remove") ? MERGE_CLICK_STATES : []), ...(only.includes("reviewers-click") ? REVIEWERS_CLICK_STATES : []), ...(only.includes("pr-scale") ? PR_SCALE_STATES : []), ...(only.includes("batch-churn") ? BATCH_CHURN_STATES : []), ...(only.includes("scheduled-tasks") ? SCHEDULED_STATES : []), ...(only.includes("paged-lists") ? PAGED_STATES : []), ...(only.includes("now-line") ? NOW_LINE_STATES : []), ...(only.includes("peek") ? PEEK_STATES : []), ...(only.includes("steps-md") ? STEPS_MD_STATES : []), ...(only.includes("chat-images") ? CHAT_IMG_STATES : []), ...(only.includes("chat-section") ? RS_STATES : []), ...(only.includes("pr-now") ? PR_NOW_STATES : []), ...(only.includes("question-links") ? QL_STATES : []), ...(only.includes("progress") ? PROGRESS_STATES : []), ...(only.includes("cards") || only.includes("instant-remove") || only.includes("feature-switches") ? CARD_STATES.slice(0, 1) : []), ...(only.includes("agent-card") ? AC_STATES : []), ...(only.includes("md-list") ? MD_LIST_STATES : []), ...(only.includes("who-merges") ? WHO_MERGES_STATES : []), ...(only.includes("done-check") ? DONE_CHECK_STATES : [])];
   // Keyboard shots need the answer workspace and the Home fixtures, without unrelated held repair turns.
   if ((only.includes("keyboard-room") || only.includes("enter-send"))) specs.splice(0, specs.length, ...specs.filter(w => ["audit", "billing", "ny-lone"].includes(w.key)));
   if (only.includes("overseer-pane")) specs.splice(0, specs.length, ...specs.filter(w => ["audit", "billing"].includes(w.key)));
@@ -1367,6 +1387,21 @@ async function seed({ call, home }) {
     await call("follow.acknowledge", { agentId: w.agentId, batchId: batch.id, outcome: "blocked", humanOnly: true,
       result: "No change on #262 since the last two messages: 0 unresolved threads. Changes requested is ravi's review from before the fix, which is already in. Needs ravi to re-review or dismiss it; nothing for an agent to fix." });
     await call("follow.refresh", {});
+  }
+  // done-check: the developer asks to finish, and the agent answers without declaring Done (or says it's blocked).
+  for (const spec of specs.filter(s => s.check)) {
+    const w = workspaces.find(x => x.key === spec.key);
+    const find = async () => (await call("follow.list", {})).workspaces.find(x => x.id === w.workspaceId);
+    let batch = null;
+    await until(`${spec.key} Done check`, async () => { await call("follow.refresh", {}); batch = (await find())?.batches.find(b => b.state === "pending"); return !!batch; }, { tries: 120, every: 500 });
+    scripts[`agent:${w.agentId}`] = [msg("Checked what I could."), rpc("follow.needs-you", { kind: "done", ask: "Nothing needed" })];
+    await fs.writeFile(join(home, "fixture-scripts.json"), JSON.stringify(scripts));
+    await call("follow.send", { workspaceId: w.workspaceId, batchId: batch.id });
+    await until(`${spec.key} sent`, async () => (await find())?.batches.find(b => b.id === batch.id)?.state === "sent", { tries: 120, every: 500 });
+    await until(`${spec.key} turn over`, async () => (await client.fetchAgent(w.agentId)).agent?.status === "idle", { tries: 120, every: 500 });
+    await call("follow.acknowledge", { agentId: w.agentId, batchId: batch.id, ...spec.check });
+    await call("follow.refresh", {});
+    await call("follow.inbox-act", { action: "sign_off", agentIds: [w.agentId] }).catch(() => undefined);
   }
   // One item the developer added by hand ("Added by you" in the Linked list).
   const billing = workspaces.find(w => w.key === "billing");
@@ -3246,6 +3281,7 @@ async function shootAll({ shoot, seeded, plugin, home, cli, call }) {
   } });
   if (only.includes("steps-md")) await stepsMarkdownShots({ shoot });
   if (only.includes("md-list")) await mdListShots({ shoot });
+  if (only.includes("done-check")) await doneCheckShots({ shoot });
   if (only.includes("chat-images")) await chatImageShots({ shoot });
   if (only.includes("own-answer")) await ownAnswerShots({ shoot });
   if (only.includes("optimistic-answers")) await optimisticAnswerShots({ shoot });
@@ -6771,6 +6807,38 @@ async function mdListShots({ shoot }) {
       await ready("md-list-panel")(page);
     });
     await shoot(`md-list-phone-${theme}`, PHONE, theme, async page => { await openHome(page); await page.setViewportSize(PHONE); await (await homeRow(page, spec.title)).click(); await ready("md-list-phone")(page); });
+  }
+}
+/**
+ * `--only done-check`: Home's list with Quiet open, and the workspace view of finished work whose Done check is queued
+ * (Ready to finish), answered without Done (Done not declared) and answered blocked (Needs you), desktop and 390x844,
+ * light and dark. Fails when a state's words are missing or the page scrolls sideways.
+ */
+async function doneCheckShots({ shoot }) {
+  const openQuiet = async page => {
+    const fold = page.getByRole("button", { name: /^Quiet, \d+\. (Expand|Collapse)$/i }).filter({ visible: true }).first();
+    await fold.waitFor(); if (await fold.getAttribute("aria-expanded") !== "true") await fold.click(); await page.waitForTimeout(300);
+    const project = page.getByRole("button", { name: /^app, \d+\. Expand$/ }).filter({ visible: true }).first();
+    if (await project.count()) { await project.click(); await page.waitForTimeout(300); }
+  };
+  const noSideways = async (page, name) => { if (await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)) throw new Error(`${name} scrolls sideways`); };
+  const wants = { "dc-ready": [/^Ready to finish$/, /^Ask to finish$/], "dc-missed": [/^Done not declared$/, /^Ask again$/], "dc-blocked": [/^Done not declared$/, /^Ask again$/] };
+  for (const theme of ["light", "dark"]) for (const [device, viewport] of [["desktop", { ...DESKTOP, height: 1000 }], ["phone", PHONE]]) {
+    await shoot(`dc-home-${device}-${theme}`, viewport, theme, async page => {
+      await openHome(page); await page.setViewportSize(viewport); await openQuiet(page);
+      await page.getByText(/Done not declared · The footer ships/).filter({ visible: true }).first().waitFor({ timeout: 60_000 });
+      await page.getByText(/^Ready to finish/).filter({ visible: true }).first().scrollIntoViewIfNeeded();
+      await noSideways(page, `dc-home-${device}`);
+    });
+    for (const spec of DONE_CHECK_STATES) await shoot(`${spec.key}-${device}-${theme}`, viewport, theme, async page => {
+      await openHome(page); await page.setViewportSize(viewport);
+      if (spec.key !== "dc-blocked") await openQuiet(page);
+      const row = await homeRow(page, spec.title); await row.scrollIntoViewIfNeeded(); await row.click();
+      const view = page.locator('[data-testid^="follow-up-view-"]').filter({ visible: true }).first();
+      for (const words of wants[spec.key]) await view.getByText(words).filter({ visible: true }).first().waitFor({ timeout: 60_000 });
+      await page.waitForTimeout(800);
+      await noSideways(page, `${spec.key}-${device}`);
+    });
   }
 }
 /**

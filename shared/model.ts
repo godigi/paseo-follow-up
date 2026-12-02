@@ -359,6 +359,8 @@ export type Blocker = { text: string; owner: BlockerOwner; contrary?: true };
 export type CompletionGate = { blockers: Blocker[]; unconfirmed: string[] };
 /** A completion check is the nudge to declare Done; it never blocks Done itself. */
 export const completionCheck = (b: Pick<Batch, "tasks">): boolean => b.tasks.length > 0 && b.tasks.every(t => t.kind === "completion");
+/** Why a settled Done check didn't end in Done: the agent's acknowledgment, else the last reply of a turn that ended without one. */
+export const undeclaredReason = (b: Pick<Batch, "result" | "reply" | "unacknowledged">): string => b.unacknowledged ? b.reply || b.result : b.result || b.reply || "";
 /** A Done check the agent settled with no Done declared since (a-settled-done-check-is-not-asked-again). */
 export const settledWithoutDone = (b: Pick<Batch, "tasks" | "state" | "undeclared" | "unacknowledged">): boolean =>
   b.state === "completed" && completionCheck(b) && !!(b.undeclared ?? b.unacknowledged);

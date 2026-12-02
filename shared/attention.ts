@@ -2,7 +2,7 @@ import { MERGE_QUEUED_STATUSES as QUEUED, checksState, mergeQueued } from "./pr-
 export { mergeQueued } from "./pr-status";
 import { sendItems } from "./send-words";
 import { githubOffLine } from "./github-setup";
-import { batchView, doneNotDeclared, perSnapshot, stuckLine, unconfirmedRefs } from "./status";
+import { batchView, doneNotDeclared, finishCheck, FINISH_WORD, NOT_DECLARED, perSnapshot, stuckLine, unconfirmedRefs } from "./status";
 import { deliveryStatus } from "./queue";
 import { sentence } from "./errors";
 import { blockedOnDeveloper, completionCheck, liveWorkingTask, statusKnown, summary, type Task, type Status } from "./model";
@@ -173,7 +173,8 @@ function blockerFor(w: Workspace, batchId: string, done: boolean): string | null
 
 type NeedItemBase =
   | { kind: "hold"; key: string; title: string; detail: string }
-  | { kind: "retry"; key: string; batchId: string; title: string; detail: string; exhausted: boolean }
+  /** `check`: the Done check the agent answered blocked, or whose delivery is unconfirmed. Never called a repair. */
+  | { kind: "retry"; key: string; batchId: string; title: string; detail: string; exhausted: boolean; check?: true }
   /** One task that went out NO_PROGRESS_CAP times with no change (Q49): Retry sends that task again; the rest of the queue moves on. */
   | { kind: "capped"; key: string; taskKey: string; title: string; detail: string }
   /**
@@ -328,7 +329,7 @@ function computeAllNeeds(w: Workspace, now: number): NeedItem[] {
   if (w.hold) items.push({ kind: "hold", key: "hold", title: "Follow-up is paused", detail: w.hold });
   // A batch whose review changed, went away or was sent again (Batch.movedOn) isn't stuck: it never shows as failing.
   for (const b of w.batches.filter(b => !recoveryBatch(b) && stuckBatch(b) && !(w.completion && completionCheck(b)))) {
-    items.push({ kind: "retry", key: `retry:${b.id}`, batchId: b.id, exhausted: b.attempts >= 3,
+    items.push({ kind: "retry", key: `retry:${b.id}`, batchId: b.id, exhausted: b.attempts >= 3, ...(completionCheck(b) ? { check: true as const } : {}),
       title: stuckLine(b),
       detail: b.result || (b.state === "uncertain" ? "Delivery wasn't confirmed." : "The main agent reported a blocker.") });
   }
@@ -514,6 +515,9 @@ export type LiveIcon = "spinner" | "sent" | "done" | "paused" | "waiting" | "ale
  */
 export function headerLine(w: Workspace, now = Date.now()): { icon: LiveIcon; text: string; since: string | null } {
   const live = liveLine(w, now);
+  // Say it once: the notice under the header carries the Done check's ask and reason (client/finish-notice.tsx).
+  const done = finishCheck(w, now);
+  if (done && live.text === done.line) return { icon: live.icon, text: done.state === "ready" ? FINISH_WORD : NOT_DECLARED, since: live.since };
   const view = batchView(w, now);
   if (view?.phase !== "queued" || view.kind !== "repairs" || live.text !== view.line) return live;
   const to = w.mainAgentTitle?.trim() || "the main agent";

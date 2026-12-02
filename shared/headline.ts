@@ -222,7 +222,8 @@ export function workspaceHeadline(items: NeedItem[]): Headline | null {
   }
   switch (top.kind) {
     case "hold": return { key: "blocked", label: "On hold", line: top.detail || top.title, source: "workspace" };
-    case "retry": return { key: "blocked", label: "Repairs stuck", line: top.title, source: "workspace" };
+    // A Done check leads with its own words and the agent's reason, never "Repairs".
+    case "retry": return top.check ? { key: "blocked", label: top.title, word: top.title, line: top.detail, source: "workspace" } : { key: "blocked", label: "Repairs stuck", line: top.title, source: "workspace" };
     case "capped": return { key: "blocked", label: "Repair unchanged", line: top.title, source: "workspace" };
     case "person": return { key: "blocked", label: top.review ? "Waits on reviewer" : "Waits on a person", word: top.review ? "Reviewer" : "Person", line: personLine(top), source: "workspace" };
     case "check": return { key: "blocked", label: "Check PR", line: top.title, source: "workspace" };

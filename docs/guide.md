@@ -51,6 +51,11 @@ When a PR's checks fail, it hits a merge conflict or a reviewer leaves comments,
 that made the PR, in one message once it's idle. You're only asked for what's yours to decide, like merging. Works
 with plain GitHub; Graphite is optional.
 
+Once every PR is merged or closed and the tasks are done, the workspace reads **Ready to finish**: a quiet row, not
+something you owe. **Ask to finish** (in the workspace view or the row's menu) asks the agent to check and declare
+Done. If it answers without declaring it, the workspace reads **Done not declared** with the agent's reason, and it
+isn't asked again unless what's finished changes or you press **Ask again**.
+
 Type in Home's search box and an agent that knows all your workspaces passes your question to the one doing the work.
 Optionally, Follow-up orders the list by what your Linear issues, Slack mentions and review requests say matters most.
 

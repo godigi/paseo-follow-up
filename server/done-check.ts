@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { completionCheck, settledWithoutDone, type Batch, type Task, type Workspace } from "../shared/model";
+import { completionCheck, settledWithoutDone, undeclaredReason, type Batch, type Task, type Workspace } from "../shared/model";
 import { conditionId } from "../shared/send-decision";
 import { DONE_ASKS_MAX } from "../shared/status";
 
@@ -18,7 +18,7 @@ export function standingDoneCheck(w: Pick<Workspace, "batches">, check: Task | u
   const id = conditionId(check);
   const b = w.batches.findLast(b => settledWithoutDone(b) && !b.askedAgain && b.tasks.some(t => conditionId(t) === id));
   // What surfaces read goes on the workspace itself: the batch is history, which list copies cut (shared/history.ts).
-  return b ? { batchId: b.id, reason: b.reply || b.result, at: b.settledAt, attempts: b.attempts } : null;
+  return b ? { batchId: b.id, reason: undeclaredReason(b), at: b.settledAt, attempts: b.attempts } : null;
 }
 
 /** Done was declared: every settled Done check is answered, so a Done taken back later never reads as not declared. */
