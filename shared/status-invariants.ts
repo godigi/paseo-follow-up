@@ -88,7 +88,7 @@ export const INVARIANTS: Invariant[] = [
   },
   {
     id: "a-working-agents-actions-wait",
-    why: "An agent part-way through its turn showed in Needs you with Merge, Add reviewers and Send for work that turn was still changing. While the main agent's turn runs, those three wait for it to end; every other item shows (shared/working-gate.ts).",
+    why: "Needs you offered Merge and Add reviewers on work the main agent's turn was still changing. While that turn runs, Merge, Add reviewers and Send wait for it to end; every other item shows (shared/working-gate.ts).",
     check(w, now) {
       const item = needsYou(w, now).find(i => waitsForTurn(w, i));
       return item ? `the main agent's turn runs, yet Needs you holds ${item.key}` : null;

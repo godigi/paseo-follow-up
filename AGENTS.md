@@ -2579,8 +2579,8 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    compaction or a Session Guard pause. It is a view of the workspace's items (`shared/working-gate.ts`), never a write:
    `allNeeds` keeps them, an earlier Dismiss stands, and nothing removes one while it waits. A Send that waits on the
    developer meanwhile stays on the Messages strip, which says why and keeps Send now (invariant 56). The inbox's flags
-   follow their own rules, so a PR-state flag can still put a working agent in Needs you. 2026-12-02: an agent part-way
-   through a review sat in Needs you with actions on work its turn was still changing. Guarded by
+   follow their own rules, so a PR-state flag can still put a working agent in Needs you. Before, Merge and Add reviewers
+   never read whether the main agent was in a turn. Guarded by
    `tests/working-agent.test.ts`, `tests/working-agent-worker.test.ts` and `INVARIANTS`
    ([docs/needs-you.md](docs/needs-you.md)).
 
