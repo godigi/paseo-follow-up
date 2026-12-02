@@ -40,7 +40,15 @@ const agent = (patch: Partial<AgentInfo> & { id: string }): AgentInfo => ({ work
 async function inboxFor(t: { after: (fn: () => unknown) => void }, agents: AgentInfo[], tail: unknown[] = []) {
   const dir = await tempDir(t, "archived-asks-");
   const directory: Directory = { agents: async () => agents, workspaces: async () => [], agent: async id => agents.find(a => a.id === id) ?? null, tail: async () => tail, clearAttention: async () => {} };
-  const inbox = testStore(Inbox, dir, { enabled: async () => ({ enable_inbox: true, enable_inbox_pr_closed: true }), directory, sources: { ledger: async () => [], defer: async () => false, session: async () => false, schedule: async () => false }, guard: async () => null, graceMs: 5, settleMs: 0, now: () => Date.parse(at(5)) });
+  const inbox = testStore(Inbox, dir, {
+    enabled: async () => ({ enable_inbox: true, enable_inbox_pr_closed: true }), directory,
+    sources: { ledger: async () => [], defer: async () => false, session: async () => false, schedule: async () => false },
+    guard: async () => null, graceMs: 5, now: () => Date.parse(at(5)),
+    briefs: {
+      async call() { return { at: Date.parse(at(5)), turnId: "t2", call: { kind: "action", ask: "Confirm the export format" } }; },
+      async pr() { return null; }, async sink() {},
+    },
+  });
   await inbox.store.mutate(s => { s.importedAt = T0; s.lastSeen = at(1); s.primedAt = T0; s.notifiedAt = T0; });
   return inbox;
 }

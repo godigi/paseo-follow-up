@@ -1,3 +1,4 @@
+import { parsePrRef } from "./check-watch";
 import { CHECKS_NOT_STARTED, checksState } from "./pr-status";
 import { prLink } from "./presentation";
 import { z } from "zod";
@@ -72,6 +73,8 @@ export const briefSchema = z.object({
   facts: z.array(briefFactSchema).default([]),
   /** The PR whose state `facts` shows: one the brief references (its review's PR or a PR it links). Null: no PR facts. */
   factsPr: z.string().nullable().default(null),
+  /** PR subjects that were live at the call; separate from the facts still available at turn end. */
+  expiryPrs: z.array(z.string()).optional(),
   links: z.array(briefLinkSchema).default([]),
   moves: z.array(briefMoveSchema).default([]),
   /** What the agent stated with needs_you when a blocking state took the headline (§5.2 rule 1). */
@@ -124,7 +127,7 @@ export type NeedsYouCall = {
 /** What the bridge records after a valid call; the turn end reads the newest one for the turn. */
 export type NeedsYouRecord = { at: number; turnId: string | null; call: NeedsYouCall; questionIds?: string[];
   /** The questions this call created (the rest it pointed at or matched). Only these are replaced by a later call in the same turn. */
-  createdIds?: string[] };
+  createdIds?: string[]; expiryPrs?: string[] };
 
 
 /**
@@ -187,7 +190,7 @@ export type BriefSources = {
   /** S6 extraction is out of scope (Phase 2); kept so the precedence reads like the design. */
   extracted?: null;
 };
-export type BriefContent = Pick<Brief, "source" | "kind" | "ask" | "slim" | "decisions" | "context" | "mono" | "facts" | "factsPr" | "links" | "moves" | "also" | "sourceLine">;
+export type BriefContent = Pick<Brief, "source" | "kind" | "ask" | "slim" | "decisions" | "context" | "mono" | "facts" | "factsPr" | "expiryPrs" | "links" | "moves" | "also" | "sourceLine">;
 
 const line = (text: string, max = 140) => { const t = text.replace(/\s+/g, " ").trim(); return t.length > max ? `${t.slice(0, max - 1)}…` : t; };
 const letter = (i: number) => String.fromCharCode(65 + i);
@@ -202,19 +205,43 @@ function fromAgent(call: NeedsYouCall): Pick<BriefContent, "kind" | "ask" | "dec
   };
 }
 
-/**
- * The PR a brief is about, or null. A brief that links PRs is about the first one Follow-up can read (never the lead PR
- * instead); a review that links none is about the agent's own PR. Anything else is about no PR: an Action to rotate a
- * key shows no CI state just because a PR is in flight (`brief-pr-facts-referenced`).
- */
-function subjectPr(s: BriefSources, kind: BriefContent["kind"], links: { pr: string | null }[]): PrState | null {
-  const linked = links.flatMap(l => l.pr ? [l.pr] : []);
-  if (linked.length) {
-    const known = [...(s.prs ?? []), ...(s.pr ? [s.pr] : [])];
-    for (const key of linked) { const p = known.find(p => p.key === key); if (p) return p; }
-    return null;
+type AskLink = { pr?: string | null; url?: string | null };
+
+/** An unknown URL may refer to something outside Follow-up. It cannot prove the whole ask is over. */
+function linkedPrKeys(links: readonly AskLink[]): (string | null)[] {
+  return links.flatMap(({ pr, url }) => {
+    if (pr) return [pr.toLowerCase()];
+    if (!url) return [];
+    const graphite = /^https:\/\/app\.graphite\.com\/github\/pr\/([\w.-]+\/[\w.-]+)\/(\d+)(?:[/?#]|$)/i.exec(url);
+    if (graphite) return [`${graphite[1].toLowerCase()}#${Number(graphite[2])}`];
+    const ref = /^https?:\/\/(?:www\.)?github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+(?:[/?#]|$)/i.test(url) ? parsePrRef(url) : null;
+    return [ref?.forge === "github" && ref.repo ? `${ref.repo.toLowerCase()}#${ref.number}` : null];
+  });
+}
+
+/** Keep the implicit own PR only for a review without explicit links. */
+function subjectPr(s: BriefSources, kind: BriefContent["kind"], links: readonly AskLink[]): PrState | null {
+  if (!links.length) return kind === "review" ? s.pr ?? null : null;
+  const known = [...(s.prs ?? []), ...(s.pr ? [s.pr] : [])];
+  for (const key of linkedPrKeys(links)) {
+    const match = known.find(p => p.key.toLowerCase() === key);
+    if (match) return match;
   }
-  return kind === "review" ? s.pr ?? null : null;
+  return null;
+}
+
+/** Capture eligibility at the tool call, before a merge can race the turn end. */
+export function askExpiryPrs(call: NeedsYouCall, w: Pick<Workspace, "prs" | "mainAgentId"> | undefined, agentId: string): string[] {
+  if (!w || (call.kind !== "action" && call.kind !== "review")) return [];
+  if (!call.links?.length) {
+    const own = call.kind === "review" ? prState(w, agentId) : null;
+    return own ? [own.key.toLowerCase()] : [];
+  }
+  const keys = linkedPrKeys(call.links);
+  if (!keys.length || keys.includes(null)) return [];
+  const registered = w.prs.filter(p => keys.includes(p.key.toLowerCase()));
+  if (!keys.every(key => registered.some(p => p.key.toLowerCase() === key))) return [];
+  return registered.some(p => !p.error && p.snapshot?.complete && p.snapshot.state === "OPEN") ? [...new Set(keys as string[])] : [];
 }
 
 /**
@@ -402,7 +429,9 @@ export type BriefEvent =
   /** Every question the brief points at is settled, by any path (briefQuestionsEvent): an answer, or null if withdrawn. */
   | { type: "questions"; answers: Record<string, { choice: string; words: string | null } | null>; /** Every unanswered one was dismissed by the developer. */ dismissed?: boolean }
   /** The PR facts a Follow-up card reported no longer hold (shared/inbox.ts FACT_REASONS): its card of these kinds closes. */
-  | { type: "fact_ended"; kinds: BriefKind[] };
+  | { type: "fact_ended"; kinds: BriefKind[] }
+  /** The pull requests the agent's own ask was about are over (askExpired): that card, by id, closes as history. */
+  | { type: "ask_ended"; briefId: string };
 
 /** A bare letter, or an option's label, as the developer's message counts as picking it (§2 Keyboard). */
 export function matchOption(b: Pick<Brief, "decisions">, text: string | null): { decision: BriefDecision; letter: string } | null {
@@ -490,10 +519,25 @@ export function briefStep(prev: Brief | null, event: BriefEvent, now: string): {
       // Only Follow-up's own PR card: an agent's ask, or a card with questions, waits for the developer.
       if (prev?.state !== "open" || prev.source !== "followup" || prev.questionIds.length || !event.kinds.includes(prev.kind)) return keep;
       { const b = collapse(prev, "superseded", RESOLVED.factEnded); return { brief: b, appends: [b] }; }
+    case "ask_ended":
+      if (prev?.state !== "open" || prev.id !== event.briefId) return keep;
+      { const b = collapse(prev, "superseded", RESOLVED.factEnded); return { brief: b, appends: [b] }; }
     case "facts":
       if (prev?.state !== "open" || prev.factsPr !== event.prKey || JSON.stringify(prev.facts) === JSON.stringify(event.facts.slice(0, 3))) return keep;
       { const b = { ...prev, facts: event.facts.slice(0, 3) }; return { brief: b, appends: [b] }; }
   }
+}
+
+/** Only a review or action about known, ended PRs can expire. Tracked questions settle separately. */
+export function askExpired(b: Pick<Brief, "state" | "source" | "kind" | "questionIds" | "factsPr" | "links" | "expiryPrs"> | null | undefined, ended: ReadonlySet<string>): boolean {
+  if (b?.state !== "open" || b.source !== "agent" || (b.kind !== "review" && b.kind !== "action") || b.questionIds.length) return false;
+  if (b.expiryPrs) return b.expiryPrs.length > 0 && b.expiryPrs.every(key => ended.has(key));
+  // Legacy cards can prove the ask had an open subject only if their saved facts actually belong to a referenced PR.
+  const subject = b.factsPr?.toLowerCase();
+  if (!subject) return false;
+  if (!b.links.length) return b.kind === "review" && ended.has(subject);
+  const keys = linkedPrKeys(b.links);
+  return keys.includes(subject) && keys.every(key => key !== null && ended.has(key));
 }
 
 /** A pick on a decision: one of its letters, or Something else with words. The server and the lifecycle share it. */

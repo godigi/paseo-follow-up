@@ -22,7 +22,7 @@ import { browserStatusRpc, controlRpc, inboxBriefRpc, sendRpc } from "../shared/
 import { needsYou, workspaceSnoozed } from "../shared/attention";
 import { briefAsks, briefCardShown, liveBrief } from "../shared/brief";
 import { briefPane, followUpLog, lastWorkdayEnd, nextNeeds, paneButtons, prChipSpoken, sameText, sinceLabel, type HomeGroupId, type HomeModel, type LogLine, type Workstream } from "../shared/home";
-import { age, backLabel, snoozeUntil, type InboxRow } from "../shared/inbox";
+import { age, backLabel, sectionOf, snoozeUntil, type InboxRow } from "../shared/inbox";
 import { errorText } from "../shared/errors";
 import { prLinksByNumber } from "../shared/presentation";
 import { BriefCard, type BriefDeps } from "./brief";
@@ -1027,7 +1027,7 @@ function LogView({ theme, compact, sources, onHome, onOpen }: { theme: Theme; co
   const [days, setDays] = useState(0);
   const since = useMemo(() => days ? Date.now() - days * 86_400_000 : lastWorkdayEnd(Date.now()), [days]);
   const lines = useMemo(() => followUpLog(sources.live.all(), since), [version, since, sources.live]);
-  const needs = sources.inbox.rows().filter(r => r.needs && !r.snooze).length;
+  const needs = sources.inbox.rows().filter(r => sectionOf(r, Date.now()) === "needs").length;
   // A week of a busy host is hundreds of lines: pages (client/paged-list.tsx), a new window starts at page 1.
   const page = usePagedList({ items: lines, resetKey: String(days), theme, compact, noun: "lines" });
   return <ScrollView style={{ flex: 1, backgroundColor: c.surface0 }} contentContainerStyle={{ padding: compact ? 16 : 28, gap: 12, maxWidth: 820, width: "100%", alignSelf: "center" }}>

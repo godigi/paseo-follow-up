@@ -2549,6 +2549,22 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    and maintainers can merge. Guarded by `tests/who-merges.test.ts`, `tests/pr-workflow.test.ts` and `INVARIANTS`
    ([docs/prs.md](docs/prs.md#who-merges)).
 
+210. **Needs you holds only live asks** (`an-ask-expires-with-its-pr`, `a-merge-notice-is-never-an-ask`,
+   `a-plain-finish-is-never-an-ask`).
+   - A review or action expires when every PR it references by key or URL is known to have merged or closed.
+     `askExpiryPrs` captures the eligible subjects when the agent calls `needs_you`, so a merge before turn end
+     still counts. An open, unread or unregistered PR keeps the ask. A review with any explicit link never borrows
+     the agent's own PR. Decisions and tracked questions follow their own lifecycle.
+   - Standalone PR notices stay on the pill and can be signed off there. They contribute no Needs-you count,
+     Catch up card, or Sign off & next target. Live workspace items still get their own Home row while an agent runs.
+     With nobody to suggest as a reviewer, the headline uses the agent's ask.
+   - A completed turn with no stated ask does not flag. First import keeps known permissions and errors.
+     The worker clears legacy inferred finish reasons on upgrade. A saved real ask can be recovered after a missed
+     start or end, and a later `done`, including a dismissed ask rewritten as `done`, leaves earlier real asks open (F7).
+
+   Guarded by `tests/ask-expires-with-pr.test.ts`, `tests/merge-notice-and-done.test.ts`, `tests/brief.test.ts`,
+   `tests/inbox.test.ts` and `INVARIANTS` ([docs/needs-you.md](docs/needs-you.md)).
+
 ## Bugs
 
 Every bug is fixed for its whole class:

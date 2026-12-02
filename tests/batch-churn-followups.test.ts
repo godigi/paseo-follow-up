@@ -1,3 +1,4 @@
+import { pickBrief } from "../shared/brief";
 import { testStore, rm, tempDir } from "./support/store-temp-dir";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -30,17 +31,24 @@ async function inboxFor(t: { after(fn: () => unknown): void }, status: () => str
     async clearAttention() {},
   };
   const none: Sources = { ledger: async () => [], defer: async () => false, session: async () => false, schedule: async () => false };
-  const inbox = testStore(Inbox, dir, { enabled: async () => ({ enable_inbox: true, enable_inbox_pr_closed: true }), directory, sources: none, guard: async () => null, graceMs: 5, now: () => Date.parse(at(minute)) });
+  const inbox = testStore(Inbox, dir, { enabled: async () => ({ enable_inbox: true, enable_inbox_pr_closed: true }), directory, sources: none, guard: async () => null, briefs: { async call() { return null; }, async pr() { return null; }, async sink() {} }, now: () => Date.parse(at(minute)) });
   await inbox.store.mutate(s => { s.importedAt = T0; s.lastSeen = at(0); s.primedAt = T0; s.notifiedAt = T0; });
   return { inbox, tick: (m: number) => { minute = m; }, row: async () => { await (inbox as unknown as { refreshDirectory(): Promise<void> }).refreshDirectory(); return (await inbox.list()).rows.find(r => r.agentId === "a1")!; } };
 }
 
-test("a-running-agent-is-not-finished: Follow-up's message starts the next turn, and the last turn's finish that asked nothing leaves Needs you", async t => {
+async function seedOldFinish(inbox: Inbox) {
+  await inbox.apply([{
+    agentId: "a1", event: { type: "turn_end", outcome: "completed", detail: "Finished" },
+    brief: (_prev, next) => ({ type: "create", id: "brief:t1", turnId: "t1", content: pickBrief({}), flagged: true, seq: next.seq }),
+  }]);
+}
+
+test("a-running-agent-is-not-finished: a legacy plain finish stays out of Needs you before and during the next turn", async t => {
   let status = "idle";
   const f = await inboxFor(t, () => status);
-  await f.inbox.turnEnded({ id: "a1", workspaceId: "w1" }, { kind: "completed" }, "t1");
+  await seedOldFinish(f.inbox);
   const finished = await f.row();
-  assert.equal(sectionOf(finished, Date.parse(at(2))), "needs", "an idle agent's finish is news");
+  assert.equal(sectionOf(finished, Date.parse(at(2))), null);
   assert.ok(!finished.brief || finished.brief.source === "none", "and it asked nothing");
 
   // Follow-up's repair goes out and the agent starts working on it.
@@ -55,10 +63,10 @@ test("a-running-agent-is-not-finished: Follow-up's message starts the next turn,
   assert.equal(home.byKey.get("agent:a1")?.group, "running", "it reads as working");
   assert.deepEqual(runningFinishViolations([working]), []);
 
-  // The turn ends: its own finish flags again.
+  // The next plain finish stays quiet.
   f.tick(9); status = "idle";
   await f.inbox.turnEnded({ id: "a1", workspaceId: "w1" }, { kind: "completed" }, "t2");
-  assert.equal(sectionOf(await f.row(), Date.parse(at(10))), "needs");
+  assert.equal(sectionOf(await f.row(), Date.parse(at(10))), null);
 });
 
 test("a-running-agent-is-not-finished: after a worker restart mid-turn, the turn's prompt stands in for its unrecorded start", async t => {
@@ -66,16 +74,17 @@ test("a-running-agent-is-not-finished: after a worker restart mid-turn, the turn
   // worker had no turn start for it, so Home listed the running workspace in Needs you as finished again.
   let status = "idle"; let prompt: string | null = null;
   const f = await inboxFor(t, () => status, () => prompt);
-  await f.inbox.turnEnded({ id: "a1", workspaceId: "w1" }, { kind: "completed" }, "t1");
+  await seedOldFinish(f.inbox);
   // Follow-up's message (a user message to Paseo) starts the next turn, but this worker never sees turn_started.
   f.tick(5); status = "running"; prompt = at(4);
   const working = await f.row();
   assert.equal(working.turnStartedAt, at(4), "the prompt that started the turn is its start");
   assert.equal(working.needs, null, "a running agent is not 'Finished'");
   assert.deepEqual(runningFinishViolations([working]), []);
-  // A prompt older than the finish (a turn Paseo started on its own) says nothing about it: the finish stands.
+  // An older prompt can leave the fallback card visible in chat history, without reviving its flag.
   prompt = at(0);
-  assert.equal((await f.row()).needs?.reasons[0]?.reason, "finished");
+  assert.equal((await f.row()).needs, null);
+  assert.equal((await f.row()).brief?.source, "none");
 });
 
 test("a-running-agent-is-not-finished: a finish that asks something, or has an open question, still stands while the agent works", () => {
@@ -88,9 +97,9 @@ test("a-running-agent-is-not-finished: a finish that asks something, or has an o
   assert.equal(liveFlag("running", needs, noAsk, at(5)).needs, null, "no ask: outlived");
   assert.equal(liveFlag("running", needs, noAsk, at(5)).brief, null, "its card too");
   assert.deepEqual(liveFlag("running", needs, ask, at(5)).brief, ask, "a real ask's card stays");
-  assert.deepEqual(liveFlag("running", needs, noAsk, at(0)).needs, needs, "a finish newer than the turn start is this turn's");
-  assert.deepEqual(liveFlag("running", needs, noAsk, null).needs, needs, "without a known turn start nothing is dropped");
-  assert.deepEqual(liveFlag("idle", needs, noAsk, at(5)).needs, needs, "an idle agent keeps it");
+  assert.deepEqual(liveFlag("running", needs, noAsk, at(0)).needs, null, "a newer fallback still asks nothing");
+  assert.deepEqual(liveFlag("running", needs, noAsk, null).needs, null, "a fallback needs no turn start to stay quiet");
+  assert.deepEqual(liveFlag("idle", needs, noAsk, at(5)).needs, null, "an idle agent stays quiet");
 });
 
 test("a-running-agent-is-not-finished: the invariant catches a running row that still flags an outlived finish", () => {

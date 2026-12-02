@@ -9,8 +9,9 @@ import { mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { briefStep, collapsedLine, nothingNeededLine, extrasFit, isTight, FALLBACK_ASK, matchOption, pickBrief, prState, validateNeedsYou, type Brief, type BriefContent, type NeedsYouCall, type NeedsYouRecord, type PrState } from "../shared/brief";
+import { newEntry, type Entry } from "../shared/inbox";
 import { classify, type Sources } from "../server/inbox-classifier";
-import { briefShare, finishIsQuiet, Inbox, type AgentInfo, type Directory, type GuardPause } from "../server/inbox";
+import { briefShare, Inbox, type AgentInfo, type Directory, type GuardPause } from "../server/inbox";
 import { pr, snapshot, workspace } from "./fixtures";
 import { shipped } from "./support/shipped";
 import { needsYouInstruction as NEEDS_YOU_INSTRUCTION, nudgeReason as NEEDS_YOU_NUDGE } from "../shared/agent-text.mjs";
@@ -218,7 +219,7 @@ async function service(agents: AgentInfo[], o: { tails?: Record<string, unknown[
   const inbox: Inbox = testStore(Inbox, dir, {
     enabled: async () => ({ enable_inbox: true, enable_inbox_pr_closed: true }), directory,
     sources: { ledger: o.ledger ?? (async () => (await inbox.store.snapshot()).ledger), defer: async () => false, session: async () => false, schedule: async () => false },
-    guard: async () => o.pauses ?? null, graceMs: 5, permissionSettleMs: o.settleMs ?? 30_000, settleMs: 40, settleStepMs: 5, now: () => now(),
+    guard: async () => o.pauses ?? null, graceMs: 5, permissionSettleMs: o.settleMs ?? 30_000, now: () => now(),
     briefs: { async sink(agentId, brief) { appended.push({ agentId, brief }); }, async call(id) { if (o.callDelay) await new Promise(r => setTimeout(r, o.callDelay)); return o.calls?.[id] ?? null; }, async pr(_id, event) { return o.pr ? { ...o.pr, event: event ?? null } : null; }, async prs() { return o.prs ?? (o.pr ? [o.pr] : []); } },
   });
   await inbox.store.mutate(s => { s.importedAt = T0; s.lastSeen = at(0); s.primedAt = T0; s.notifiedAt = T0; });
@@ -238,12 +239,13 @@ test("§6 turn completed and flagged: a brief from needs_you, and the inbox deta
   assert.deepEqual((await s.inbox.store.snapshot()).briefOrigins.map(o => o.origin), ["tool"]);
   await s.done();
 });
-test("§6 turn completed without needs_you: the honest fallback, recorded as fallback; a call from an earlier turn is ignored", async () => {
+test("§6 a turn without needs_you adds no flag or brief; a call from an earlier turn is ignored", async () => {
   const s = await service([agent({ id: "main" })], { calls: { main: { at: Date.parse(T0) - 3_600_000, turnId: "t0", call: decision } } });
   await s.inbox.turnStarted(main, "t1");
   await s.inbox.turnEnded(main, { kind: "completed" }, "t1");
-  assert.equal((await s.entry()).brief?.source, "none");
-  assert.deepEqual(briefShare(await s.inbox.store.snapshot(), Date.parse(at(1))), { days: 7, total: 1, tool: 0, structured: 0, extraction: 0, fallback: 1 });
+  const e = await s.entry();
+  assert.equal(e.needs, null); assert.equal(e.brief ?? null, null);
+  assert.equal(briefShare(await s.inbox.store.snapshot(), Date.parse(at(1))).total, 0);
   await s.done();
 });
 test("§6 plugin reloaded mid-turn: the turn start is lost, but a needs_you made after the previous brief still counts", async () => {
@@ -254,6 +256,35 @@ test("§6 plugin reloaded mid-turn: the turn start is lost, but a needs_you made
   assert.equal(e.brief?.source, "agent"); assert.equal(e.brief?.ask, decision.ask);
   await s.done();
 });
+test("a missed turn start still delivers the first persisted ask without a turn ID", async () => {
+  const call = { ask: "Log in to publish the export", kind: "action" as const };
+  const s = await service([agent({ id: "main", lastUserMessageAt: at(0) })], {
+    calls: { main: { at: Date.parse(at(1)), turnId: null, call } },
+  });
+  await s.inbox.turnEnded(main, { kind: "completed" }, "t1");
+  assert.equal((await s.entry()).brief?.ask, call.ask);
+  assert.equal((await s.entry()).brief?.id, `brief:${Date.parse(at(1))}`, "uses the identity returned by the tool");
+  assert.equal((await s.inbox.list()).rows[0]?.brief?.ask, call.ask);
+  await s.done();
+});
+
+test("startup recovers a persisted ask whose end was missed exactly once", async () => {
+  const call = { ask: "Log in to publish the export", kind: "action" as const };
+  const s = await service([agent({ id: "main", lastUserMessageAt: at(0) }), agent({ id: "past", lastUserMessageAt: at(3) })], {
+    calls: { main: { at: Date.parse(at(1)), turnId: null, call }, past: { at: Date.parse(at(1)), turnId: "t1", call } },
+    now: () => Date.parse(at(4)),
+  });
+  await s.inbox.start();
+  assert.equal((await s.entry()).brief?.ask, call.ask);
+  assert.deepEqual((await s.inbox.list()).rows.map(r => r.agentId), ["main"]);
+  await s.inbox.start();
+  assert.equal(s.appended.length, 1, "the same saved call does not append a second brief");
+  await s.inbox.act({ action: "sign_off", agentIds: ["main"] });
+  await s.inbox.start();
+  assert.equal((await s.entry()).needs, null, "the record does not revive the signed-off ask");
+  await s.done();
+});
+
 test("§6 turn completed but not flagged (muted turn): an unflagged brief only if the agent stated one", async () => {
   for (const stated of [true, false]) {
     const s = await service([agent({ id: "main" })], { calls: stated ? { main: { at: Date.parse(at(1)), turnId: "t1", call: decision } } : {} });
@@ -595,8 +626,9 @@ test("F7 (1): a turn ending with needs_you kind=done doesn't flag: no inbox flag
   assert.equal((await s.inbox.list()).rows.find(r => r.agentId === "main")?.needs ?? null, null);
   await s.done();
 });
-test("F7 (1): an older open flag and its card stay when a later turn says nothing is needed", async () => {
-  const s = await service([agent({ id: "main" })], { calls: { main: { at: Date.parse(at(1)), turnId: "t1", call: decision } } });
+test("F7 (1): an older card over tracked questions and its flag stay when a later turn says nothing is needed", async () => {
+  // An agent's own ask with no tracked question is withdrawn by its done (a-done-withdraws-the-older-ask).
+  const s = await service([agent({ id: "main" })], { calls: { main: { at: Date.parse(at(1)), turnId: "t1", call: decision, questionIds: ["Q20"] } } });
   await s.inbox.turnStarted(main, "t1");
   await s.inbox.turnEnded(main, { kind: "completed" }, "t1");
   const before = await s.entry();
@@ -618,35 +650,24 @@ test("F7 (2): while Paseo shows the agent running, a plain finish adds nothing",
   assert.equal(e.needs, null); assert.equal(e.brief ?? null, null);
   await s.done();
 });
-test("F7 (2b): Paseo still says running at the turn-end instant, then goes idle: the finish flags", async () => {
-  const agents = [agent({ id: "main", status: "running" })];
-  const s = await service(agents);
-  await s.inbox.turnStarted(main, "t1");
-  setTimeout(() => { agents[0] = { ...agents[0], status: "idle" }; }, 10);
-  await s.inbox.turnEnded(main, { kind: "completed" }, "t1");
-  const e = await s.entry();
-  assert.deepEqual(e.needs?.reasons.map(r => r.reason), ["finished"]);
-  await s.done();
-});
-test("F7 (3): a turn without needs_you on an idle agent still flags as finished", async () => {
-  const s = await service([agent({ id: "main", status: "idle" })]);
+test("a plain idle finish doesn't appear in the inbox or create a fallback brief", async () => {
+  const s = await service([agent({ id: "main", status: "idle" })], { tails: { main: [{ type: "assistant_message", text: "Finished the export." }] } });
   await s.inbox.turnStarted(main, "t1");
   await s.inbox.turnEnded(main, { kind: "completed" }, "t1");
   const e = await s.entry();
-  assert.deepEqual(e.needs?.reasons.map(r => r.reason), ["finished"]);
-  assert.equal(e.brief?.source, "none");
+  assert.equal(e.needs, null);
+  assert.equal(e.brief ?? null, null);
+  assert.deepEqual((await s.inbox.list()).rows, []);
   await s.done();
 });
 test("newest-brief-decides: an agent's done resolves its older \"No ask stated\" finish, flag and card", async () => {
   // beta.4 live: turn -47 ended without needs_you (source none, "No ask stated"); turns -48..-63 each said kind=done,
   // and the stale card stayed the row's open, flagged ask for hours.
   const s = await service([agent({ id: "main", status: "idle" })]);
-  await s.inbox.turnStarted(main, "t1");
-  await s.inbox.turnEnded(main, { kind: "completed" }, "t1");
-  const stored = await s.entry();
-  assert.deepEqual(stored.needs?.reasons.map(r => r.reason), ["finished"]); assert.equal(stored.brief?.source, "none");
+  const before: Entry = { ...newEntry("main"), brief: open("brief:t1", pickBrief({})), needs: {
+    since: at(1), reasons: [{ reason: "finished" as const, at: at(1), detail: "Finished", dedupeKey: "finished" }],
+  } };
   // A PR flag raised meanwhile is its own fact and stays.
-  const before = structuredClone(stored);
   before.needs!.reasons.push({ reason: "pr_merged", at: at(2), detail: "#240 merged", dedupeKey: "pr_merged" });
   const later = await service([agent({ id: "main", status: "idle" })], { calls: { main: { at: Date.parse(at(3)), turnId: "t2", call: doneCall } } });
   await later.inbox.store.mutate(st => { st.entries.main = before; });
@@ -662,14 +683,6 @@ test("newest-brief-decides: an agent's done resolves its older \"No ask stated\"
   await alone.inbox.turnEnded(main, { kind: "completed" }, "t2");
   assert.equal((await alone.entry()).needs, null);
   await s.done(); await later.done(); await alone.done();
-});
-test("F7: finishIsQuiet covers done, running and the unknown case", () => {
-  assert.equal(finishIsQuiet("done", "idle"), true);
-  assert.equal(finishIsQuiet("done", "running"), true);
-  assert.equal(finishIsQuiet(null, "running"), true);
-  assert.equal(finishIsQuiet(null, "idle"), false, "nothing stated: we don't know, so it flags");
-  assert.equal(finishIsQuiet("decision", "running"), false, "an ask still flags while background work runs");
-  assert.equal(finishIsQuiet(null, null), false);
 });
 test("F7 (4): the nudge and the tool say kind=done won't flag", () => {
   assert.match(NEEDS_YOU_NUDGE, /won't flag/); assert.match(NEEDS_YOU_INSTRUCTION, /won't flag/);

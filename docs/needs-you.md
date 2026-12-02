@@ -5,6 +5,10 @@
 - **One flag per root agent.** It clears only when the developer signs it off or writes to the agent, or when another
   agent signs it off on the developer's behalf (`sign_off`, which counts as a sign-off, not as writing). Opening a
   workspace, reading it, or Paseo's unread dot never clears it, and an agent can't clear its own flag.
+- **A plain finish adds no ask** (`a-plain-finish-is-never-an-ask`, AGENTS.md invariant 210). A completed turn without
+  `needs_you` stays in chat and adds no Needs-you flag. Paseo's unread completion marker alone adds none on first import
+  or restart. The worker clears inferred finish flags from older imports. A stored "No ask stated" card contributes no finish flag. Other reasons and unanswered asks keep their own
+  lifecycle.
 - **Run state is the last turn's, not an outside fact.** `error` and `paused` (`RUN_STATE_REASONS`) describe the
   agent's last turn, so a newer turn start from anyone (the developer, another agent, the host resuming it) drops
   them, along with an open card that only reported them (`briefStep` `turn_start`, unless it has open questions). A
@@ -21,6 +25,12 @@
   no reviewers, in a repository someone is set up to review, that the developer merges (`developerMerges`: not the
   agent, and not the repository's maintainers). Invariants `outside-fact-is-live` (`factFlagViolations`),
   `agent-merges-asks-nothing` and `a-pr-you-cant-merge-never-asks-you`.
+- **An agent's ask expires with its PR** (`an-ask-expires-with-its-pr`, AGENTS.md invariant 210). The worker records
+  the eligible PR subjects of a review or action at the `needs_you` call (`askExpiryPrs`), including recognized
+  PR URLs. Once every referenced PR is known merged or closed, `ask_ended` closes the card as
+  "No longer needed · the PR moved on" and withdraws the finish that carried it. An unread or unregistered PR
+  keeps the ask open. A link-free review can use the agent's open PR as its subject. An explicit link takes
+  precedence. Tracked questions and decisions follow their own lifecycle.
 - **In-flight work reads as waiting.** A PR registered with `agentMerges`, or any PR in a No review repository
   (`agentMerges(pr)`, [review mode](prs.md#review-mode)), is the agent's own merge, so it asks the developer for
   neither reviewers nor a merge. A PR in a repository where the developer's GitHub access is below write waits on that
@@ -29,7 +39,7 @@
   `in-flight-reads-waiting`; `tests/in-flight-status.test.ts` enumerates every in-flight signal.
 - **Background work is running (Paseo 0.16).** An agent that started a shell or task and ended its turn reports
   `backgroundWork.count > 0`. The inbox's directory reads it as running (`liveStatus` in `shared/agent-load.ts`), so a
-  plain finish doesn't flag (F7's settle sees "running"), its row sits in Working with `backgroundWork`, and
+  plain finish adds no flag. Its row sits in Working with `backgroundWork`, and
   `liveFlag` hides an older "finished" until the work ends (shown again after, not erased). Invariant
   `background-work-is-running` in `rowViolations`. On 0.15 the field is absent and nothing changes.
 - **An archived row reopens on live activity** (invariant 111, `shared/reopen.ts`). Archiving an agent or its
@@ -63,6 +73,12 @@
   headlines over it (`an-ask-outranks-a-pr-flag`, `FYI_KEYS` in `shared/headline.ts`), and the pill's popover then leads
   with that ask, Sign off below it as a secondary button. Undo covers the last sign-off or Later: a Later's undo puts back the snooze it replaced, unless a flag broke
   that snooze since. The Undo bar and the pill say which one it was ("Signed off", "Later · until 09:00").
+- **A merge notice is never an ask** (`a-merge-notice-is-never-an-ask`, AGENTS.md invariant 210). A row flagged only
+  for merged or closed PRs, with nothing asked beside it, is in the `notice` section (`onlyNotices`, `sectionOf`), not
+  Needs you: no Home row of its own, no count, no Catch up card, not what Sign off & next opens, and `inbox_list`
+  reads it as not flagged. The workspace's own row speaks (Quiet, or Needs you for its own items). The pill still
+  shows it with Sign off (headlined by the workspace's own item when there is one), and it still wakes a "until this PR
+  merges" snooze.
 - **A PR flag fires once per transition** (`a-pr-flag-fires-once-per-transition`). Each entry keeps, per tracked
   PR, the state every PR flag kind last notified (`notified`: `end` MERGED/CLOSED, `checks` and `conflict` the head,
   `threads` the thread ids, `reviewers`), read and written through `prNotice`, `notifiedBefore` and `markNotified` in
@@ -483,12 +499,14 @@ card beside a question list.
   `shared/brief.ts`); beside a question or an answer waiting to be sent it would say there's nothing to do.
   The flag's headline (`flagHeadline`: Home row, sidebar row, pill) follows the same rule: such a brief supplies the
   line only where its card would draw and only for the finish it came with. Beside drawn items the top item is the
-  line; for another flag the flag's own fact is (a merged PR's title), never "Merged · No ask stated".
+  line; for another flag the flag's own fact is (a merged PR's title, when nothing is drawn beside it), never
+  "Merged · No ask stated". A merged or closed PR's notice yields to any workspace item, which then headlines.
 - **The newest brief decides** (`newest-brief-decides`). An agent's needs_you kind=done is its newest word: it
   resolves an older finish flag whose brief asked nothing ("No ask stated", source none) and replaces that brief
-  (`resolveStaleFinish` in `shared/inbox.ts`, the quiet guard in `server/inbox.ts` `creator`). Only an ask the
-  developer hasn't answered (`briefAsks`: a decision, action or review) outlives a later done (F7). Before this, an
+  (`resolveStaleFinish` in `shared/inbox.ts`, the quiet guard in `server/inbox.ts` `creator`). Before this, an
   agent nobody messages kept its stale "No ask stated" flag for hours (2026-11-13). `rowViolations` checks it.
+- **F7 keeps older real asks open.** A later `needs_you kind=done`, including the quiet rewrite of a dismissed ask,
+  leaves earlier questions and asks alone. A saved real ask is recovered when Follow-up misses its start or end.
 - **A compaction is not a finish** (`a-compaction-is-not-a-finish`, AGENTS.md invariant 130). A turn that only
   compacted (`compactionOnly`, `server/inbox-classifier.ts`: a compaction item and no reply, reasoning, tool call, to-do
   list or error) ends without a turn_end event or a brief step (`Inbox.turnEnded`), and on a provider without hooks
@@ -520,7 +538,8 @@ card beside a question list.
 - **Say it once** (`say-it-once`): a flag's headline line (the Home and sidebar row's text, the pill sheet's ask)
   never repeats its word, its pill label or the PR chip. A merged or closed PR's flag carries the PR's title
   (`ReasonEntry.title`, from `prEndEvent`) and reads it, not "#240 merged"; a flag stored before that keeps its line.
-  Check, review-thread and conflict flags already say what to fix.
+  Check, review-thread and conflict flags already say what to fix. An add-reviewers headline with nobody to suggest
+  reads the agent's own open ask, not the PR's title.
   In the pill sheet, a to-do that only says the headline again (`echoedItems`: the same text, or a reviewers row for
   the headline's PR) drops its title and keeps its controls. The popover says its "N to do" once (`todoLine`): the
   section header over the items when they show, else the meta line; the pill's title (a phone sheet's title) never. `tests/say-it-once.test.ts` covers every reason and the

@@ -44,7 +44,7 @@ async function service(o: { session?: boolean } = {}) {
   const inbox: Inbox = testStore(Inbox, dir, {
     enabled: async () => ({ enable_inbox: true, enable_inbox_pr_closed: true }), directory,
     sources: { ledger: async () => [], defer: async () => false, session: async () => !!o.session, schedule: async () => false },
-    guard: async () => null, graceMs: 5, settleMs: 20, settleStepMs: 5, now: () => Date.parse(at(minute)),
+    guard: async () => null, graceMs: 5, now: () => Date.parse(at(minute)),
     briefs: { async sink(_id, brief) { appended.push(brief); }, async call() { return call; }, async pr() { return null; }, async prs() { return []; } },
   });
   await inbox.store.mutate(s => { s.importedAt = T0; s.lastSeen = at(0); s.primedAt = T0; s.notifiedAt = T0; });
@@ -102,11 +102,11 @@ test("after the compaction, the agent's next real ask is a normal new brief and 
   await s.done();
 });
 
-test("a turn that compacted and then worked is still a finish: no needs_you there gets the honest fallback as before", async () => {
+test("a turn that compacted and then worked stays quiet without an ask", async () => {
   const s = await service();
   await s.turn("t1", [{ type: "user_message", text: "Port the export" }, { type: "compaction", status: "completed", trigger: "auto", preTokens: 390_000 }, { type: "tool_call", callId: "c1", name: "Bash", status: "completed", error: null, detail: { type: "unknown", input: null, output: null } }, { type: "assistant_message", text: "Ported." }], null);
   const e = await s.entry();
-  assert.equal(e.brief?.source, "none"); assert.deepEqual(e.needs?.reasons.map(r => r.reason), ["finished"]);
+  assert.equal(e.brief ?? null, null); assert.equal(e.needs, null);
   await s.done();
 });
 

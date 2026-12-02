@@ -28,7 +28,7 @@ import { needsYou } from "./shared/attention";
 import type { SortMode } from "./shared/sort";
 import type { ZodType, output as zOutput } from "zod";
 import { mkdir, writeFile } from "node:fs/promises";
-import { DISMISSED_ASK_NOTE, isTimeZone, sameAsk } from "./shared/inbox";
+import { DISMISSED_ASK_NOTE, isTimeZone, sameAsk, sectionOf } from "./shared/inbox";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -156,7 +156,7 @@ import { busyAgents, type Busy } from "./shared/update-policy";
 import { VersionsStore, demoOverride, describeSelf, readPackage, type SelfInstall } from "./server/release-notes";
 import { updatesViewSchema, type UpdatesView } from "./shared/updates";
 import { PLUGIN_NAME, releaseNotesViewSchema, type ReleaseNote, type ReleaseNotesView } from "./shared/changelog";
-import { BRIEF_KIND, BRIEF_VERSION, prState, prStates, validateNeedsYou, type NeedsYouRecord } from "./shared/brief";
+import { BRIEF_KIND, BRIEF_VERSION, askExpiryPrs, prState, prStates, validateNeedsYou, type NeedsYouRecord } from "./shared/brief";
 import { foldedAsk } from "./shared/needs-block";
 import { ARCHIVED_NEEDS_YOU_NOTE, paseoShowsLive } from "./shared/reopen";
 import { ImageStore, readAttachmentImage } from "./server/image-store";
@@ -2049,7 +2049,7 @@ export default function contribute(server: PluginServerContext) {
     await ready;
     if (stopped || loadError) return;
     try {
-      const rows = (await inbox.list()).rows.filter(r => r.needs && !r.snooze);
+      const rows = (await inbox.list()).rows.filter(r => sectionOf(r, Date.now()) === "needs");
       const state = await store.snapshot();
       // Needs you only, and never dormant workspaces.
       const ids = [...new Set(rows.map(r => state.workspaces.find(w => w.enable_tracking && !w.archived && !w.dormant && w.mainAgentId === r.agentId)?.id).filter((x): x is string => !!x))];
@@ -2298,13 +2298,16 @@ export default function contribute(server: PluginServerContext) {
     });
     const turn = inbox.currentTurn(agentId);
     const previous = await readFile(needsYouPath(agentId), "utf8").then(t => JSON.parse(t) as NeedsYouRecord).catch(() => null);
-    const sameTurn = !!previous && (turn?.turnId ? previous.turnId === turn.turnId : !!turn && previous.at >= turn.at);
+    const turnAt = turn?.at ?? (Date.parse(agent.lastUserMessageAt ?? "") || null);
+    const sameTurn = !!previous && (turn?.turnId ? previous.turnId === turn.turnId : turnAt !== null && previous.at >= turnAt);
+    const gone = await inbox.dismissedAsk(agentId);
+    const matchesDismissal = !!gone && !call.questions?.length && !call.decisions?.length && sameAsk(gone.ask, call.ask);
     let questionIds: string[] = []; let createdIds: string[] = []; let dismissed: string[] = [];
     if (tracked) {
       const mode = await questionMode();
       const linked = await store.mutate(state => {
         const w = findWorkspace(state, tracked.id);
-        const result = needsYouQuestions(w, agentId, call, mode, Date.now(), sameTurn ? previous : null, turn?.at ?? null);
+        const result = needsYouQuestions(w, agentId, call, mode, Date.now(), sameTurn && !matchesDismissal ? previous : null, turnAt);
         if (result.createdIds.length) syncTaskQuestions(w, Date.now());
         if (result.questionIds.length || sameTurn) changed(w);
         return { ...result, ask: foldedAsk(call.ask, result.questionIds, w.questions) };
@@ -2319,10 +2322,13 @@ export default function contribute(server: PluginServerContext) {
     } else if (call.questions?.length) throw new Error(stillArchived ? "questions point at a tracked workspace's open questions, and Paseo has this workspace archived. Leave questions out and state the ask in ask and decisions; ask the developer to unarchive the workspace." : "questions point at a tracked workspace's open questions, and this workspace isn't tracked.");
     // dismissing-anything-in-needs-you-sends-the-agent-nothing: an ask the developer dismissed, stated again with nothing
     // new to decide, isn't flagged again: the turn ends quiet, and the call says why.
-    const gone = await inbox.dismissedAsk(agentId);
-    const restated = !!gone && !questionIds.length && !call.decisions?.length && sameAsk(gone.ask, call.ask);
+    const restated = matchesDismissal && !questionIds.length;
     if (restated) call = { ...call, kind: "done" };
-    const record: NeedsYouRecord = { at: Date.now(), turnId: turn?.turnId ?? null, call, questionIds, createdIds };
+    // Keep a real ask already recorded in this turn when a later call says done.
+    if (call.kind === "done" && sameTurn && previous && previous.call.kind !== "done") {
+      return { ok: true as const, briefId: `brief:${turn?.turnId ?? previous.at}`, ...(restated ? { note: DISMISSED_ASK_NOTE } : {}) };
+    }
+    const record: NeedsYouRecord = { at: Date.now(), turnId: turn?.turnId ?? null, call, questionIds, createdIds, expiryPrs: askExpiryPrs(call, tracked, agentId) };
     await mkdir(join(directory, "hook-state"), { recursive: true, mode: 0o700 });
     const temporary = `${needsYouPath(agentId)}.${randomUUID()}`;
     await writeFile(temporary, JSON.stringify(record), { mode: 0o600 });

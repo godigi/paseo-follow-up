@@ -62,6 +62,7 @@ export const entrySchema = z.object({
   notified: z.record(z.string(), z.record(z.string(), z.string())).optional(),
   /** Last turn end or flag this entry saw; restart reconciliation compares agent activity against it. */
   lastEventAt: isoSchema.nullable().default(null),
+  lastNeedsYou: z.object({ at: z.number(), turnId: z.string().nullable() }).optional(),
   /** The brief card for this agent's newest flagged turn (additive; older builds ignore it). */
   brief: briefSchema.nullable().default(null),
 });
@@ -119,9 +120,9 @@ export const emptyInbox = (): InboxState => inboxStateSchema.parse({ version: 1 
 
 export type InboxEvent =
   | { type: "turn_end"; outcome: "completed"; detail: string; delegated?: boolean;
-      /** F7: the agent said there is nothing for the developer (needs_you kind=done), or Paseo still shows it running. No finish flag. */
+      /** No stated ask, or the agent said there is nothing for the developer (needs_you kind=done). No finish flag. */
       quiet?: boolean;
-      /** newest-brief-decides: the agent said so itself (needs_you kind=done), not only a still-running turn. */
+      /** newest-brief-decides: the agent said so itself (needs_you kind=done). */
       done?: boolean }
   | { type: "turn_end"; outcome: "failed"; detail: string }
   | { type: "turn_end"; outcome: "canceled"; guard: "attention" | "waiting" | null; detail: string }
@@ -139,6 +140,8 @@ export type InboxEvent =
   | { type: "pr_closed"; dedupeKey: string; detail: string; prKey: string; merged?: boolean; quiet?: boolean; title?: string }
   /** The outside facts (FACT_REASONS) that still hold for this agent's PRs: a flag whose fact ended is withdrawn. */
   | { type: "facts_live"; live: Reason[] }
+  /** The PRs the agent's open ask was about merged or closed (askExpired): the ask and its finish are history. */
+  | { type: "ask_ended"; briefId: string }
   /** `dismissed`: the developer's Dismiss, a sign-off that also remembers the brief's ask so it isn't flagged again. */
   | { type: "sign_off"; seq?: number; muteTurn?: boolean; dismissed?: boolean }
   | { type: "undo" }
@@ -243,10 +246,13 @@ export function liveFlag<B extends { kind: string; state: string; questionIds?: 
   // wait, not news, so it waits too (shown again once the task settles). An agent's own ask still flags.
   // Status invariant in-flight-reads-waiting; tests/in-flight-status.test.ts.
   if (waiting && !(brief?.state === "open" && brief.source !== "none" && !["done", "unknown"].includes(brief.kind))) needs = withoutReasons(needs, ["finished"]);
+  // Older versions stored a finish flag with a fallback brief. Keep the card as history without counting its flag.
+  const plainFinish = brief?.source === "none" && !brief.questionIds?.length;
+  const visibleNeeds = plainFinish ? withoutReasons(needs, ["finished"]) : withoutImportedFinishes(needs, brief);
   // Only a flag older than the current turn's start is stale. Paseo can still read "running" for a moment after a
   // turn fails (server/directory.ts keeps a failed agent busy until its re-read), so status alone isn't enough, and
   // without a known turn start nothing is dropped here (the reducer and the load repair cover those turns).
-  if (!["running", "initializing"].includes(status) || !turnStartedAt) return { needs, brief };
+  if (!["running", "initializing"].includes(status) || !turnStartedAt) return { needs: visibleNeeds, brief };
   const stale = brief?.state === "open" && (brief.kind === "error" || brief.kind === "paused") && !brief.questionIds?.length && !!brief.at && brief.at < turnStartedAt;
   // a-running-agent-is-not-finished: a finish that asked nothing is outlived by the agent's next turn, whoever started
   // it (Follow-up's own message, another agent, a schedule). Shown, not erased: the stored flag stays, and the next turn
@@ -254,7 +260,8 @@ export function liveFlag<B extends { kind: string; state: string; questionIds?: 
   const outlived = finishOutlived(needs, brief, turnStartedAt);
   // Its card goes with it: Home's detail and the chat drew "Finished · No ask stated" above a working agent.
   const outlivedCard = outlived && brief?.state === "open" && (!brief.at || brief.at < turnStartedAt);
-  return { needs: withoutRunState(outlived ? withoutFinishBefore(needs, turnStartedAt) : needs, turnStartedAt), brief: stale || outlivedCard ? null : brief };
+  const finish = outlived ? withoutFinishBefore(visibleNeeds, turnStartedAt) : visibleNeeds;
+  return { needs: withoutRunState(finish, turnStartedAt), brief: stale || outlivedCard ? null : brief };
 }
 /**
  * A row as the client draws it: without the add-reviewers flags and brief of PRs the agent merges itself. The daemon
@@ -312,14 +319,20 @@ export function withoutRunState(needs: Needs | null, before?: string): Needs | n
  * Apply one event to one agent's entry (design §2.3). Returns the next entry; the input is not mutated.
  * Throws StaleSignOff when a sign-off carries a seq that moved, so an offline replay never clears newer news.
  */
-/**
- * newest-brief-decides (2026-11-13, beta.4 live): an agent's turn said nothing (source none, "No ask stated"), and
- * every later turn said needs_you kind=done, yet the old finish flag and its brief stayed open for hours: a quiet
- * finish kept any older open flag, and only a message from the developer clears needs. The agent's own done resolves
- * an older "finished" flag unless its brief is still a live ask (an unanswered decision, action or review).
- */
+const IMPORT_FINISH_DETAILS = new Set(["You haven't replied", "Unread in Paseo", "Finished while Follow-up was offline"]);
+const isImportedFinish = (reason: Needs["reasons"][number]) => reason.reason === "finished" && IMPORT_FINISH_DETAILS.has(reason.detail);
+
+/** Former import/restart code guessed finishes from the host's attention and activity fields. */
+export function withoutImportedFinishes(needs: Needs | null, brief: { source?: string } | null | undefined): Needs | null {
+  if (!needs || (brief && brief.source !== "none")) return needs;
+  if (!needs.reasons.some(isImportedFinish)) return needs;
+  const reasons = needs.reasons.filter(r => !isImportedFinish(r));
+  return reasons.length ? { ...needs, reasons } : null;
+}
+
+/** A done can settle a legacy fallback finish while an older real ask stays open. */
 function resolveStaleFinish(e: Entry): void {
-  if (!e.needs || briefAsks(e.brief, e)) return;
+  if (!e.needs || (e.brief?.state === "open" && e.brief.questionIds.length) || briefAsks(e.brief, e)) return;
   const reasons = e.needs.reasons.filter(r => r.reason !== "finished");
   if (reasons.length === e.needs.reasons.length) return;
   e.needs = reasons.length ? { ...e.needs, reasons } : null;
@@ -348,8 +361,7 @@ export function reduce(prev: Entry, event: InboxEvent, now: string): Entry {
       if (event.outcome === "completed") {
         // #1, #1b. D2 mute absorbs one finish; "Don't flag finishes" and D3 delegated agents skip it.
         if (e.muteTurn) { e.muteTurn = false; break; }
-        // F7: "Nothing needed" and still-running turns add nothing. An older ask the developer hasn't answered stays.
-        // newest-brief-decides: an older finish that asked nothing ("No ask stated") is resolved by the agent's done.
+        // A plain finish adds nothing. An explicit done can settle an older fallback finish.
         if (event.quiet) { if (event.done) resolveStaleFinish(e); break; }
         if (!e.enable_finish_flags) break;
         if (event.delegated && !e.lastTomMessageAt) break;
@@ -387,6 +399,10 @@ export function reduce(prev: Entry, event: InboxEvent, now: string): Entry {
           e.notified = Object.fromEntries(Object.entries(e.notified ?? {}).map(([pr, kinds]) => { const { reviewers: _, ...rest } = kinds; return [pr, rest]; }));
         e.needs = withoutReasons(e.needs, dead); if (!e.needs) e.snooze = null;
       }
+      break;
+    case "ask_ended":
+      // The finish that carried the ask goes with it; the PR's own news (merged, closed) and anything else stay.
+      if (e.brief?.state === "open" && e.brief.id === event.briefId) { e.needs = withoutReasons(e.needs, ["finished"]); if (!e.needs) e.snooze = null; }
       break;
     case "pr_closed": // #10, and a "until this PR merges" snooze wakes here.
       if (!seen(e, event.dedupeKey)) {
@@ -611,11 +627,25 @@ export const inboxRowSchema = z.object({
 });
 export type InboxRow = z.infer<typeof inboxRowSchema>;
 
-export type Section = "needs" | "later" | "running" | "signed";
+/** Whether an open card asks the developer something: its own stated ask, or a tracked question. */
+const cardAsks = (b: InboxRow["brief"]) => b?.state === "open" && (!!b.questionIds?.length || (b.source !== "none" && b.kind !== "done" && b.kind !== "unknown"));
+/** Reasons that report what became of a PR. */
+const NOTICE_REASONS: readonly Reason[] = ["pr_merged", "pr_closed"];
+/**
+ * a-merge-notice-is-never-an-ask: a flag that only reports a merged or closed PR, with nothing asked beside it, is news.
+ * The agent's pill shows it and signs it off; it is never in Needs you.
+ */
+export function onlyNotices(row: Pick<InboxRow, "needs" | "brief">): boolean {
+  return !!row.needs?.reasons.length && row.needs.reasons.every(r => NOTICE_REASONS.includes(r.reason)) && !cardAsks(row.brief);
+}
+
+/** `notice`: only news about a PR (onlyNotices). Home draws no row for it: the workspace's own row speaks. */
+export type Section = "needs" | "later" | "running" | "notice" | "signed";
 export function sectionOf(row: InboxRow, now: number): Section | null {
-  if (row.needs && !row.snooze) return "needs";
   if (row.needs && row.snooze) return "later";
+  if (row.needs && !onlyNotices(row)) return "needs";
   if (["running", "initializing"].includes(row.status) || row.resumesAt) return "running";
+  if (row.needs) return "notice";
   if (row.signedOffAt && now - Date.parse(row.signedOffAt) < 24 * 3_600_000 && new Date(row.signedOffAt).toDateString() === new Date(now).toDateString()) return "signed";
   return null;
 }
@@ -645,8 +675,7 @@ export function flagFate(row: Pick<InboxRow, "status" | "needs" | "brief" | "wor
   if (row.workspaceId && (archivedWorkspace || row.workspaceTitle === null)) return "drop";
   if (row.status !== "closed") return "show";
   const b = row.brief?.state === "open" ? row.brief : null;
-  const asks = !!b && (!!b.questionIds?.length || (b.source !== "none" && b.kind !== "done" && b.kind !== "unknown"));
-  if (!asks && row.needs.reasons.every(r => REPORT_REASONS.includes(r.reason))) return "drop";
+  if (!cardAsks(row.brief) && row.needs.reasons.every(r => REPORT_REASONS.includes(r.reason))) return "drop";
   const last = Math.max(...row.needs.reasons.map(r => Date.parse(r.at)), b?.at ? Date.parse(b.at) : 0);
   return now - last > OLDER_AFTER_MS ? "older" : "show";
 }
@@ -686,6 +715,17 @@ export function prEndEvent(pr: { key: string; repo: string; number: number; agen
   if (!s?.complete || (s.state !== "MERGED" && s.state !== "CLOSED")) return null;
   const merged = s.state === "MERGED";
   return { type: "pr_closed", dedupeKey: `${pr.key}:${s.state}`, detail: `#${pr.number} ${merged ? "merged" : "closed"}`, prKey: pr.key, merged, ...(s.title ? { title: s.title } : {}), ...(merged && !developerMerges(pr) ? { quiet: true } : {}) };
+}
+
+/**
+ * The PRs that are over: merged or closed (prEndEvent) in every tracked, live workspace that holds them. One a read
+ * failed on, or that some workspace still reads open, isn't.
+ */
+export function endedPrs(workspaces: readonly { enable_tracking: boolean; archived: boolean; prs: readonly (Parameters<typeof prEndEvent>[0] & { error: string | null })[] }[]): Set<string> {
+  const ended = new Set<string>(), live = new Set<string>();
+  for (const w of workspaces) if (w.enable_tracking && !w.archived) for (const pr of w.prs) (!pr.error && prEndEvent(pr) ? ended : live).add(pr.key.toLowerCase());
+  for (const key of live) ended.delete(key);
+  return ended;
 }
 
 /**

@@ -13,7 +13,7 @@ import { mergeBlockers } from "../shared/pr-actions";
 import { recoveryBatch } from "../shared/follow-up";
 import { prLink, type PrLink } from "../shared/presentation";
 import { flagHeadline } from "../shared/headline";
-import { resolveUntil, sectionOf, type InboxRow } from "../shared/inbox";
+import { onlyNotices, resolveUntil, sectionOf, type InboxRow } from "../shared/inbox";
 import { needKey, needsYou } from "../shared/attention";
 import type { Pr, State, Workspace } from "../shared/model";
 import { configuredReviewers, reviewerLoginSchema, noReviewers, resolveReviewers, reviewerConfig, reviewerLabel, withoutAuthor, type ReviewerEntry } from "../shared/reviewers";
@@ -585,7 +585,7 @@ export class AgentActions {
     const tracked = new Map(state.workspaces.map(w => [w.id, w]));
     const held = !!this.d.autoSendsHeld?.();
     // Flagged, snoozed, running and signed-off-today rows (and your own) in full; quiet ones as the newest few and a count.
-    const listed = rows.filter(r => !args.flagged_only || r.needs && !r.snooze);
+    const listed = rows.filter(r => !args.flagged_only || r.needs && !r.snooze && !onlyNotices(r));
     const bounded = boundDone(listed, r => r.agentId !== caller && sectionOf(r, now) === null, { newestFirst: newestFirst(listed, r => Date.parse(r.lastActivityAt ?? "") || 0), hint: "inbox_list offset/limit pages these (newest first)", offset: args.offset, limit: args.limit });
     return { enabled, you: caller, quiet: bounded.done, rows: bounded.items.map(r => {
       const head = flagHeadline(r, now);
@@ -595,7 +595,7 @@ export class AgentActions {
       // An outside run on this agent (docs/outside-runs.md): its work line and what it holds open for the developer.
       const run = w?.outsideRun && (w.outsideRun.agentId ?? w.mainAgentId) === r.agentId ? w.outsideRun : null;
       const outsideRun = run ? { plugin: run.plugin, work: runWork(run), openAsks: outsideQuestions(w!).filter(q => !q.outside.answeredThere).map(q => q.id), stuck: runOpen(run) ? run.stuck.length : 0 } : undefined;
-      return { agentId: r.agentId, title: r.title, workspace: r.workspaceTitle, workspaceId: r.workspaceId, status: r.status, flagged: !!head, headline: head?.label ?? null, ask: head?.line ?? null, prs: rowPrs(state, r, now), sending, ...(outsideRun ? { outsideRun } : {}),
+      return { agentId: r.agentId, title: r.title, workspace: r.workspaceTitle, workspaceId: r.workspaceId, status: r.status, flagged: !!head && !onlyNotices(r), headline: head?.label ?? null, ask: head?.line ?? null, prs: rowPrs(state, r, now), sending, ...(outsideRun ? { outsideRun } : {}),
         snoozedUntil: r.snooze ? (r.snooze as { until?: string }).until ?? "next-event" : null, enable_finish_flags: r.enable_finish_flags, self: r.agentId === caller };
     }) };
   }

@@ -1,3 +1,4 @@
+import type { NeedsYouRecord } from "../shared/brief";
 import { testStore, rm, tempDir } from "./support/store-temp-dir";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -142,7 +143,7 @@ test("#15c Bring back now ends a Later early, with the flag's original age; a qu
   assert.equal(stateOf(reduce(newEntry("a1"), { type: "unsnooze" }, at(5))), "QUIET");
 });
 test("Bring back now through the daemon: inbox_act unsnooze", async () => {
-  const { inbox, done } = await service([agent({ id: "main" })]);
+  const { inbox, done } = await service([agent({ id: "main" })], { ask: true });
   await mark(inbox);
   await inbox.turnEnded({ id: "main", workspaceId: "w1", parentAgentId: null }, { kind: "completed" }, "t1");
   await inbox.act({ action: "snooze", agentIds: ["main"], until: "next-event" });
@@ -185,10 +186,10 @@ function fake(agents: AgentInfo[], tails: Record<string, unknown[]> = {}, pauses
   return { directory, none, cleared, pauses };
 }
 const agent = (patch: Partial<AgentInfo> & { id: string }): AgentInfo => ({ workspaceId: "w1", parentAgentId: null, title: "Main", status: "idle", archivedAt: null, updatedAt: T0, lastUserMessageAt: null, requiresAttention: false, attentionReason: null, ...patch });
-async function service(agents: AgentInfo[], options: { tails?: Record<string, unknown[]>; sources?: Partial<Sources>; pauses?: GuardPause[]; now?: () => number; enable_inbox?: boolean; dir?: string } = {}) {
+async function service(agents: AgentInfo[], options: { tails?: Record<string, unknown[]>; sources?: Partial<Sources>; pauses?: GuardPause[]; now?: () => number; enable_inbox?: boolean; dir?: string; ask?: boolean | (() => NeedsYouRecord) } = {}) {
   const dir = options.dir ?? await mkdtemp(join(tmpdir(), "inbox-"));
   const f = fake(agents, options.tails, options.pauses ?? null);
-  const inbox = testStore(Inbox, dir, { enabled: async () => ({ enable_inbox: options.enable_inbox ?? true, enable_inbox_pr_closed: true }), directory: f.directory, sources: { ...f.none, ...options.sources }, guard: async () => options.pauses ?? null, graceMs: 5, now: options.now ?? (() => Date.parse(at(1))) });
+  const inbox = testStore(Inbox, dir, { enabled: async () => ({ enable_inbox: options.enable_inbox ?? true, enable_inbox_pr_closed: true }), directory: f.directory, sources: { ...f.none, ...options.sources }, guard: async () => options.pauses ?? null, graceMs: 5, briefs: options.ask ? { async call() { return typeof options.ask === "function" ? options.ask() : { at: Date.parse(at(1)), turnId: "t1", call: { kind: "action", ask: "Ship the export" } }; }, async pr() { return null; }, async sink() {} } : undefined, now: options.now ?? (() => Date.parse(at(1))) });
   return { inbox, cleared: f.cleared, done: () => rm(dir, { recursive: true, force: true }) };
 }
 const mark = async (inbox: Inbox) => inbox.store.mutate(s => { s.importedAt = T0; s.lastSeen = at(1); s.primedAt = T0; s.notifiedAt = T0; });
@@ -205,34 +206,32 @@ test("#19 a subagent's permission and error flag its parent; its finish doesn't"
   assert.equal(s.entries.sub, undefined, "a subagent never gets its own row");
   await done();
 });
-test("#20 a turn that ended while the worker was down flags on start", async () => {
-  // Both agents' updatedAt moved when the daemon came back; only a1 finished (Paseo marked it unread) after lastSeen.
+test("restart: a Paseo unread completion cannot create a Needs-you flag", async () => {
   const unread = { requiresAttention: true, attentionReason: "finished" };
-  const { inbox, done } = await service([agent({ id: "a1", updatedAt: at(39), ...unread, attentionTimestamp: at(30) }), agent({ id: "a2", updatedAt: at(39), ...unread, attentionTimestamp: at(0) }), agent({ id: "a3", updatedAt: at(39) })], { now: () => Date.parse(at(40)) });
+  const { inbox, done } = await service([agent({ id: "a1", ...unread, attentionTimestamp: at(30) })], { now: () => Date.parse(at(40)) });
   await mark(inbox);
   await inbox.start();
-  const s = await inbox.store.snapshot();
-  assert.equal(stateOf(s.entries.a1), "NEEDS"); assert.match(displayReason(s.entries.a1.needs)!.detail, /offline/);
-  assert.equal(s.entries.a1.needs!.since, at(30), "the flag dates from the finish, not the restart");
-  assert.equal(s.entries.a2, undefined, "activity before the worker stopped isn't news");
-  assert.equal(s.entries.a3, undefined, "a bumped updatedAt alone isn't a finish");
+  assert.equal((await inbox.store.snapshot()).entries.a1, undefined);
+  assert.deepEqual((await inbox.list()).rows, []);
   await done();
 });
-test("D3: a delegated agent's finish doesn't flag until the developer writes to it", async () => {
+test("D3: a delegated agent's stated ask doesn't flag until the developer writes to it", async () => {
   const agents = [agent({ id: "orch", workspaceId: "w2" }), agent({ id: "del", parentAgentId: "orch" })];
-  const { inbox, done } = await service(agents, { tails: { del: [{ type: "user_message", text: "please also add tests" }] } });
+  let turnId = "t1";
+  const { inbox, done } = await service(agents, { ask: () => ({ at: Date.parse(at(1)), turnId, call: { kind: "action", ask: "Ship the export" } }), tails: { del: [{ type: "user_message", text: "please also add tests" }] } });
   await mark(inbox);
   const del = { id: "del", workspaceId: "w1", parentAgentId: "orch" };
   await inbox.turnEnded(del, { kind: "completed" }, "t1");
   assert.equal(stateOf((await inbox.store.snapshot()).entries.del), "QUIET");
   await inbox.permissionRequested(del, { id: "p", title: "Push?" });
   assert.equal(stateOf((await inbox.store.snapshot()).entries.del), "NEEDS", "permissions still flag the developer");
-  await inbox.turnStarted(del);
-  await inbox.turnEnded(del, { kind: "completed" }, "t2");
+  turnId = "t2";
+  await inbox.turnStarted(del, turnId);
+  await inbox.turnEnded(del, { kind: "completed" }, turnId);
   assert.deepEqual(needs((await inbox.store.snapshot()).entries.del), ["finished"], "once the developer writes, it's theirs");
   await done();
 });
-test("D4 first run imports Paseo's unread and recent unanswered agents; older ones go to Unsorted", async () => {
+test("D4 first run imports permission prompts; read and unread plain finishes go to Unsorted", async () => {
   const now = Date.parse("2026-11-08T12:00:00.000Z");
   const bumped = "2026-11-08T11:59:00.000Z"; // Paseo's updatedAt after a daemon restart: not activity.
   const agents = [
@@ -247,17 +246,17 @@ test("D4 first run imports Paseo's unread and recent unanswered agents; older on
   const { inbox, done } = await service(agents, { now: () => now });
   await inbox.start();
   const s = await inbox.store.snapshot();
-  assert.deepEqual(Object.keys(s.entries).filter(id => stateOf(s.entries[id]) === "NEEDS").sort(), ["perm", "recent", "unread"]);
-  assert.deepEqual([...(s.unsorted ?? [])].sort(), ["never-asked", "old"]);
+  assert.deepEqual(Object.keys(s.entries).filter(id => stateOf(s.entries[id]) === "NEEDS").sort(), ["perm"]);
+  assert.deepEqual([...(s.unsorted ?? [])].sort(), ["never-asked", "old", "recent", "unread"]);
   assert.ok(s.importedAt);
   assert.equal(s.revision, REVISION, "a fresh import needs no migration");
   // A confirmed "Sign off all" empties Unsorted; one Undo restores the whole batch.
   await inbox.act({ action: "unsorted_sign_off" });
   assert.equal((await inbox.store.snapshot()).unsorted, null);
   await inbox.act({ action: "batch_undo" });
-  assert.deepEqual([...((await inbox.store.snapshot()).unsorted ?? [])].sort(), ["never-asked", "old"]);
+  assert.deepEqual([...((await inbox.store.snapshot()).unsorted ?? [])].sort(), ["never-asked", "old", "recent", "unread"]);
   await inbox.start();
-  assert.deepEqual([...((await inbox.store.snapshot()).unsorted ?? [])].sort(), ["never-asked", "old"], "import runs once");
+  assert.deepEqual([...((await inbox.store.snapshot()).unsorted ?? [])].sort(), ["never-asked", "old", "recent", "unread"], "import runs once");
   await done();
 });
 
@@ -268,7 +267,7 @@ test("first run: closed and archived agents are not imported, and a closed agent
     agent({ id: "closed", status: "closed", lastUserMessageAt: recentAt }),
     agent({ id: "closed-unread", status: "closed", requiresAttention: true, attentionReason: "finished", attentionTimestamp: recentAt }),
     agent({ id: "archived", archivedAt: "2026-11-07T10:00:00.000Z", lastUserMessageAt: recentAt }),
-    agent({ id: "open", lastUserMessageAt: recentAt }),
+    agent({ id: "open", requiresAttention: true, attentionReason: "permission", attentionTimestamp: recentAt }),
   ];
   const { inbox, done } = await service(agents, { now: () => now });
   await inbox.start();
@@ -280,7 +279,7 @@ test("first run: closed and archived agents are not imported, and a closed agent
   await done();
 });
 
-test("first run: the 7-day rule reads the agent's real last activity, not Paseo's updatedAt", async () => {
+test("first run: neither old nor recent activity is evidence of an ask", async () => {
   const now = Date.parse("2026-11-08T12:00:00.000Z");
   const bumped = "2026-11-08T11:58:00.000Z"; // every agent's updatedAt after a daemon restart
   const agents = [
@@ -291,16 +290,16 @@ test("first run: the 7-day rule reads the agent's real last activity, not Paseo'
   const { inbox, done } = await service(agents, { now: () => now });
   await inbox.start();
   const s = await inbox.store.snapshot();
-  assert.equal(stateOf(s.entries.fresh), "NEEDS");
+  assert.equal(stateOf(s.entries.fresh), "QUIET");
   assert.equal(s.entries.stale?.needs ?? null, null);
   assert.equal(s.entries["stale-created"]?.needs ?? null, null);
-  assert.deepEqual([...(s.unsorted ?? [])].sort(), ["stale", "stale-created"]);
+  assert.deepEqual([...(s.unsorted ?? [])].sort(), ["fresh", "stale", "stale-created"]);
   await done();
 });
 
-test("first run: imported flags date from the agent's last activity, so D9 orders oldest first", async () => {
+test("first run: permission flags use their attention timestamp so D9 orders oldest first", async () => {
   const now = Date.parse("2026-11-08T12:00:00.000Z");
-  const agents = [agent({ id: "newer", updatedAt: "2026-11-08T11:59:00.000Z", lastUserMessageAt: "2026-11-08T08:00:00.000Z" }), agent({ id: "older", updatedAt: "2026-11-08T11:59:00.000Z", lastUserMessageAt: "2026-11-04T08:00:00.000Z" })];
+  const agents = [agent({ id: "newer", updatedAt: "2026-11-08T11:59:00.000Z", requiresAttention: true, attentionReason: "permission", attentionTimestamp: "2026-11-08T08:00:00.000Z" }), agent({ id: "older", updatedAt: "2026-11-08T11:59:00.000Z", requiresAttention: true, attentionReason: "permission", attentionTimestamp: "2026-11-04T08:00:00.000Z" })];
   const { inbox, done } = await service(agents, { now: () => now });
   await inbox.start();
   const s = await inbox.store.snapshot();
@@ -310,14 +309,14 @@ test("first run: imported flags date from the agent's last activity, so D9 order
   await done();
 });
 
-test("migration: a store imported by 1.1.0-beta.0 is repaired once, and only entries the import wrote change", async () => {
+test("upgrade: inferred finish flags are cleared while explicit action, errors and sign-offs stay", async () => {
   const now = Date.parse("2026-11-08T12:00:00.000Z");
   const importAt = "2026-11-08T10:46:52.000Z";
   const dir = await mkdtemp(join(tmpdir(), "inbox-"));
   const imported = (id: string, detail = "You haven't replied") => ({ ...newEntry(id), seq: 1, lastEventAt: importAt, needs: { since: importAt, reasons: [{ reason: "finished" as const, at: importAt, detail, dedupeKey: "finished" }] } });
-  // What beta.0 left on disk: no revision field, every imported flag dated at import time.
+  // A revision-1 install can still contain inferred flags saved before the upgrade.
   const beta0 = {
-    version: 1, importedAt: importAt, lastSeen: importAt, primedAt: importAt, notifiedAt: importAt, signOffs: 0, unsorted: ["already-unsorted"],
+    version: 1, revision: 1, importedAt: importAt, lastSeen: importAt, primedAt: importAt, notifiedAt: importAt, signOffs: 0, unsorted: ["already-unsorted"],
     entries: {
       closed: imported("closed"), archived: imported("archived"), old: imported("old"), recent: imported("recent"), unread: imported("unread", "Unread in Paseo"),
       "signed-off": { ...imported("signed-off"), needs: null, signedOffAt: "2026-11-08T11:00:00.000Z", seq: 2 },
@@ -342,11 +341,11 @@ test("migration: a store imported by 1.1.0-beta.0 is repaired once, and only ent
   assert.equal(s.entries.closed.needs, null, "a closed agent's imported flag is dropped");
   assert.equal(s.entries.archived.needs, null, "an archived agent's imported flag is dropped");
   assert.equal(s.entries.old.needs, null, "really idle for 7+ days: moved to Unsorted");
-  assert.deepEqual([...(s.unsorted ?? [])].sort(), ["already-unsorted", "old"]);
-  assert.equal(s.entries.recent.needs!.since, "2026-11-06T10:00:00.000Z", "a kept flag dates from real activity");
-  assert.equal(s.entries.unread.needs!.since, "2026-10-01T10:00:00.000Z", "Paseo's unread stays, re-dated");
+  assert.deepEqual([...(s.unsorted ?? [])].sort(), ["already-unsorted", "old", "recent", "snoozed", "unread"]);
+  assert.equal(s.entries.recent.needs, null, "a read, ask-free completion is not an ask");
+  assert.equal(s.entries.unread.needs, null, "an unread completion is not an ask either");
   assert.equal(s.entries["signed-off"].needs, null); assert.equal(s.entries["signed-off"].seq, 2, "the developer's sign-off is untouched");
-  assert.ok(s.entries.snoozed.snooze && s.entries.snoozed.needs?.since === importAt, "a snoozed entry is untouched");
+  assert.equal(s.entries.snoozed.snooze, null, "an inferred finish cannot come back when its snooze expires");
   assert.equal(s.entries["real-finish"].needs!.reasons[0].detail, "Opened PR #815.", "a newer real event is untouched");
   assert.equal(s.entries["real-crash"].needs!.reasons[0].reason, "error", "a closed agent's real flag keeps (§2.5)");
   // Runs once: a later start with different activity changes nothing.
@@ -499,14 +498,14 @@ test("classifier: the latest prompt is read from the tail, past harness text, st
   assert.equal(latestPrompt([{ type: "assistant_message", text: "a" }]), null);
 });
 test("the developer's message clears the flag end to end; automation doesn't", async () => {
-  const { inbox, done } = await service([agent({ id: "a1" })], { tails: { a1: [{ type: "user_message", text: "Thanks, ship it" }] } });
+  const { inbox, done } = await service([agent({ id: "a1" })], { ask: true, tails: { a1: [{ type: "user_message", text: "Thanks, ship it" }] } });
   await mark(inbox);
   const a = { id: "a1", workspaceId: "w1" };
   await inbox.turnEnded(a, { kind: "completed" }, "t1");
   assert.equal(stateOf((await inbox.store.snapshot()).entries.a1), "NEEDS");
   await inbox.turnStarted(a);
   assert.equal(stateOf((await inbox.store.snapshot()).entries.a1), "QUIET");
-  const auto = await service([agent({ id: "a1" })], { tails: { a1: [{ type: "user_message", text: '<paseo-system version="1" kind="agent-message" message-id="m">\nx\n</paseo-system>' }] } });
+  const auto = await service([agent({ id: "a1" })], { ask: true, tails: { a1: [{ type: "user_message", text: '<paseo-system version="1" kind="agent-message" message-id="m">\nx\n</paseo-system>' }] } });
   await mark(auto.inbox);
   await auto.inbox.turnEnded(a, { kind: "completed" }, "t1");
   await auto.inbox.turnStarted(a);

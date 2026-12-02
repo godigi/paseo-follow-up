@@ -12,7 +12,7 @@ import { BackgroundAgents } from "./background-agents";
 import { deepFreeze } from "./store";
 import { copyOnAccess, detach, peek, type Changes } from "./cow";
 import { z } from "zod";
-import { BRIEF_ORIGINS_MAX, briefOriginSchema, emptyInbox, entrySchema, expired, inboxStateSchema, newEntry, reduce, StaleSignOff, type Entry, type InboxEvent, type InboxRow, type InboxState, type Reason, liveFlag, withoutRunState, FACT_REASONS, prEndEvent, reviewersBriefPr, markNotified, notifiedBefore, prNotice, pruneNotified } from "../shared/inbox";
+import { BRIEF_ORIGINS_MAX, briefOriginSchema, emptyInbox, entrySchema, expired, inboxStateSchema, newEntry, reduce, StaleSignOff, type Entry, type InboxEvent, type InboxRow, type InboxState, type Reason, liveFlag, withoutImportedFinishes, withoutRunState, FACT_REASONS, endedPrs, prEndEvent, reviewersBriefPr, markNotified, notifiedBefore, prNotice, pruneNotified } from "../shared/inbox";
 import type { State as FollowState, Workspace as FollowWorkspace } from "../shared/model";
 import { reviewersAskStands } from "../shared/attention";
 import { followUpObligations } from "../shared/follow-up";
@@ -21,14 +21,13 @@ import { classify, compactionOnly, finishedReply, turnPrompt, type Sources } fro
 import { isCompactCommand } from "../shared/status";
 import { STALE_BRIEF } from "../shared/errors";
 import type { Question } from "../shared/questions";
-import { briefAnswer, briefAsks, briefAnswers, briefOrigin, briefQuestionsEvent, briefStep, pickBrief, shouldReopen, validPick, type Brief, type BriefEvent, type BriefKind, type BriefSources, type NeedsYouRecord, type PrState } from "../shared/brief";
+import { askExpired, briefAnswer, briefAsks, briefAnswers, briefOrigin, briefQuestionsEvent, briefStep, pickBrief, shouldReopen, validPick, type Brief, type BriefEvent, type BriefKind, type BriefSources, type NeedsYouRecord, type PrState } from "../shared/brief";
 import { OTHER_LABEL, isOther } from "../shared/questions";
 // The brief answer texts live with the brief (shared, so the status invariants build the same message).
 export { briefAnswer, briefAnswers } from "../shared/brief";
 
 /**
- * How long lastSeen alone may wait in memory (store-writes-only-real-changes). It only marks, at the next start,
- * which finishes happened while the worker was down; stop flushes it, so only a crash leaves it this stale.
+ * How long the inbox heartbeat alone may wait in memory (store-writes-only-real-changes).
  */
 export const LAST_SEEN_WRITE_MS = 300_000;
 /**
@@ -215,14 +214,12 @@ function validateOrigins(next: InboxState["briefOrigins"], before: InboxState["b
   for (let i = 0; i < next.length; i++) if (offset < 0 || next[i] !== before[offset + i]) briefOriginSchema.parse(next[i]);
 }
 
-/**
- * F7: whether a completed turn adds nothing. needs_you kind=done is "nothing for the developer"; and while Paseo
- * still shows the agent running (background work after the reply), a plain finish waits for the real one.
- * A turn without needs_you on an idle agent still flags as finished, since nothing says otherwise.
- */
-export function finishIsQuiet(kind: string | null, status: string | null): boolean {
-  if (kind === "done") return true;
-  return (status === "running" || status === "initializing") && (kind === null);
+type StatedSources = Pick<BriefSources, "agent" | "pr" | "prs"> & { record?: NeedsYouRecord };
+
+function unhandledCall(record: NeedsYouRecord, entry?: Entry): boolean {
+  const handled = entry?.lastNeedsYou ?? (entry?.brief ? { at: Date.parse(entry.brief.at), turnId: entry.brief.turnId } : null);
+  if (handled && (record.at < handled.at || (record.at === handled.at && (!record.turnId || record.turnId === handled.turnId)))) return false;
+  return ![entry?.lastTomMessageAt, entry?.signedOffAt].some(at => at && Date.parse(at) > record.at);
 }
 
 export type AgentInfo = {
@@ -280,8 +277,6 @@ export type InboxOptions = {
   graceMs?: number;
   /** How long a permission row stays before reconcilePermissions checks Paseo still shows its prompt. */
   permissionSettleMs?: number;
-  /** How long a turn end waits for Paseo to stop reporting "running" (F7). Tests shorten it. */
-  settleMs?: number; settleStepMs?: number;
   /** The Overseer's agent id: it never counts in Needs you; list() returns its row apart (1.4.0-beta.0). */
   overseer?: () => Promise<string | null>;
 };
@@ -300,6 +295,7 @@ export function autoBrief(event: InboxEvent, prev?: Entry): BriefEvent | null {
     if (!event.live.includes("ci") && !event.live.includes("review")) kinds.push("review");
     return kinds.length ? { type: "fact_ended", kinds } : null;
   }
+  if (event.type === "ask_ended") return { type: "ask_ended", briefId: event.briefId };
   return null;
 }
 /** Session Guard's note and reset time, read defensively: anything unexpected shows as no detail. */
@@ -338,21 +334,6 @@ export class Inbox {
   private hookState: string;
   constructor(directory: string, private o: InboxOptions) { this.store = new InboxStore(directory, Date.now, o.writeMs ?? 0); this.hookState = join(directory, "hook-state"); }
   private now() { return this.o.now?.() ?? Date.now(); }
-  /**
-   * Paseo still reports "running" for a moment after a turn completes, so a status read at turn end would make
-   * every plain finish look like background work (F7) and flag nothing. Re-read until the agent leaves "running"
-   * or the window ends; only an agent still running after it counts as running.
-   */
-  private async settledStatus(agentId: string): Promise<string | null> {
-    const read = () => this.o.directory.agent(agentId).then(a => a?.status ?? null, () => null);
-    const step = this.o.settleStepMs ?? 500, steps = Math.max(1, Math.ceil((this.o.settleMs ?? 6_000) / step));
-    let status = await read();
-    for (let i = 0; i < steps && (status === "running" || status === "initializing"); i++) {
-      await new Promise(r => setTimeout(r, step));
-      status = await read();
-    }
-    return status;
-  }
   private iso() { return new Date(this.now()).toISOString(); }
   private async on() { try { return (await this.o.enabled()).enable_inbox; } catch { return true; } }
 
@@ -360,14 +341,16 @@ export class Inbox {
    * Apply events to entries in one write. Unknown agents get an entry on first flag.
    * `brief` decides the brief step from the entry before and after the event (null: none beyond the automatic ones).
    */
-  async apply(events: { agentId: string; event: InboxEvent; brief?: BriefDecider }[]): Promise<void> {
+  async apply(events: { agentId: string; event: InboxEvent; brief?: BriefDecider; record?: NeedsYouRecord }[]): Promise<void> {
     if (!events.length) return;
     const at = this.iso();
     const appends: { agentId: string; brief: Brief }[] = [];
     await this.store.mutate(state => {
-      for (const { agentId, event, brief } of events) {
+      for (const { agentId, event, brief, record } of events) {
         const prev = peek(state.entries[agentId]) ?? newEntry(agentId);
+        if (record && !unhandledCall(record, prev)) continue;
         const next = reduce(prev, event, at);
+        if (record) next.lastNeedsYou = { at: record.at, turnId: record.turnId };
         state.entries[agentId] = next;
         const steps = [autoBrief(event, prev), brief?.(prev, next, at) ?? null].filter((s): s is BriefEvent => !!s);
         for (const step of steps) this.step(state, agentId, step, at, appends);
@@ -397,34 +380,33 @@ export class Inbox {
 
   /** The current turn per agent, from turn starts, so a needs_you call is matched to the turn it was made in. */
   private turns = new Map<string, { turnId: string | null; at: number }>();
-  private async previousBriefAt(agentId: string): Promise<number | null> {
-    const at = (await this.store.snapshot()).entries[agentId]?.brief?.at;
-    const ms = at ? Date.parse(at) : NaN;
-    return Number.isFinite(ms) ? ms + 1 : null;
-  }
   currentTurn(agentId: string): { turnId: string | null; at: number } | null { return this.turns.get(agentId) ?? null; }
 
-  /** The sources every brief has: the agent's needs_you for this turn and its PR state. */
-  private async sources(agentId: string, since: number | null, turnId: string | null): Promise<Pick<BriefSources, "agent" | "pr" | "prs">> {
+  /** Read the newest persisted call and match it to the turn or its prompt. */
+  private async sources(agentId: string, since: number | null, turnId: string | null, options: { record?: NeedsYouRecord; missedStart?: boolean } = {}): Promise<StatedSources> {
     const b = this.o.briefs;
     if (!b) return {};
-    const [record, pr, prs] = await Promise.all([b.call(agentId).catch(() => null), b.pr(agentId).catch(() => null), b.prs?.(agentId).catch(() => []) ?? []]);
-    const current = record && (turnId && record.turnId === turnId || since !== null && record.at >= since) ? record.call : null;
-    return { agent: current, pr, prs };
+    const [record, pr, prs] = await Promise.all([options.record ?? b.call(agentId).catch(() => null), b.pr(agentId).catch(() => null), b.prs?.(agentId).catch(() => []) ?? []]);
+    const matches = record && ((turnId && record.turnId === turnId) || (since !== null && record.at >= since) ||
+      (options.missedStart && since === null && (!turnId || !record.turnId)));
+    const current = matches && unhandledCall(record, (await this.store.snapshot()).entries[agentId]) ? record : undefined;
+    return { agent: current?.call ?? null, pr, prs, record: current };
   }
 
   /** A decider that creates a brief, flagged when the event's reason is newly on the entry. */
-  private async creator(agentId: string, turnId: string | null, suffix: string, reason: Reason | null, content: BriefSources, keepUnflagged = false, quiet = false): Promise<BriefDecider> {
+  private async creator(agentId: string, turnId: string | null, suffix: string, reason: Reason | null, content: BriefSources & { record?: NeedsYouRecord }, keepUnflagged = false, quiet = false): Promise<BriefDecider> {
     const picked = pickBrief(content);
+    if (picked.source === "agent" && content.record?.expiryPrs) picked.expiryPrs = content.record.expiryPrs;
+    // Use the saved call's identity for a brief even if a recovered turn end supplied a different anchor.
+    const briefKey = content.record ? content.record.turnId ?? content.record.at : turnId;
     const workspaceId = await this.o.briefs?.workspaceId?.(agentId).catch(() => null) ?? null;
-    const questionIds = picked.source === "agent" ? (await this.o.briefs?.call(agentId).catch(() => null))?.questionIds ?? [] : [];
+    const questionIds = picked.source === "agent" ? (content.record ?? await this.o.briefs?.call(agentId).catch(() => null))?.questionIds ?? [] : [];
     return (_prev, next, at) => {
       const flagged = !!reason && !!next.needs?.reasons.some(r => r.reason === reason && r.at === at) && !next.goneAt;
       if (!flagged && !(keepUnflagged && picked.source === "agent")) return null;
-      // F7: a quiet finish never replaces an older ask that still needs the developer; its card stays. An older brief
-      // that asks nothing ("No ask stated", an earlier done) is replaced: the newest brief decides (newest-brief-decides).
-      if (quiet && next.needs && next.brief?.state === "open" && next.brief.flagged && briefAsks(next.brief, next)) return null;
-      return { type: "create", id: `brief:${turnId ?? at}${suffix}`, turnId, content: picked, flagged, seq: next.seq, questionIds, workspaceId };
+      // F7: a quiet done leaves every older ask and tracked question open, including unflagged briefs.
+      if (quiet && next.brief?.state === "open" && (next.brief.questionIds.length || briefAsks(next.brief, { needs: true }))) return null;
+      return { type: "create", id: `brief:${briefKey ?? at}${suffix}`, turnId, content: picked, flagged, seq: next.seq, questionIds, workspaceId };
     };
   }
 
@@ -483,11 +465,12 @@ export class Inbox {
       }
       return;
     }
-    // After a plugin reload mid-turn the turn start is lost; anything stated since the previous brief belongs to this turn.
+    // A reload can lose turn_started. Paseo's last prompt anchors a call with no recorded turn ID.
     const turnAt = this.turns.get(agent.id)?.at ?? null;
-    const since = turnAt ?? await this.previousBriefAt(root.rootId);
+    const prompt = turnAt === null ? await this.o.directory.agent(agent.id).catch(() => null) : null;
+    const since = turnAt ?? (Date.parse(prompt?.lastUserMessageAt ?? "") || null);
     this.turns.delete(agent.id);
-    const stated = await this.sources(agent.id, since, turnId);
+    const stated = await this.sources(agent.id, since, turnId, { missedStart: turnAt === null });
     if (outcome.kind === "completed") {
       const items = await (this.o.directory.turnItems?.(agent.id, turnId) ?? this.o.directory.tail(agent.id, 20)).catch(() => []);
       // A turn that only compacted (/compact, Smart Session's request, a provider's auto-compaction) is not the agent
@@ -496,16 +479,10 @@ export class Inbox {
       // Never Follow-up's own bookkeeping continuation's reply (finishedReply).
       const saved = /^[\w-]+$/.test(agent.id) ? await readFile(join(this.hookState, `bookkeeping-${agent.id}.json`), "utf8").then(t => JSON.parse(t), () => null) : null;
       const reply = { text: finishedReply(items, saved, turnAt) };
-      // F7: needs_you kind=done means nothing for the developer, and while Paseo still shows the agent running
-      // (background work) its own running state is enough. Neither flags; a decision, action or review still does.
-      const status = await this.settledStatus(agent.id);
-      const quiet = finishIsQuiet(stated.agent?.kind ?? null, status);
-      // The ask replaces the reply's last line as the reason's detail (§4); the fallback keeps the old detail.
-      const brief = await this.creator(root.rootId, turnId, "", "finished", stated, !quiet || stated.agent?.kind === "done", quiet);
-      await this.apply([{ agentId: root.rootId, event: { type: "turn_end", outcome: "completed", detail: reply?.text ? lastLine(reply.text) : "", delegated: root.delegated, quiet, ...(stated.agent?.kind === "done" ? { done: true } : {}) }, brief }]);
+      await this.completed(root, turnId, stated, reply.text ? lastLine(reply.text) : "");
     } else if (outcome.kind === "failed") {
       const message = outcome.error.message || "Turn failed";
-      await this.apply([{ agentId: root.rootId, event: { type: "turn_end", outcome: "failed", detail: one(message) }, brief: await this.creator(root.rootId, turnId, "", "error", { ...stated, error: { message } }) }]);
+      await this.apply([{ agentId: root.rootId, event: { type: "turn_end", outcome: "failed", detail: one(message) }, brief: await this.creator(root.rootId, turnId, "", "error", { ...stated, error: { message } }), record: stated.record }]);
     } else {
       const pauses = await this.o.guard().catch(() => null);
       const pause = turnId ? pauses?.find(p => p.agentId === agent.id && p.turnId === turnId && !p.dismissed) : undefined;
@@ -513,6 +490,14 @@ export class Inbox {
       const brief = guard === "attention" ? await this.creator(root.rootId, turnId, ":paused", "paused", { ...stated, paused: pauseSource(pause!) }) : undefined;
       await this.apply([{ agentId: root.rootId, event: { type: "turn_end", outcome: "canceled", guard, detail: one(pause?.note ?? "Usage limit · pick an account to resume") }, brief }]);
     }
+  }
+
+  private async completed(root: Root, turnId: string | null, stated: StatedSources, detail: string): Promise<void> {
+    const done = stated.agent?.kind === "done";
+    const quiet = !stated.agent || done;
+    const id = turnId ?? stated.record?.turnId ?? null;
+    const brief = stated.agent ? await this.creator(root.rootId, id, "", "finished", stated, true, quiet) : undefined;
+    await this.apply([{ agentId: root.rootId, event: { type: "turn_end", outcome: "completed", detail, delegated: root.delegated, quiet, done }, brief, record: stated.record }]);
   }
 
   /** #4 with a grace period, so a plugin that answers automatically never flashes a row. */
@@ -864,6 +849,12 @@ export class Inbox {
       return !!e.needs?.reasons.some(r => dead(r.reason)) || card && (e.brief!.kind === "reviewers" ? dead("reviewers") : dead("ci") && dead("review"));
     });
     await this.apply(stale.map(([agentId, facts]) => ({ agentId, event: { type: "facts_live", live: facts } })));
+    // an-ask-expires-with-its-pr: an agent's own review or action about PRs that have all merged or closed is history,
+    // whether or not their ends flag (enable_inbox_pr_closed).
+    const asking = Object.entries((await this.store.snapshot()).entries).filter(([, e]) => e.brief?.state === "open" && e.brief.source === "agent" && (e.brief.factsPr || e.brief.expiryPrs?.length));
+    if (!asking.length) return;
+    const ended = endedPrs(follow.workspaces);
+    await this.apply(asking.flatMap(([agentId, e]) => askExpired(e.brief, ended) ? [{ agentId, event: { type: "ask_ended" as const, briefId: e.brief!.id } }] : []));
   }
 
   /** CI red or review threads on an idle agent (#8–9): refresh the open brief's facts, or make an S5 brief. */
@@ -904,7 +895,7 @@ export class Inbox {
     });
   }
 
-  /** D4 on the very first start; afterwards, #20 for turns that ended while the worker was down. */
+  /** Import known attention states, repair legacy flags, and recover durable calls. */
   async start(): Promise<void> {
     if (!await this.on()) return;
     const agents = await this.o.directory.agents();
@@ -914,9 +905,7 @@ export class Inbox {
       const root = await this.root(agent);
       if (!root.subagent && root.rootId === agent.id) roots.push({ agent, root });
     }
-    const now = this.now();
     const at = this.iso();
-    const offline: string[] = [];
     await this.store.mutate(state => {
       if (!state.importedAt) {
         const unsorted: string[] = [];
@@ -929,15 +918,13 @@ export class Inbox {
           const e = state.entries[agent.id] ?? newEntry(agent.id);
           if (reason === "permission") state.entries[agent.id] = reduce(e, { type: "permission", requestId: "import", detail: "Waiting for your answer" }, since);
           else if (reason === "error") state.entries[agent.id] = reduce(e, { type: "crash", detail: "Errored before Follow-up started" }, since);
-          else if (agent.requiresAttention) state.entries[agent.id] = reduce(e, { type: "reconcile", detail: IMPORT_UNREAD }, since);
-          else if (idle && !root.delegated && recent(last, now) && unanswered(agent, last)) state.entries[agent.id] = reduce(e, { type: "reconcile", detail: IMPORT_UNANSWERED }, since);
           else if (idle && !root.delegated) unsorted.push(agent.id);
         }
         state.importedAt = at;
         state.unsorted = unsorted.length ? unsorted : null;
         state.revision = REVISION;
       } else {
-        if (state.revision < REVISION) migrateFirstRun(state, new Map(agents.map(a => [a.id, a])), now);
+        if (state.revision < REVISION) migrateFirstRun(state, new Map(agents.map(a => [a.id, a])));
         // A failure or pause from before a restart is history for an agent that is running now (RUN_STATE_REASONS);
         // a 0.16 host resumes the turns a restart cut off, 0.15 leaves them stopped, so those flags stay.
         for (const { agent } of roots) {
@@ -946,24 +933,23 @@ export class Inbox {
           const needs = withoutRunState(e.needs);
           if (needs !== e.needs) state.entries[agent.id] = { ...e, needs, snooze: needs ? e.snooze : null, seq: e.seq + 1 };
         }
-        if (state.lastSeen) for (const { agent, root } of roots) {
-          const e = state.entries[agent.id];
-          // A finish missed while the worker was down is one Paseo itself marked unread after lastSeen.
-          // Paseo's updatedAt can't tell: the daemon bumps it in bulk (restarts, migrations).
-          const last = agent.requiresAttention && agent.attentionReason === "finished" ? agent.attentionTimestamp ?? null : null;
-          const finishedAfter = !!last && last > state.lastSeen && last > (e?.lastEventAt ?? "");
-          if (last && finishedAfter && agent.status === "idle" && !root.delegated && !e?.goneAt) { state.entries[agent.id] = reduce(e ?? newEntry(agent.id), { type: "reconcile", detail: OFFLINE }, last); offline.push(agent.id); }
-        }
       }
       state.lastSeen = at;
     });
-    // §5.4: a turn that ended while Follow-up was offline gets its brief now, from what is still known.
-    if (this.o.briefs) for (const agentId of offline) {
-      const stated = await this.sources(agentId, null, null);
-      const content = pickBrief(stated);
-      const appends: { agentId: string; brief: Brief }[] = [];
-      await this.store.mutate(s => { const e = s.entries[agentId]; if (e?.needs) this.step(s, agentId, { type: "create", id: `brief:offline:${e.lastEventAt ?? at}`, turnId: null, content, flagged: true, seq: e.seq }, at, appends); });
-      await this.flush(appends);
+    await this.recoverCalls(roots);
+  }
+
+  /** Recover real asks saved before an end event the worker missed. No transcript reads or inferred finishes. */
+  private async recoverCalls(roots: readonly { agent: AgentInfo; root: Root }[]): Promise<void> {
+    if (!this.o.briefs) return;
+    const entries = (await this.store.snapshot()).entries;
+    for (const { agent, root } of roots) {
+      if (agent.status !== "idle" || agent.background || entries[agent.id]?.goneAt) continue;
+      const record = await this.o.briefs.call(agent.id).catch(() => null);
+      if (!record || record.call.kind === "done" || !unhandledCall(record, entries[agent.id])) continue;
+      const since = Date.parse(agent.lastUserMessageAt ?? "") || null;
+      const stated = await this.sources(agent.id, since, null, { record, missedStart: true });
+      if (stated.record) await this.completed(root, stated.record.turnId, stated, stated.record.call.ask);
     }
   }
 
@@ -1181,45 +1167,19 @@ export const lastActivity = (a: AgentInfo): string | null => {
   const stamps = [a.lastUserMessageAt, a.requiresAttention ? a.attentionTimestamp : null].filter((t): t is string => !!t && !Number.isNaN(Date.parse(t)));
   return stamps.sort().at(-1) ?? a.createdAt ?? null;
 };
-/** D4's 7-day window, on the agent's real last activity. Unknown activity is not recent. */
-const recent = (last: string | null, now: number) => !!last && now - Date.parse(last) <= 7 * DAY;
-/** The agent spoke last: idle after the developer's last message, so the turn it started has ended. */
-const unanswered = (a: AgentInfo, last: string | null) => !!last && !!a.lastUserMessageAt && last >= a.lastUserMessageAt;
-
-const IMPORT_UNANSWERED = "You haven't replied";
-const IMPORT_UNREAD = "Unread in Paseo";
-const OFFLINE = "Finished while Follow-up was offline";
-/** Store revision: 1 = the first-run import fix below has been applied. */
-export const REVISION = 1;
-/** An entry untouched since 1.1.0-beta.0 created it on start: one finish reason it wrote, and nothing the developer did. */
-const importOnly = (e: Entry) => !!e.needs && e.needs.reasons.length === 1 && e.needs.reasons[0].reason === "finished"
-  && [IMPORT_UNANSWERED, IMPORT_UNREAD, OFFLINE].includes(e.needs.reasons[0].detail)
-  && !e.signedOffAt && !e.snooze && !e.undo && !e.muteTurn && e.enable_finish_flags && !e.goneAt;
-
-/**
- * One-time repair of a store imported by 1.1.0-beta.0, which read Paseo's `updatedAt` as last activity and
- * imported closed agents. Only entries that are still exactly what that import wrote change:
- * - a closed or archived agent's imported flag is dropped (§2.5: closed without a real flag stays hidden);
- * - an "unanswered" flag whose agent was really idle for more than 7 days moves to Unsorted (D4);
- * - every other imported flag keeps its place but dates from the agent's real last activity.
- * Entries with a newer real event, or that the developer acted on, are left alone.
- */
-export function migrateFirstRun(state: InboxState, agents: Map<string, AgentInfo>, now: number): void {
+/** Revision 2 clears imported finish guesses from versions before explicit asks were required. */
+export const REVISION = 2;
+export function migrateFirstRun(state: InboxState, agents: ReadonlyMap<string, AgentInfo>): void {
   const unsorted = new Set(state.unsorted ?? []);
   for (const e of Object.values(state.entries)) {
-    if (!importOnly(e)) continue;
+    const needs = withoutImportedFinishes(e.needs, e.brief);
+    if (needs === e.needs) continue;
+    e.needs = needs;
+    e.seq += 1;
+    if (needs) continue;
+    e.snooze = null;
     const agent = agents.get(e.agentId);
-    if (!agent) continue; // Unknown to the daemon right now: leave it for the archive and gone rules.
-    const last = lastActivity(agent);
-    const detail = e.needs!.reasons[0].detail;
-    const drop = agent.archivedAt || agent.status === "closed"
-      || detail !== IMPORT_UNREAD && (!recent(last, now) || !unanswered(agent, last));
-    if (drop) {
-      e.needs = null; e.seq += 1;
-      if (!agent.archivedAt && agent.status !== "closed") unsorted.add(e.agentId);
-    } else if (last && last < e.needs!.since) {
-      e.needs = { since: last, reasons: e.needs!.reasons.map(r => ({ ...r, at: last })) }; e.seq += 1;
-    }
+    if (agent?.status === "idle" && !agent.archivedAt && !e.goneAt && !e.signedOffAt) unsorted.add(e.agentId);
   }
   state.unsorted = unsorted.size ? [...unsorted] : null;
   state.revision = REVISION;

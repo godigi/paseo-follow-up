@@ -104,7 +104,9 @@ export function flagHeadline(row: Pick<InboxRow, "needs" | "snooze" | "brief">, 
   // "Finished · No ask stated" or "Merged" while the workspace has an open question, or an answer the developer
   // hasn't sent yet, tells them to skip it; that is the ask.
   if (FYI_KEYS.has(key) && (!brief || brief.source === "none" || !briefAsks(brief, row))) {
-    const asked = workspaceHeadline(items.filter(isAsk));
+    // a-merge-notice-is-never-an-ask: a merged or closed PR yields to anything the workspace needs, as Home's row does;
+    // a finish yields to an ask.
+    const asked = workspaceHeadline(key === "finished" ? items.filter(isAsk) : items);
     if (asked) return { ...asked, source: "flag" };
     // A turn that asked through another plugin's run, or finished it, never reads "No ask stated": an ask answered in
     // the owner's UI says where it went ("Q1 answered in Progress"); a finished run says so once, since the row's word
@@ -129,8 +131,10 @@ export function flagHeadline(row: Pick<InboxRow, "needs" | "snooze" | "brief">, 
     // An agent's own ask in other words stays its ask.
     const asks = !!brief && briefAsks(brief, row);
     const named = asks ? /^Add reviewers to #\d+: (.+)$/i.exec(brief!.ask)?.[1] : undefined;
-    const line = item ? reviewersLine(item) : named ? `Suggested: ${named.split(" and ").join(", ")}`
-      : asks && !/^(Add reviewers to )?#\d+\b/i.test(brief!.ask) ? brief!.ask : top.title || "No reviewers yet";
+    const own = asks && !/^(Add reviewers to )?#\d+\b/i.test(brief!.ask) ? brief!.ask : null;
+    // With nobody to suggest, the agent's own ask is the line, never the PR's title.
+    const line = item && (item.suggested.length || !own) ? reviewersLine(item) : named ? `Suggested: ${named.split(" and ").join(", ")}`
+      : own ?? (top.title || "No reviewers yet");
     return { key, label, line, source: "flag" };
   }
   // say-it-once: a PR-state flag's detail ("#240 merged") is the PR chip's text, so the line names the PR by its title.

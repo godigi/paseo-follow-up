@@ -55,7 +55,7 @@ async function inbox(agents: AgentInfo[]) {
   const box: Inbox = testStore(Inbox, dir, {
     enabled: async () => ({ enable_inbox: true, enable_inbox_pr_closed: false }), directory,
     sources: { ledger: async () => [], defer: async () => false, session: async () => false, schedule: async () => false },
-    guard: async () => null, graceMs: 5, settleMs: 40, settleStepMs: 5, now: () => now,
+    guard: async () => null, graceMs: 5, now: () => now,
     briefs: { async sink() {}, async call() { return null; }, async pr() { return null; }, async prs() { return []; } },
   });
   await box.store.mutate(s => { s.importedAt = iso(-10); s.lastSeen = iso(-5); s.primedAt = iso(-10); s.notifiedAt = iso(-10); });

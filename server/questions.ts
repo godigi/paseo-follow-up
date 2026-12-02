@@ -283,7 +283,7 @@ export function needsYouQuestions(w: Workspace, agentId: string, call: { kind?: 
   }
   // Called twice in one turn: the last call wins, so what the first call created and this one doesn't keep closes.
   // Records from before 1.4.0-beta.25 have no createdIds; their questionIds were all created by the call.
-  if (previous) for (const id of previous.createdIds ?? previous.questionIds ?? []) {
+  if (previous && call.kind !== "done") for (const id of previous.createdIds ?? previous.questionIds ?? []) {
     const q = w.questions.find(q => q.id === id);
     if (q && isOpen(q) && !questionIds.includes(id) && q.via !== "ask") q.closed = { at: new Date(now).toISOString(), reason: "Replaced by a newer needs_you call.", by: agentId };
   }

@@ -7,12 +7,12 @@ import { ANY_HOOK_TEXT_PREFIXES } from "./message-sender";
 import { BATCH_PREFIXES, RECOVERY_TITLES } from "./legacy";
 import type { ListWorkspace as Workspace } from "./list";
 import { answerMessage, awaitingSend, duplicateOpenQuestions, findTaskCover, isOpen, isOther, TASK_DONE, taskCardsFor, taskNeed, parseAnswerMessage, parseAnswersMessage } from "./questions";
-import { briefAnswer, briefAnswers, briefAsks, briefStep, reviewersBriefPr, shouldReopen, type Brief } from "./brief";
+import { askExpired, briefAnswer, briefAnswers, briefAsks, briefStep, pickBrief, reviewersBriefPr, shouldReopen, type Brief } from "./brief";
 import { workspaceHeadline, sayNew, repeatsRow, flagHeadline, HEADLINE_WORD, FYI_KEYS, isAsk } from "./headline";
-import { finishOutlived, flagFate, newEntry, prEndEvent, REASONS, reduce, type InboxRow } from "./inbox";
+import { endedPrs, finishOutlived, flagFate, liveFlag, newEntry, onlyNotices, sectionOf, prEndEvent, REASONS, reduce, type Entry, type InboxRow } from "./inbox";
 import { blockedOnDeveloper, completionCheck, liveWorkingTask, summary } from "./model";
 import { liveLine, needsYou, reviewersAskStands, type NeedItem } from "./attention";
-import { HOME_GROUPS, homeCounts, prChip, trackedGroup, type HomeModel } from "./home";
+import { buildHome, HOME_GROUPS, homeCounts, prChip, trackedGroup, type HomeModel } from "./home";
 import { freshPriorities, type Priority } from "./priorities";
 import { agentCard, automaticHold, batchView, holdSuperseded } from "./status";
 import { conditionId, isCapped, mainWait, NO_PROGRESS_CAP, personHeld, personPart, sendDecision, stuckRepair } from "./send-decision";
@@ -46,6 +46,27 @@ export type Invariant = { id: string; why: string; check(w: Workspace, now: numb
 const inFlight = (w: Workspace) => w.batches.some(b => ["sending", "sent"].includes(b.state));
 const lines = (w: Workspace, now: number) => [liveLine(w, now).text, agentCard(w, now)?.line ?? "", batchView(w, now)?.line ?? "", ...needsYou(w, now).flatMap(i => [i.title, "blocker" in i ? i.blocker ?? "" : ""])];
 
+/**
+ * A rule that doesn't depend on the workspace is judged once per process: the worker runs every invariant on every
+ * changed workspace, so building the same rows and cards each time would only cost memory.
+ */
+function once(rule: (now: number) => string | null): (w: Workspace, now: number) => string | null {
+  let judged: { detail: string | null } | undefined;
+  return (_, now) => (judged ??= { detail: rule(now) }).detail;
+}
+function mergeNoticeRule(now: number): string | null {
+  const at = new Date(now).toISOString();
+  const item = { kind: "send", key: "send:b", batchId: "b", tasks: [], what: "1 repair", blocker: null, title: "1 repair ready", detail: "" } as unknown as NeedItem;
+  for (const reason of ["pr_merged", "pr_closed"] as const) {
+    const row = { agentId: "main", workspaceId: null, title: "Main", workspaceTitle: null, multiRoot: false, status: "idle", delegatedFrom: null, resumesAt: null, lastActivityAt: at,
+      needs: { reasons: [{ reason, at, detail: "#1 merged", dedupeKey: reason }], since: at }, snooze: null, signedOffAt: null, undoable: false, seq: 1, muteTurn: false, enable_finish_flags: true, brief: null } as InboxRow;
+    const v = mergeNoticeViolations([row], buildHome({ now, rows: [row], tracked: [], paseo: [] }), now)[0];
+    if (v) return `${reason}: ${v.detail}`;
+    const h = flagHeadline(row, now, [item]);
+    if (!h || h.key === reason) return `${reason}: the pill reads the notice over "1 repair ready"`;
+  }
+  return null;
+}
 export const INVARIANTS: Invariant[] = [
   {
     id: "an-answer-in-progress-is-never-lost",
@@ -506,6 +527,39 @@ export const INVARIANTS: Invariant[] = [
     },
   },
   {
+    id: "an-ask-expires-with-its-pr",
+    why: "An agent asked the developer to merge its pull request, the pull request merged, and Needs you still asked: only Follow-up's own PR cards closed with their fact. The agent's own review or action about PRs that have all merged or closed is history, with the finish that carried it (askExpired); an open, unread or untracked PR keeps the ask (expiredAskViolations).",
+    check(w) {
+      const ended = endedPrs([w]);
+      // One PR that is over and one that isn't stand for the rest, and no card is built: the worker runs this on every
+      // changed workspace (a-check-costs-linear-in-its-workspace).
+      const isOver = (p: Workspace["prs"][number]) => w.enable_tracking && !w.archived && !p.error && !!p.snapshot?.complete && p.snapshot.state !== "OPEN";
+      for (const pr of [w.prs.find(isOver), w.prs.find(p => !isOver(p))]) {
+        if (!pr) continue;
+        const ask = { state: "open" as const, source: "agent" as const, kind: "action" as const, questionIds: [], factsPr: null, expiryPrs: [pr.key.toLowerCase()], links: [] };
+        if (askExpired(ask, ended) !== isOver(pr)) return `#${pr.number}: an ask to merge it ${isOver(pr) ? "outlives it" : "expires while it may still apply"}`;
+      }
+      return null;
+    },
+  },
+  {
+    id: "a-merge-notice-is-never-an-ask",
+    why: "\"Merged · <PR title>\" sat in Needs you, counted with the asks, with nothing to answer. A flag that only reports a merged or closed PR, with nothing asked beside it, is news: no Needs-you row, no count, not what Sign off & next opens, and any workspace item headlines over it (mergeNoticeViolations).",
+    check: once(mergeNoticeRule),
+  },
+  {
+    id: "a-plain-finish-is-never-an-ask",
+    why: "A completed turn with no stated ask is readable in chat and creates no flag. A stored fallback brief cannot put the workspace in Needs you.",
+    check: once(() => {
+      const at = "2026-12-01T12:00:00.000Z";
+      const e = reduce(newEntry("agent"), { type: "turn_end", outcome: "completed", detail: "Finished", quiet: true }, at);
+      if (e.needs) return "a plain completed turn raised a flag";
+      const prior = reduce(e, { type: "turn_end", outcome: "completed", detail: "Finished" }, at);
+      const fallback = { kind: "unknown", source: "none", state: "open" };
+      return liveFlag("idle", prior.needs, fallback).needs ? "a stored fallback still flags" : null;
+    }),
+  },
+  {
     id: "an-ask-outranks-a-pr-flag",
     why: "2026-11-29 polish audit (P1-1): Billing retries had an open Q1, but its Home and sidebar row read \"Merged\", the pill \"Merged 34m\", and the popover led with Sign off over the question. A flag that only reports news (a merged or closed PR, a finish) never headlines over an ask: an open question, a decision, an answer not sent, or the agent's own asking brief (askOutranksFlagViolations).",
     check(w, now) {
@@ -515,6 +569,13 @@ export const INVARIANTS: Invariant[] = [
         const row = { agentId: w.mainAgentId ?? "main", needs: { reasons: [{ reason, at, detail: reason === "finished" ? "Finished" : "#1 merged", dedupeKey: reason }], since: at }, snooze: null, brief: null };
         const v = askOutranksFlagViolations(row, items, now)[0];
         if (v) return `${reason}: ${v.detail}`;
+      }
+      for (const item of items) {
+        if (item.kind !== "reviewers") continue;
+        const needs = { reasons: [{ reason: "reviewers" as const, at, detail: `#${item.number}`, dedupeKey: "reviewers" }], since: at };
+        const brief = { source: "agent", kind: "action", state: "open", ask: "Rotate the staging key", questionIds: [] } as unknown as Brief;
+        const v = askOutranksFlagViolations({ agentId: w.mainAgentId, needs, snooze: null, brief }, items, now)[0];
+        if (v) return `reviewers: ${v.detail}`;
       }
       return null;
     },
@@ -989,12 +1050,42 @@ export function doneBriefViolations(row: Pick<InboxRow, "agentId" | "needs" | "s
 }
 
 /**
+ * `an-ask-expires-with-its-pr`: no inbox entry keeps the agent's own review or action open once every PR it is about has merged
+ * or closed, nor the finish that carried it.
+ */
+export function expiredAskViolations(entries: Pick<Entry, "agentId" | "needs" | "brief">[], workspaces: Workspace[]): { id: string; detail: string }[] {
+  const ended = endedPrs(workspaces);
+  return entries.flatMap(e => {
+    const b = e.brief;
+    if (!b) return [];
+    const id = "an-ask-expires-with-its-pr";
+    if (askExpired(b, ended)) return [{ id, detail: `${e.agentId} still asks "${b.ask.slice(0, 40)}" though its linked PRs are over` }];
+    if (b.state === "superseded" && askExpired({ ...b, state: "open" }, ended) && e.needs?.reasons.some(r => r.reason === "finished" && r.at <= b.at)) return [{ id, detail: `${e.agentId} still flags the finish that asked about its ended PRs` }];
+    return [];
+  });
+}
+
+/**
+ * `a-merge-notice-is-never-an-ask`: a row flagged only for merged or closed PRs, asking nothing, is not in Needs you:
+ * not its section, and no Needs-you row on Home is its own.
+ */
+export function mergeNoticeViolations(rows: InboxRow[], model: Pick<HomeModel, "byKey">, now: number): { id: string; detail: string }[] {
+  return rows.filter(onlyNotices).flatMap(row => sectionOf(row, now) === "needs" || model.byKey.get(`agent:${row.agentId}`)?.group === "needs"
+    ? [{ id: "a-merge-notice-is-never-an-ask", detail: `${row.agentId} sits in Needs you for "${row.needs!.reasons[0]!.detail}"` }] : []);
+}
+
+/**
  * `an-ask-outranks-a-pr-flag` (2026-11-29 polish audit, P1-1): a flag that only reports news (FYI_KEYS: a merged or
  * closed PR, a finish without an ask) never headlines while the row has an ask: the workspace's open question,
  * decision or unsent answer, or the agent's own asking brief. The pill, Home's row and the sidebar read the ask.
  */
 export function askOutranksFlagViolations(row: Pick<InboxRow, "agentId" | "needs" | "snooze" | "brief">, items: NeedItem[], now: number): { id: string; detail: string }[] {
   const h = flagHeadline(row, now, items);
+  // The add-reviewers headline keeps its word, but its line is never the PR's title while the agent asks in its own words.
+  if (h?.key === "reviewers" && row.brief?.source === "agent" && briefAsks(row.brief, row) && row.brief.ask !== h.line) {
+    const titles = [...items.flatMap(i => i.kind === "reviewers" ? [i.detail] : []), ...(row.needs?.reasons.flatMap(r => r.reason === "reviewers" && r.title ? [r.title] : []) ?? [])];
+    if (titles.includes(h.line)) return [{ id: "an-ask-outranks-a-pr-flag", detail: `${row.agentId} reads the PR title "${h.line}" over its ${row.brief.kind} brief` }];
+  }
   if (!h || !FYI_KEYS.has(h.key)) return [];
   const asks = items.filter(isAsk);
   if (asks.length) return [{ id: "an-ask-outranks-a-pr-flag", detail: `${row.agentId} reads "${h.label}" over ${asks[0]!.title}` }];

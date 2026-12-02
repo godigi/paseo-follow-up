@@ -383,7 +383,11 @@ export function buildHome(input: { rows: InboxRow[]; tracked: Workspace[]; paseo
       out.push(make({ ...base, group: "later", tier: null, icon: "AlarmClock", tone: "muted", word: h ? rowWord(h) : null,
         line: h && sayNew(h.line, { chip: prChip(w)?.label }) !== rowWord(h) ? sayNew(h.line, { chip: prChip(w)?.label }) : "", badges: [], pr: prChip(w), at: row.needs?.since ?? null, wakeAt: row.snooze?.until ?? null }));
       if (row.workspaceId) covered.add(row.workspaceId);
+      // a-merge-notice-is-never-an-ask: a "notice" section draws no row and covers nothing, so the workspace's own row
+      // speaks, on the quiet side or in Needs you for its own items.
     } else if (section === "running") {
+      // Give independent workspace items their own row even while the agent's pill holds a merge notice.
+      if (w?.enable_tracking && needsYou(w, now).length) continue;
       const sending = w && w.mainAgentId === row.agentId ? sendingOf(w, now, { held }) : null;
       if (sending) out.push(make({ ...base, group: "sending", tier: null, icon: sendingIcon(sending), tone: "running", word: null, line: sending.line, badges: [], pr: prChip(w), at: sending.state === "sent" ? sending.when ?? row.lastActivityAt : row.lastActivityAt, sendNow: sendNowOf(sending) }));
       else out.push(make({ ...base, group: "running", tier: null, icon: row.resumesAt ? "CirclePause" : "LoaderCircle", tone: "running",

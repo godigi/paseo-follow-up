@@ -1,0 +1,3 @@
+- When a pull request merges or closes, an agent's request to review it or act on it leaves Needs you. A merge or close with nothing asked is news on the agent's pill, no longer a Needs-you item.
+- A row that asks for reviewers shows what the agent asked, not the pull request's title, when there's nobody to suggest.
+- A completed turn without an ask stays in chat and leaves Needs you clear.

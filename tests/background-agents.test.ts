@@ -89,7 +89,14 @@ test("a background agent's turns raise no inbox rows; a root agent's still do", 
     async tail(id) { tails[id] = []; return []; }, async clearAttention() {},
   };
   const none: Sources = { ledger: async () => [], defer: async () => false, session: async () => false, schedule: async () => false };
-  const inbox = testStore(Inbox, dir, { enabled: async () => ({ enable_inbox: true, enable_inbox_pr_closed: true }), directory, sources: none, guard: async () => null, graceMs: 5, now: () => Date.parse("2026-11-10T00:01:00.000Z") });
+  const inbox = testStore(Inbox, dir, {
+    enabled: async () => ({ enable_inbox: true, enable_inbox_pr_closed: true }), directory, sources: none,
+    guard: async () => null, graceMs: 5, now: () => Date.parse("2026-11-10T00:01:00.000Z"),
+    briefs: {
+      async call() { return { at: Date.parse("2026-11-10T00:01:00.000Z"), turnId: "t1", call: { kind: "action", ask: "Confirm the export format" } }; },
+      async pr() { return null; }, async sink() {},
+    },
+  });
   await inbox.store.mutate(s => { s.importedAt = "2026-11-10T00:00:00.000Z"; s.lastSeen = "2026-11-10T00:00:30.000Z"; s.primedAt = "2026-11-10T00:00:00.000Z"; s.notifiedAt = "2026-11-10T00:00:00.000Z"; });
   for (const id of ["helper", "main"]) {
     await inbox.turnStarted({ id, workspaceId: "w1" }, "t1");
@@ -97,7 +104,7 @@ test("a background agent's turns raise no inbox rows; a root agent's still do", 
   }
   const entries = (await inbox.store.snapshot()).entries;
   assert.equal(entries.helper, undefined, "no Needs-you row for a helper");
-  assert.ok(entries.main, "the root agent's finish still flags");
+  assert.ok(entries.main?.needs, "the root agent's stated ask still flags");
   assert.equal("helper" in tails, false, "and its timeline isn't read");
 });
 
