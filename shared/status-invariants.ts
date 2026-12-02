@@ -241,14 +241,14 @@ export const INVARIANTS: Invariant[] = [
   },
   {
     id: "a-failing-check-left-to-a-person-outlives-a-push",
-    why: "A check that fails on purpose (a redesign in progress, a review that blocks until a new design lands) was answered by the agent and sent again on every push: a failing-checks condition was told by its head commit as well as its checks, so the human-only answer held one commit only. Checks left to a person stay theirs on any commit until another check fails, they pass, or the developer hands them back, and Needs you keeps showing them.",
+    why: "A check that fails on purpose (a redesign in progress, a review that blocks until a new design lands) was answered by the agent and sent again on every push: a failing-checks condition was told by its head commit as well as its checks, so the human-only answer held one commit only. Checks left to a person stay theirs on any commit until another check fails, they are seen to succeed, or the developer hands that repair back, and Needs you keeps showing them while their result is unknown.",
     check(w, now) {
       if (!w.enable_tracking || w.archived) return null;
       // Only a message formed after the answer: one queued behind the open message is re-derived on the next refresh.
       for (const queued of w.batches.filter(b => b.state === "pending" && !recoveryBatch(b))) for (const t of queued.tasks) {
         if (!t.checks) continue;
         const left = new Set(w.batches.filter(b => b.humanOnly && b.state === "completed" && !!b.settledAt && Date.parse(b.settledAt) < Date.parse(queued.createdAt))
-          .flatMap(b => b.tasks.filter(x => x.key === t.key).flatMap(x => x.checks ?? [])));
+          .flatMap(b => b.tasks.filter(x => x.key === t.key && !x.handedBack).flatMap(x => (x.checks ?? []).filter(name => !x.passed?.includes(name)))));
         if (t.checks.every(name => left.has(name))) return `${t.key} is queued again though ${t.checks.join(", ")} was left to a person`;
       }
       const shown = new Set(allNeeds(w, now).flatMap(i => i.kind === "person" ? [i.taskKey] : []));

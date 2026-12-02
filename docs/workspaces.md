@@ -164,13 +164,22 @@ Tests: `tests/main-claim.test.ts`, `tests/main-handover.test.ts`.
    - **A failing check left to a person outlives a push** (`a-failing-check-left-to-a-person-outlives-a-push`). A
      failing-checks condition's fingerprint includes the head, so a push alone makes a new one. A human-only answer is
      held by check name instead (`Task.checks`, `personHeld`): while every required check failing now was left to a
-     person, on any head and in one answer or several, nothing is sent and the person item stays in Needs you. It goes
-     out again when a check no answer covered fails, or on Hand back to agent. A covered check that passes drops off
-     the answer once every required check has reported on the head (`releasePassedChecks`), so its next failure is
-     new; a head still running or a PR GitHub didn't answer for releases nothing. The hold is by name, so a different
-     failure under the same check name stays with the developer until the check has passed. A record saved before
-     checks were listed holds its own head only. Only `humanOnly` does this: after a `completed` or plain `blocked`
-     answer, a new head's failure is sent as before.
+     person, on any head and in one answer or several, nothing is sent. It goes out again when a check no answer covers
+     fails, or on Hand back to agent, which releases that repair only (`Task.handedBack`): the other PRs in the same
+     answer stay with the developer.
+     - **A pass ends the failure** (`recordPassedChecks`). A required check seen to succeed on the head
+       (`Snapshot.passedChecks`) is noted on every message that carried it (`Task.passed`), each check on its own,
+       whatever the others are doing: no answer holds it any more, and those sends no longer count toward
+       `NO_PROGRESS_CAP`, a Retry's recorded count included. A skip, a running check or a PR GitHub didn't answer for
+       is not a pass. A humanOnly answer clears the passes noted during its turn: it is about the checks as the agent
+       leaves them.
+     - **Unknown keeps the item** (`awaitedChecks`). While a left check's result isn't in (a new head with nothing
+       reported, a run in progress, a PR GitHub didn't answer for), the person item and Hand back to agent stay, even
+       beside a repair for another check of that PR. It leaves when the check passes, when every required check has
+       reported and it isn't failing (the answer still covers it), when the PR ends or turns draft, or on Hand back.
+     - The hold is by name, so a different failure under the same check name stays with the developer until the check
+       has passed. A record saved before checks were listed holds its own head only. Only `humanOnly` does this: after
+       a `completed` or plain `blocked` answer, a new head's failure is sent as before.
    - **A person part is a person item** (`a-person-part-is-a-person-item`). When only part of a batch waits on a person
      (one review thread needs the reviewer's call), the agent names it in `acknowledge_batch` `waitingOn` with any
      outcome and goes on with the rest (`Batch.waitingOn`). The agent's latest answer for that task decides

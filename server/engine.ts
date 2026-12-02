@@ -23,7 +23,7 @@ import { recordSnapshot } from "./deployment-anchor";
 import { askRefusal } from "../shared/reopen";
 import { pruneUnsent } from "./batch-archive";
 import { holdSuperseded, liftHold } from "../shared/status";
-import { agentAnswered, DEFAULT_MAX_AUTO_SENDS, runningAutoTurns, changedNotGone, conditionId, holdsQueue, inProgressHolds, IN_PROGRESS_MAX_MS, isCapped, MAIN_WAIT, movedOnReason, personHeld, personPart, QUIET_WAIT, readSince, releasePassedChecks, repairWait, sendDecision, settleUnacknowledged, stillApplies, stuckRepair, UNACKNOWLEDGED_MS, type MainWait } from "../shared/send-decision";
+import { agentAnswered, DEFAULT_MAX_AUTO_SENDS, runningAutoTurns, changedNotGone, conditionId, holdsQueue, inProgressHolds, IN_PROGRESS_MAX_MS, isCapped, MAIN_WAIT, movedOnReason, personHeld, personPart, QUIET_WAIT, readSince, recordPassedChecks, awaitedChecks, repairWait, sendDecision, settleUnacknowledged, stillApplies, stuckRepair, UNACKNOWLEDGED_MS, type MainWait } from "../shared/send-decision";
 import { isRepair } from "../shared/task-rows";
 import { outsideQuestions, parseOutsideId, type OutsideRun } from "../shared/outside-run";
 import { dismissItem, undoDismissItem } from "./dismiss";
@@ -859,7 +859,7 @@ export class Engine {
    */
   settleTasks(w: Workspace): void { if (w.enable_tracking && !w.archived) this.reconcile(w); }
   private reconcile(w: Workspace): void {
-    releasePassedChecks(w);
+    recordPassedChecks(w);
     const tasks = tasksFor(w, this.now(), this.wording);
     // Hysteresis: a queued Done check survives the agent's own turns; only a real change (new work, Done) ends it.
     const queuedCheck = w.batches.find(b => b.state === "pending" && completionCheck(b));
@@ -886,6 +886,7 @@ export class Engine {
       if (why) held.push({ task: t, held: why });
     }
     const fresh = open.filter(t => !held.some(h => h.task === t));
+    held.push(...awaitedChecks(w, open, held));
     if (held.length || w.heldTasks?.length) w.heldTasks = held;
     let pending = w.batches.find(b => b.state === "pending" && !isRecovery(b));
     if (!fresh.length) {
@@ -969,6 +970,8 @@ export class Engine {
       // completed and its unchanged conditions wait for that work (inProgressHolds), never sent again meanwhile.
       b.state = humanOnly || outcome === "in_progress" ? "completed" : outcome; b.result = result; b.acknowledgmentError = null; b.settledAt = new Date(this.now()).toISOString();
       if (humanOnly) b.humanOnly = true; else delete b.humanOnly;
+      // The answer is about the checks as the agent leaves them: a pass seen during its turn doesn't undo it.
+      if (humanOnly) for (const t of b.tasks) delete t.passed;
       // The person part is this answer's: a later answer without one says nothing waits on a person any more.
       // An in_progress answer that names none carries the last one over: "already on it" isn't "nothing waits on a person".
       // A completed or blocked answer without one, or Hand back to agent, clears it.

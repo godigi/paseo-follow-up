@@ -19,7 +19,7 @@ import { boundHistory } from "./history";
  */
 const DEPLOYMENT_DETAIL = { evidence: true, commits: true } as const;
 // repoMerge stays: Home's Merge button reads it to say "Add to merge queue" (shared/merge-click.ts mergeScope).
-const SNAPSHOT_DETAIL = { base: true, trunk: true, headBranch: true } as const;
+const SNAPSHOT_DETAIL = { base: true, trunk: true, headBranch: true, passedChecks: true } as const;
 const PR_DETAIL = { discoveredFromSubmission: true } as const;
 const OBLIGATION_DETAIL = { evidence: true, previousTitles: true, createdBy: true } as const;
 const BATCH_DETAIL = { contextPath: true, recoveryHandoffs: true, acknowledgmentError: true } as const;

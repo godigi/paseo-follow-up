@@ -37,6 +37,8 @@ export const snapshotSchema = z.object({
   mergeWhenReady: z.enum(["on", "off", "unknown"]).default("unknown"),
   threads: z.array(z.object({ id: z.string(), updatedAt: z.string() })),
   failedChecks: z.array(z.string()), otherFailedChecks: z.array(z.string()).optional(), checksPending: z.boolean(),
+  /** Required checks that succeeded on the head, by name: the only proof a failure ended (recordPassedChecks). */
+  passedChecks: z.array(z.string()).optional(),
   /** Any check still running, required or not (a non-required one can still fail). Drives polling cadence (shared/poll.ts). */
   checksRunning: z.boolean().optional(),
   /**
@@ -135,10 +137,16 @@ export const taskSchema = z.object({
   parts: z.array(z.string().max(300)).optional(),
   /**
    * A failing-checks task: the required checks it is about. On a batch the agent left to a person (Batch.humanOnly) this
-   * is what stays theirs on any commit, and a check that passes afterwards drops off it (releasePassedChecks). Absent on
-   * older records, which hold their own commit only.
+   * is what stays theirs on any commit. Absent on older records, which hold their own commit only.
    */
   checks: z.array(z.string()).optional(),
+  /**
+   * On a sent batch's task: those of `checks` seen to succeed since (recordPassedChecks). A passed check is nobody's
+   * any more, and a send with one was about a failure that ended, so the no-progress cap doesn't count it.
+   */
+  passed: z.array(z.string()).optional(),
+  /** On a human-only batch's task: the developer handed this repair back to the agent, so the answer no longer holds it. */
+  handedBack: z.boolean().optional(),
 });
 export const batchSchema = z.object({
   id: idSchema, tasks: z.array(taskSchema),

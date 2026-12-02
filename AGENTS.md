@@ -2505,15 +2505,18 @@ These are product rules. Each has tests, and breaking one is a bug even when the
 
 199. **A failing check left to a person outlives a push** (`a-failing-check-left-to-a-person-outlives-a-push`). When
    the agent acknowledges a repair blocked with `humanOnly`, its failing checks stay the developer's by name, not by
-   commit: while every required check failing now was left to a person (in one answer or several), no repair is sent,
-   and Needs you keeps the person item (invariant 54). A check no answer covered, or Hand back to agent, sends it
-   again; a covered check that passes once every required check has reported drops off the answer, so a later failure
-   is new. Unknown is not passed (invariant 7): a commit still running or an unread PR releases nothing. Conflicts,
-   reviews and answers without `humanOnly` stay keyed by their exact condition. 2026-12-02: an agent answered that a
-   failing check was intentional (it blocks until a redesign lands) and got the same repair again after each push: the
-   condition's fingerprint is the head plus the failing checks, so the answer held one commit. A cap across commits was
-   rejected: a new failure under the same check name after a real attempt is ordinary work. Guarded by
-   `tests/expected-failing-check.test.ts` and `INVARIANTS` ([docs/workspaces.md](docs/workspaces.md#repairs-q49-q141)).
+   commit: while every required check failing now was left to a person (in one answer or several), no repair is sent
+   (invariant 54). An answer covers a check until that check is seen to succeed or the developer hands that repair
+   back; Hand back releases only the repair picked, never the rest of its answer. A required check that succeeds is
+   released at once, whatever the others are doing, and the sends that carried it stop counting toward the no-progress
+   cap, so the cap counts only attempts on the current failure. Unknown is not passed and not gone (invariant 7): a
+   skip, a running check or an unread PR releases nothing, and the person item with its Hand back stays while the
+   result is out. Conflicts, reviews and answers without `humanOnly` stay keyed by their exact condition. 2026-12-02:
+   an agent answered that a failing check was intentional (it blocks until a redesign lands) and got the same repair
+   again after each push: the condition's fingerprint is the head plus the failing checks, so the answer held one
+   commit. A cap across commits was rejected: a new failure under the same check name after a real attempt is ordinary
+   work. Guarded by `tests/expected-failing-check.test.ts` and `INVARIANTS`
+   ([docs/workspaces.md](docs/workspaces.md#repairs-q49-q141)).
 
 ## Bugs
 

@@ -5,7 +5,7 @@ import { finishedPr } from "../shared/finished";
 import { searchRows } from "../shared/search";
 import { sendingOf } from "../shared/sending";
 import { agentActor, type Actor } from "../shared/actor";
-import { conditionId, leftAbout, noProgressSends, personPart } from "../shared/send-decision";
+import { conditionId, noProgressSends, personPart } from "../shared/send-decision";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { ActionPlan } from "../shared/pr-actions";
@@ -111,8 +111,9 @@ export function controlWorkspace(state: State, input: { workspaceId: string; ena
   if (input.retryTask && w.heldTasks?.some(h => (h.held === "capped" || h.held === "person") && h.task.key === input.retryTask)) {
     const h = w.heldTasks.find(h => (h.held === "capped" || h.held === "person") && h.task.key === input.retryTask)!;
     const id = conditionId(h.task);
-    // Every answer that left it to a person, an earlier commit's too (leftAbout).
-    if (h.held === "person") for (const b of w.batches) if (b.humanOnly && b.tasks.some(t => leftAbout(t, h.task))) delete b.humanOnly;
+    // Only the selected repair, in every answer that left it to a person (an earlier commit's too): the rest of those
+    // answers stands.
+    if (h.held === "person") for (const b of w.batches) if (b.humanOnly) for (const t of b.tasks) if (t.key === h.task.key) t.handedBack = true;
     w.taskRetries = { ...w.taskRetries, [id]: (w.taskRetries?.[id] ?? 0) + noProgressSends(w, h.task) };
     w.heldTasks = w.heldTasks!.filter(x => x !== h);
   }
@@ -131,7 +132,7 @@ export function controlWorkspace(state: State, input: { workspaceId: string; ena
     else b.state = "cancelled";
     // The copy is a new message: it carries none of the old one's outcome marks.
     const { movedOn: _movedOn, inProgress: _inProgress, ...copy } = b;
-    w.batches.push({ ...copy, ...(recoveryBatch(b) ? { enable_manual_recovery: true } : {}), id: randomUUID(), messageId: randomUUID(), state: "pending", attempts: b.attempts + 1, createdAt: new Date(now).toISOString(), sentAt: null, settledAt: null, result: "", activityAt: null, acknowledgmentError: null });
+    w.batches.push({ ...copy, tasks: b.tasks.map(({ passed: _passed, ...t }) => t), ...(recoveryBatch(b) ? { enable_manual_recovery: true } : {}), id: randomUUID(), messageId: randomUUID(), state: "pending", attempts: b.attempts + 1, createdAt: new Date(now).toISOString(), sentAt: null, settledAt: null, result: "", activityAt: null, acknowledgmentError: null });
   }
   const at = new Date(now).toISOString();
   if (input.clearHold || input.retryBatchId && !recoveryBatch(w.batches.find(b => b.id === input.retryBatchId)!)) { w.completion = null; w.declaration = null; w.updatedAt = at; }

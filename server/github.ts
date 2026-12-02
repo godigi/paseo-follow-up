@@ -57,6 +57,16 @@ export function parsePr(pr: Node, trunk: string, observedAt: string, required: s
     else if (failed.has(conclusion)) failedChecks.push(name);
   }
   if ([...requiredSet].some(name => !seen.has(name))) checksPending = true;
+  // A required check passed when something under its name succeeded and nothing under it is out or failed. A skip is
+  // no pass: it never ran. Sorted, so GitHub's order never reads as a change.
+  const verdicts = new Map<string, boolean>();
+  for (const c of checks) {
+    const name = c.name ?? c.context;
+    const conclusion = c.conclusion ?? c.state;
+    if (!requiredSet.has(name) || ["SKIPPED", "NEUTRAL"].includes(conclusion)) continue;
+    verdicts.set(name, (verdicts.get(name) ?? true) && conclusion === "SUCCESS" && (!c.status || c.status === "COMPLETED"));
+  }
+  const passedChecks = [...verdicts].filter(([, ok]) => ok).map(([name]) => name).sort();
   if (foreign) { checksPending = true; checksRunning = true; }
   return {
     title: pr.title, url: pr.url, state: pr.state, head: pr.headRefOid, mergeCommit: pr.mergeCommit?.oid ?? null, mergedAt: pr.mergedAt ?? null, headBranch: pr.headRefName ?? "", base: pr.baseRefName, graphiteMergeStatus: null,
@@ -71,7 +81,7 @@ export function parsePr(pr: Node, trunk: string, observedAt: string, required: s
     },
     mergeWhenReady: "unknown",
     threads: threads.nodes.filter((t: Node) => !t.isResolved).map((t: Node) => ({ id: t.id, updatedAt: t.comments.nodes[0]?.updatedAt ?? observedAt })),
-    failedChecks, otherFailedChecks, checksPending, checksRunning, ...(checksHead ? { checksHead } : {}), checksSeen,
+    failedChecks, otherFailedChecks, passedChecks, checksPending, checksRunning, ...(checksHead ? { checksHead } : {}), checksSeen,
     complete: !threads.pageInfo.hasNextPage && !contexts?.pageInfo.hasNextPage && (pr.state !== "OPEN" || pr.mergeable !== "UNKNOWN"), observedAt,
     ...(typeof pr.mergeStateStatus === "string" ? { mergeStateStatus: pr.mergeStateStatus } : {}),
     ...(typeof pr.isInMergeQueue === "boolean" ? { inMergeQueue: pr.isInMergeQueue } : {}),

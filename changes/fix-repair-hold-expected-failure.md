@@ -1,1 +1,1 @@
-- A failing check your agent says only a person can move, such as one that fails on purpose, is no longer sent back to it after every push. It stays in Needs you until another check fails, it passes, or you hand it back.
+- A failing check your agent hands to you, such as one that fails on purpose, isn't sent back to it after every push. It stays in Needs you until it passes or you hand it back; a different failing check still goes to your agent.

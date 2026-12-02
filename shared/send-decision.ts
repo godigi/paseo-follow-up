@@ -1,4 +1,4 @@
-import type { Task, Batch as StoredBatch } from "./model";
+import type { Task, Batch as StoredBatch, Workspace as FullWorkspace } from "./model";
 import type { ListBatch as Batch, ListWorkspace as Workspace } from "./list";
 import { recoveryBatch } from "./follow-up";
 
@@ -163,7 +163,8 @@ export const conditionId = (t: Pick<Task, "key" | "fingerprint">) => `${t.key}:$
  */
 export function noProgressSends(w: Pick<Workspace, "batches" | "taskRetries">, t: Pick<Task, "key" | "fingerprint">, also?: Batch): number {
   const id = conditionId(t);
-  const sends = w.batches.filter(x => (x === also || x.state === "completed" && !!x.sentAt) && x.tasks.some(y => conditionId(y) === id)).length;
+  // A send whose check passed since was about a failure that ended (recordPassedChecks).
+  const sends = w.batches.filter(x => (x === also || x.state === "completed" && !!x.sentAt) && x.tasks.some(y => conditionId(y) === id && !y.passed?.length)).length;
   return sends - (w.taskRetries?.[id] ?? 0);
 }
 /** GitHub was read for the task's PR after `at` (an acknowledgment), so what it shows reflects the agent's work. */
@@ -190,46 +191,88 @@ export function settleUnacknowledged(w: Workspace, b: Batch, open: readonly Task
     : `The turn ended without an acknowledgment.${done ? ` ${done} done on GitHub.` : ""}${again ? ` ${again} still open ${again === 1 ? "goes" : "go"} in the next message.` : ""}${capped.length ? ` ${capped.length} sent ${NO_PROGRESS_CAP} times with no change ${capped.length === 1 ? "waits" : "wait"} for you.` : ""}`;
 }
 
-type Condition = Pick<Task, "key" | "fingerprint" | "checks">;
+type Condition = Pick<Task, "key" | "fingerprint" | "checks" | "passed" | "handedBack">;
+/** The checks of a human-only answer's task still left to a person: those not seen to succeed since. */
+const stillLeft = (left: Condition) => left.checks?.filter(name => !left.passed?.includes(name));
 /**
  * Whether a task of a human-only answer (`left`) is about what `t` shows now. Failing checks are told by their names,
- * not the commit (a-failing-check-left-to-a-person-outlives-a-push): about it while one of those still fails.
- * Everything else, and a record from before checks were listed, is the exact condition.
+ * not the commit (a-failing-check-left-to-a-person-outlives-a-push): about it while one of those still left fails.
+ * Everything else, and a record from before checks were listed, is the exact condition. A repair the developer handed
+ * back is no longer anyone's but the agent's.
  */
-export const leftAbout = (left: Condition, t: Condition) =>
-  left.checks && t.checks ? left.key === t.key && left.checks.some(name => t.checks!.includes(name)) : conditionId(left) === conditionId(t);
+export function leftAbout(left: Condition, t: Condition): boolean {
+  if (left.handedBack) return false;
+  const names = stillLeft(left);
+  return names && t.checks ? left.key === t.key && names.some(name => t.checks!.includes(name)) : conditionId(left) === conditionId(t);
+}
+/** The tasks of every standing human-only answer that `about` picks, oldest first. */
+function leftTasks(w: Pick<Workspace, "batches">, about: (x: Task) => boolean): Task[] {
+  const found: Task[] = [];
+  for (const b of w.batches) if (b.state === "completed" && b.humanOnly) for (const x of b.tasks) if (about(x)) found.push(x);
+  return found;
+}
 
 /**
  * The agent said only a person can move this (Batch.humanOnly) and nothing about it is new: it waits as the developer's
  * held "person" task, never an agent failure and never sent again on its own. For failing checks that is every check
  * failing now having been left to a person, in one answer or several, on any commit: a push alone gives a check that
  * fails on purpose nothing new to say. A changed condition (a new review, a conflict on a new head, a check no answer
- * covered) goes out as usual. Invariant a-human-only-outcome-is-a-human-item.
+ * covers) goes out as usual. Invariant a-human-only-outcome-is-a-human-item.
  */
 export function personHeld(w: Pick<Workspace, "batches">, t: Condition): boolean {
-  const left: Condition[] = [];
-  for (const b of w.batches) if (b.state === "completed" && b.humanOnly) for (const x of b.tasks) if (leftAbout(x, t)) left.push(x);
+  const left = leftTasks(w, x => leftAbout(x, t));
   if (!t.checks || left.some(x => !x.checks)) return left.length > 0;
-  return t.checks.every(name => left.some(x => x.checks!.includes(name)));
+  return t.checks.every(name => left.some(x => stillLeft(x)!.includes(name)));
 }
 
 /**
- * A check left to a person that has passed since is no longer theirs: once every required check has reported on the
- * commit, only those still failing stay covered, so its next failure goes out again. A commit still running, or a PR
- * GitHub didn't answer for, releases nothing: unknown is not passed.
+ * A required check seen to succeed ends its failure (a-failing-check-left-to-a-person-outlives-a-push): every message
+ * that carried it notes the pass (Task.passed), so no answer holds it any more and its next failure starts a fresh send
+ * count. Each check on its own, whatever the others are doing. A skip, a running check or a PR GitHub didn't answer for
+ * is not a pass.
  */
-export function releasePassedChecks(w: Pick<Workspace, "prs" | "batches">): void {
+export function recordPassedChecks(w: Pick<FullWorkspace, "prs" | "batches" | "taskRetries">): void {
   for (const b of w.batches) {
-    if (!b.humanOnly) continue;
+    if (!b.sentAt) continue;
     for (const t of b.tasks) {
-      if (!t.checks?.length) continue;
+      if (!t.checks) continue;
       const pr = w.prs.find(p => p.key === t.target);
-      const s = pr?.snapshot;
-      if (!s?.complete || pr!.error || s.checksPending !== false || !s.failedChecks) continue;
-      const failing = t.checks.filter(name => s.failedChecks!.includes(name));
-      if (failing.length < t.checks.length) t.checks = failing;
+      if (!pr?.snapshot?.complete || pr.error) continue;
+      const fresh = t.checks.filter(name => pr.snapshot!.passedChecks?.includes(name) && !t.passed?.includes(name));
+      if (!fresh.length) continue;
+      t.passed = [...t.passed ?? [], ...fresh];
+      // A Retry's recorded count was about the sends that no longer count.
+      if (w.taskRetries?.[conditionId(t)] !== undefined) delete w.taskRetries[conditionId(t)];
     }
   }
+}
+
+/**
+ * The person items for checks left to a person whose result isn't in: a new commit with nothing reported yet, a check
+ * still running, a PR GitHub didn't answer for. Unknown is not gone, so the item and its Hand back to agent stay until
+ * the check is seen to pass or fail, every required check has reported, or the PR ends. `open`: the tasks the PRs show
+ * now; `held`: those of them this refresh holds.
+ */
+export function awaitedChecks(w: Pick<FullWorkspace, "prs" | "batches" | "heldTasks">, open: readonly Task[], held: NonNullable<FullWorkspace["heldTasks"]>): NonNullable<FullWorkspace["heldTasks"]> {
+  const left = leftTasks(w, x => !x.handedBack && !!stillLeft(x)?.length);
+  const awaited: NonNullable<FullWorkspace["heldTasks"]> = [];
+  for (const key of new Set(left.map(x => x.key))) {
+    if (held.some(h => h.task.key === key)) continue;
+    const mine = left.filter(x => x.key === key), last = mine.at(-1)!;
+    const pr = w.prs.find(p => p.key === last.target);
+    const s = pr?.snapshot;
+    if (!pr || s && (s.state !== "OPEN" || s.draft)) continue;
+    const unread = !!pr.error || !s?.complete;
+    if (!unread && !s!.checksPending) continue;
+    const checks = [...new Set(mine.flatMap(x => stillLeft(x)!))].filter(name => unread || !s!.failedChecks.includes(name));
+    if (!checks.length) continue;
+    // The item it was a refresh ago keeps its identity, so one the developer removed stays removed.
+    const { passed: _passed, ...task } = w.heldTasks?.find(h => h.held === "person" && h.task.key === key)?.task ?? last;
+    // Never the identity of a repair the PRs show beside it: a held task and a queued one are never the same condition.
+    const taken = open.some(t => conditionId(t) === conditionId(task));
+    awaited.push({ task: { ...task, ...(taken ? { fingerprint: `${task.fingerprint}:awaited` } : {}), checks }, held: "person" });
+  }
+  return awaited;
 }
 
 /**
