@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { communicationReady } from "../shared/communication";
 import { taskSchedule } from "../shared/task-trigger";
 import { isWorkspaceRoot, type WorkspaceAgent } from "./workspace-agent";
-import { personPart, taskUpdate } from "../shared/send-decision";
+import { checksLeftToPerson, personChecksKey, personPart, taskUpdate, type LeftChecks } from "../shared/send-decision";
 
 function fingerprint(value: unknown): string { return createHash("sha256").update(JSON.stringify(value)).digest("hex"); }
 /**
@@ -20,6 +20,7 @@ export type TaskWording = { reviewFix?: (repo: string) => string | null; github?
 export function tasksFor(w: Workspace, now = Date.now(), wording: TaskWording = {}): Task[] {
   const tasks: Task[] = [];
   const add = (kind: Task["kind"], target: string, title: string, value: unknown, extra?: Pick<Task, "parts" | "checks">) => tasks.push({ key: `${kind}:${target}`, kind, target, title, fingerprint: fingerprint(value), ...extra });
+  let left: LeftChecks | undefined;
   for (const pr of w.prs) {
     const s = pr.snapshot;
     if (!s?.complete || pr.error || s.state !== "OPEN" || s.draft) continue;
@@ -31,7 +32,19 @@ export function tasksFor(w: Workspace, now = Date.now(), wording: TaskWording = 
       const fix = wording.reviewFix ? wording.reviewFix(pr.repo) : "/fix-pr";
       add("review", pr.key, fix ? `Use ${fix} for ${pr.repo}#${pr.number} (${reason})` : `Address review comments on ${pr.repo}#${pr.number} (${reason}): read the unresolved threads, fix, push, then reply and resolve`, [s.head, s.reviewDecision, [...s.threads].sort((a, b) => a.id.localeCompare(b.id))], s.threads.length ? { parts: s.threads.map(t => `${t.id}@${t.updatedAt}`).sort() } : undefined);
     }
-    if (s.failedChecks.length) { const checks = s.failedChecks.slice().sort(); add("checks", pr.key, `Fix required checks on ${pr.repo}#${pr.number}: ${s.failedChecks.join(", ")}`, [s.head, checks], { checks }); }
+    if (s.failedChecks.length) {
+      const failing = (names: string[]) => { const checks = names.slice().sort(); return { title: `Fix required checks on ${pr.repo}#${pr.number}: ${names.join(", ")}`, value: [s.head, checks], checks }; };
+      const all = failing(s.failedChecks);
+      // a-failing-check-left-to-a-person-outlives-a-push: when only some of the failing checks were left to a person,
+      // those are their own task (held as theirs) and the repair asks for the rest. A commit an answer covered whole
+      // stays one task.
+      const held = (left ??= checksLeftToPerson(w)).get(`checks:${pr.key}`);
+      const theirs = held ? s.failedChecks.filter(name => held.names.has(name)) : [];
+      const mixed = theirs.length > 0 && theirs.length < s.failedChecks.length && !held!.fingerprints.has(fingerprint(all.value));
+      const ask = mixed ? failing(s.failedChecks.filter(name => !theirs.includes(name))) : all;
+      add("checks", pr.key, ask.title, ask.value, { checks: ask.checks });
+      if (mixed) { const kept = failing(theirs); tasks.push({ key: personChecksKey(pr.key), kind: "checks", target: pr.key, title: kept.title, fingerprint: fingerprint(kept.value), checks: kept.checks }); }
+    }
     const parent = w.prs.find(p => p.key === pr.parent);
     if (parent?.snapshot?.state === "MERGED") add("restack", pr.key, wording.github?.(pr.repo) || s.prWorkflow === "github" ? `Restack ${pr.repo}#${pr.number} onto ${s.trunk} after ${parent.repo}#${parent.number} merged: rebase, push with --force-with-lease, and retarget with gh pr edit --base ${s.trunk} if GitHub didn't` : `Reconcile stack parent after ${parent.repo}#${parent.number} merged`, [parent.key, parent.snapshot.head]);
   }

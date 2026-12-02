@@ -2550,14 +2550,16 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    ([docs/prs.md](docs/prs.md#who-merges)).
 
 204. **A failing check left to a person outlives a push** (`a-failing-check-left-to-a-person-outlives-a-push`). A
-   human-only answer to a failing-checks repair holds the check names it covered (`Task.checks`, `personAnswer` in
-   `shared/send-decision.ts`), not just that commit: while every failing check of the PR is named in a standing answer,
-   nothing is auto-sent on any commit, and Needs you shows the person item with the agent's reason. It ends only when a
-   check outside them fails or the developer presses Hand back to agent, which releases that task alone
-   (`handBackToAgent`); passes are deliberately not tracked, so a covered check that fails again stays visible and
-   theirs. Records without names hold their own fingerprint. 2026-12-02: an agent said a check failed on purpose and
-   the same repair went out after each push, four times, because a checks fingerprint includes the head. Guarded by
-   `tests/expected-failing-check.test.ts` ([docs/workspaces.md](docs/workspaces.md#repairs-batches)).
+   human-only answer holds across commits only the failing checks the agent names in `acknowledge_batch` `humanChecks`
+   (`Batch.humanChecks`, `identifiedChecks` in `shared/send-decision.ts`): those are never auto-sent on any commit, and
+   Needs you shows a person item with the agent's reason. Other failing checks on the PR are repaired as usual, in a
+   message that leaves the held ones out, beside a person item for those. Nothing is guessed from the message or read
+   from the answer's words: an answer that names no check holds only the commit it answered. The developer's Hand back
+   to agent releases that task alone (`handBackToAgent`; an answer that names no check is released only for the
+   condition handed back); passes are deliberately not tracked, so a held check that fails again stays visible and
+   theirs. 2026-12-02: an agent said a check failed on purpose and the same repair went out after each push, four
+   times, because a checks fingerprint includes the head. Guarded by `tests/expected-failing-check.test.ts`
+   ([docs/workspaces.md](docs/workspaces.md#repairs-batches)).
 
 ## Bugs
 

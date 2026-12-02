@@ -194,25 +194,51 @@ export function settleUnacknowledged(w: Workspace, b: Batch, open: readonly Task
 const leftToPerson = (b: Pick<Batch, "state" | "humanOnly" | "handedBack">, taskKey: string) =>
   b.state === "completed" && !!b.humanOnly && !b.handedBack?.includes(taskKey);
 
+const PERSON_CHECKS = "checks:person:";
+/**
+ * The key of a PR's checks left to a person while other checks on it fail too: their own held task beside the repair
+ * for the rest (server/tasks.ts). `kind:...#number` like any task key.
+ */
+export const personChecksKey = (prKey: string) => `${PERSON_CHECKS}${prKey}`;
+/** The key a task's answers are recorded under: a PR's person checks are part of its checks task. */
+export const answerKey = (taskKey: string) => taskKey.startsWith(PERSON_CHECKS) ? `checks:${taskKey.slice(PERSON_CHECKS.length)}` : taskKey;
+
+/**
+ * The failing checks a human-only answer identifies as a person's, by task key (Batch.humanChecks): only the ones the
+ * agent names. An answer that names none doesn't say which checks it means (the agent may have fixed some, or all and
+ * be waiting on something else), so nothing is guessed from the message or read from the answer's words: it holds the
+ * commit it answered only. Throws on a name the message didn't carry.
+ */
+export function identifiedChecks(tasks: readonly Pick<Task, "key" | "checks">[], named: readonly { pr: string; check: string }[] = []): Record<string, string[]> | undefined {
+  const out: Record<string, string[]> = {};
+  for (const { pr, check } of named) {
+    const key = `checks:${pr}`;
+    if (!tasks.find(t => t.key === key)?.checks?.includes(check)) {
+      const listed = tasks.flatMap(t => t.checks ? [`${t.key.slice("checks:".length)}: ${t.checks.join(", ")}`] : []);
+      throw new Error(`humanChecks: this message didn't list "${check}" as failing on ${pr}. ${listed.length ? `It listed ${listed.join("; ")}.` : "It lists no failing checks: leave humanChecks out."}`);
+    }
+    if (!out[key]?.includes(check)) (out[key] ??= []).push(check);
+  }
+  return named.length ? out : undefined;
+}
+
 /**
  * The human-only answer (Batch.humanOnly) that holds this condition, else null. It holds the same condition (key and
  * fingerprint). Failing checks are also held by name: a push alone changes their fingerprint and gives a check that
- * fails on purpose nothing new to say, so while every check failing now was named in a standing answer for this task,
- * in one or several, on any commit, it stays the developer's (a-failing-check-left-to-a-person-outlives-a-push). Of
- * several, the latest one about a check failing now. Records without names (Task.checks) hold their fingerprint only.
+ * fails on purpose nothing new to say, so while every check failing now was identified as a person's
+ * (Batch.humanChecks) by a standing answer, in one or several, on any commit, it stays the developer's
+ * (a-failing-check-left-to-a-person-outlives-a-push). Of several, the latest one about a check failing now. An answer
+ * that identifies no check, and every record saved before they were, holds its fingerprint only.
  */
 export function personAnswer(w: Pick<Workspace, "batches">, t: Pick<Task, "key" | "fingerprint" | "checks">): Batch | null {
-  const id = conditionId(t);
+  const key = answerKey(t.key);
   const uncovered = new Set(t.checks);
   let latest: Batch | null = null;
   for (let i = w.batches.length - 1; i >= 0; i--) {
     const b = w.batches[i]!;
-    if (!leftToPerson(b, t.key)) continue;
-    for (const x of b.tasks) {
-      if (conditionId(x) === id) return latest ?? b;
-      if (x.key !== t.key) continue;
-      for (const name of x.checks ?? []) if (uncovered.delete(name)) latest ??= b;
-    }
+    if (!leftToPerson(b, key)) continue;
+    if (b.tasks.some(x => x.key === key && x.fingerprint === t.fingerprint)) return latest ?? b;
+    for (const name of b.humanChecks?.[key] ?? []) if (uncovered.delete(name)) latest ??= b;
     if (latest && !uncovered.size) return latest;
   }
   return null;
@@ -220,35 +246,43 @@ export function personAnswer(w: Pick<Workspace, "batches">, t: Pick<Task, "key" 
 /**
  * The agent said only a person can move this (personAnswer): it waits as the developer's held "person" task, never an
  * agent failure and never sent again on its own. Anything else that changed (a new review, a conflict on a new head, a
- * check no answer named) goes out as usual. Invariant a-human-only-outcome-is-a-human-item.
+ * check no answer identified) goes out as usual. Invariant a-human-only-outcome-is-a-human-item.
  */
 export const personHeld = (w: Pick<Workspace, "batches">, t: Pick<Task, "key" | "fingerprint" | "checks">) => !!personAnswer(w, t);
 
-/** Every check name a standing human-only answer holds, by task key: one pass over the history. */
-export function checksLeftToPerson(w: Pick<Workspace, "batches">): Map<string, Set<string>> {
-  const left = new Map<string, Set<string>>();
+/** What standing human-only answers hold of each checks task: the checks they identify, and the exact conditions answered. */
+export type LeftChecks = Map<string, { names: Set<string>; fingerprints: Set<string> }>;
+/** Read in one pass over the history. */
+export function checksLeftToPerson(w: Pick<Workspace, "batches">): LeftChecks {
+  const left: LeftChecks = new Map();
   for (const b of w.batches) {
     if (b.state !== "completed" || !b.humanOnly) continue;
     const back = new Set(b.handedBack);
     for (const t of b.tasks) {
-      if (!t.checks || back.has(t.key)) continue;
-      const names = left.get(t.key) ?? new Set<string>();
-      for (const name of t.checks) names.add(name);
-      left.set(t.key, names);
+      if (t.kind !== "checks" || back.has(t.key)) continue;
+      const held = left.get(t.key) ?? { names: new Set<string>(), fingerprints: new Set<string>() };
+      held.fingerprints.add(t.fingerprint);
+      for (const name of b.humanChecks?.[t.key] ?? []) held.names.add(name);
+      left.set(t.key, held);
     }
   }
   return left;
 }
 
 /**
- * Hand back to agent: no human-only answer holds this task any more, on this commit or a later one. The other tasks of
- * the same answers stay with the developer; an answer with nothing left to hold stops being human-only.
+ * Hand back to agent: this held task goes to the agent again, and nothing else does. An answer that identifies a check
+ * the task shows stops holding it, on this commit and later ones; one that identifies none (every record saved before
+ * checks were) is let go only for the condition handed back, and keeps holding any other. The other tasks of the same
+ * answers stay with the developer; an answer with nothing left to hold stops being human-only.
  */
-export function handBackToAgent(w: Pick<StoredWorkspace, "batches">, taskKey: string): void {
+export function handBackToAgent(w: Pick<StoredWorkspace, "batches">, task: Pick<Task, "key" | "fingerprint" | "checks">): void {
+  const key = answerKey(task.key);
   for (const b of w.batches) {
-    if (!leftToPerson(b, taskKey) || !b.tasks.some(t => t.key === taskKey)) continue;
-    const back = [...b.handedBack ?? [], taskKey];
-    if (b.tasks.every(t => back.includes(t.key))) { delete b.humanOnly; delete b.handedBack; }
+    if (!leftToPerson(b, key)) continue;
+    const answered = b.tasks.find(t => t.key === key);
+    if (!answered || answered.fingerprint !== task.fingerprint && !b.humanChecks?.[key]?.some(name => task.checks?.includes(name))) continue;
+    const back = [...b.handedBack ?? [], key];
+    if (b.tasks.every(t => back.includes(t.key))) { delete b.humanOnly; delete b.handedBack; delete b.humanChecks; }
     else b.handedBack = back;
   }
 }

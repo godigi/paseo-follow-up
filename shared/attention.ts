@@ -7,7 +7,7 @@ import { deliveryStatus } from "./queue";
 import { sentence } from "./errors";
 import { blockedOnDeveloper, completionCheck, liveWorkingTask, statusKnown, summary, type Task, type Status } from "./model";
 import type { ListBatch as Batch, ListPr as Pr, ListWorkspace as Workspace } from "./list";
-import { personAnswer, STALE_REASON, MAIN_WAIT, NO_PROGRESS_CAP, QUIET_WAIT, holdsQueue, mainWait, personPart, stuckBatch } from "./send-decision";
+import { answerKey, personAnswer, STALE_REASON, MAIN_WAIT, NO_PROGRESS_CAP, QUIET_WAIT, holdsQueue, mainWait, personPart, stuckBatch } from "./send-decision";
 import { workingLine } from "./task-status";
 import { owedTask } from "./task-view";
 import { taskDue } from "./task-due";
@@ -335,7 +335,9 @@ function computeAllNeeds(w: Workspace, now: number): NeedItem[] {
   for (const h of (w.heldTasks ?? []).filter(h => h.held === "person")) {
     const why = h.why ?? personAnswer(w, h.task)?.result;
     const pr = w.prs.find(p => p.key === h.task.target);
-    items.push({ kind: "person", key: `person:${h.task.key}`, taskKey: h.task.key, prKey: pr?.key ?? null, review: h.task.kind === "review", part: false, title: personTitle(h.task, pr?.number), ...linkFor(h.task.target),
+    // Checks left to a person beside others that fail too are a part: the agent goes on with the rest.
+    const part = answerKey(h.task.key) !== h.task.key;
+    items.push({ kind: "person", key: `person:${h.task.key}`, taskKey: h.task.key, prKey: pr?.key ?? null, review: h.task.kind === "review", part, title: (part ? partTitle : personTitle)(h.task, pr?.number), ...linkFor(h.task.target),
       detail: why || `${capitalize(agentName(w))} says nothing is left for an agent here.` });
   }
   // a-person-part-is-a-person-item: the part of a task the agent said only a person can move, while its PR is open and
@@ -345,7 +347,9 @@ function computeAllNeeds(w: Workspace, now: number): NeedItem[] {
   for (const t of parts.values()) {
     const part = personPart(w, t.key);
     const pr = part ? w.prs.find(p => p.key === t.target) : undefined;
-    if (!part || (pr && pr.snapshot?.state && pr.snapshot.state !== "OPEN") || (w.heldTasks ?? []).some(h => h.held === "person" && h.task.key === t.key)) continue;
+    // Said once: the same answer's words aren't a second item beside the checks it left to a person.
+    const shown = (w.heldTasks ?? []).some(h => h.held === "person" && (h.task.key === t.key || answerKey(h.task.key) === t.key && personAnswer(w, h.task)?.id === part?.batchId));
+    if (!part || (pr && pr.snapshot?.state && pr.snapshot.state !== "OPEN") || shown) continue;
     items.push({ kind: "person", key: `person:${t.key}`, taskKey: t.key, prKey: pr?.key ?? null, review: t.kind === "review", part: true, title: partTitle(t, pr?.number), ...linkFor(t.target), detail: part.text });
   }
   for (const a of w.prActions.filter(a => a.state === "uncertain")) {

@@ -1,2 +1,2 @@
-- A failing check your agent says is yours, such as one that fails on purpose, is no longer sent back after every push. It stays in Needs you until a different check fails or you hand it back.
+- A failing check your agent names as yours, such as one that fails on purpose, is no longer sent back after every push. It stays in Needs you until you hand it back, and other failing checks are still sent.
 - Hand back to agent now returns only that pull request's task, not everything the agent answered along with it.

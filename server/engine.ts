@@ -23,7 +23,7 @@ import { recordSnapshot } from "./deployment-anchor";
 import { askRefusal } from "../shared/reopen";
 import { pruneUnsent } from "./batch-archive";
 import { holdSuperseded, liftHold } from "../shared/status";
-import { agentAnswered, DEFAULT_MAX_AUTO_SENDS, runningAutoTurns, changedNotGone, conditionId, holdsQueue, inProgressHolds, IN_PROGRESS_MAX_MS, isCapped, MAIN_WAIT, movedOnReason, personAnswer, personPart, QUIET_WAIT, readSince, repairWait, sendDecision, settleUnacknowledged, stillApplies, stuckRepair, UNACKNOWLEDGED_MS, type MainWait } from "../shared/send-decision";
+import { agentAnswered, DEFAULT_MAX_AUTO_SENDS, runningAutoTurns, changedNotGone, conditionId, holdsQueue, identifiedChecks, inProgressHolds, IN_PROGRESS_MAX_MS, isCapped, MAIN_WAIT, movedOnReason, personAnswer, personPart, QUIET_WAIT, readSince, repairWait, sendDecision, settleUnacknowledged, stillApplies, stuckRepair, UNACKNOWLEDGED_MS, type MainWait } from "../shared/send-decision";
 import { isRepair } from "../shared/task-rows";
 import { outsideQuestions, parseOutsideId, type OutsideRun } from "../shared/outside-run";
 import { dismissItem, undoDismissItem } from "./dismiss";
@@ -951,10 +951,12 @@ export class Engine {
   /**
    * Records an agent's outcome. `humanOnly` (with blocked): nothing is left for an agent, only a person can move what is
    * still open. The batch settles completed and its still-open conditions wait as the developer's "person" tasks, a PR
-   * item, never "The tasks didn't finish" (a-human-only-outcome-is-a-human-item).
+   * item, never "The tasks didn't finish" (a-human-only-outcome-is-a-human-item). `humanChecks` (with humanOnly) names
+   * the failing checks that stay a person's after a push (identifiedChecks).
    */
-  async acknowledge(agentId: string, batchId: string, outcome: "completed" | "blocked" | "in_progress", result: string, workspaceId?: string, humanOnly?: boolean, waitingOn?: string): Promise<Workspace> {
+  async acknowledge(agentId: string, batchId: string, outcome: "completed" | "blocked" | "in_progress", result: string, workspaceId?: string, humanOnly?: boolean, waitingOn?: string, humanChecks?: { pr: string; check: string }[]): Promise<Workspace> {
     if (humanOnly && outcome !== "blocked") throw new Error("humanOnly goes with outcome \"blocked\": use it when nothing is left for an agent and only a person can move what is still open.");
+    if (humanChecks?.length && !humanOnly) throw new Error("humanChecks goes with humanOnly=true: it names the failing checks only a person can move.");
     // Resolved on the snapshot, written to that one workspace (a-send-never-clones-the-whole-state), re-checked inside.
     const target = agentWorkspace(await this.store.snapshot(), agentId, "read", workspaceId);
     const w = await this.store.mutateWorkspace(target.id, w => {
@@ -970,6 +972,9 @@ export class Engine {
       // completed and its unchanged conditions wait for that work (inProgressHolds), never sent again meanwhile.
       b.state = humanOnly || outcome === "in_progress" ? "completed" : outcome; b.result = result; b.acknowledgmentError = null; b.settledAt = new Date(this.now()).toISOString();
       if (humanOnly) b.humanOnly = true; else delete b.humanOnly;
+      const theirs = humanOnly ? identifiedChecks(b.tasks, humanChecks) : undefined;
+      if (theirs) b.humanChecks = theirs; else delete b.humanChecks;
+      delete b.handedBack;
       // The person part is this answer's: a later answer without one says nothing waits on a person any more.
       // An in_progress answer that names none carries the last one over: "already on it" isn't "nothing waits on a person".
       // A completed or blocked answer without one, or Hand back to agent, clears it.

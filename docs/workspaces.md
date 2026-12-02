@@ -165,15 +165,20 @@ Tests: `tests/main-claim.test.ts`, `tests/main-handover.test.ts`.
      answer stay with the developer.
    - **A failing check left to a person outlives a push** (`a-failing-check-left-to-a-person-outlives-a-push`). A
      failing-checks condition's fingerprint includes the head, so a push alone makes a new one. Its task lists the
-     failing check names (`Task.checks`), and a human-only answer holds them by name: while every check failing now was
-     named in a standing answer for that PR (one or several), on any commit, nothing is sent, and the person item shows
-     the agent's reason (kept on the held entry, since the answer can be older than the history a list carries). The
-     hold ends only when a check no answer named fails (the repair goes out as usual, with all that fail) or on Hand
-     back to agent. Passes aren't tracked: a covered check that passes and fails again later is still the developer's,
-     shown in Needs you until they hand it back. An answer covers every check its message named, so one that also
-     holds a check the agent did fix keeps that name too. While no check fails (a new commit still running) there is no
-     item. A record saved before names were listed holds its own commit only. Only `humanOnly` does this: after a
-     `completed` or plain `blocked` answer, a new commit's failure is sent as before.
+     failing check names (`Task.checks`), and a human-only answer holds by name only the ones the agent names in
+     `acknowledge_batch` `humanChecks` (`{pr, check}`, only checks the message listed; `Batch.humanChecks`,
+     `identifiedChecks`). An answer without them doesn't say which checks it means (the agent may have fixed some, or
+     all and be waiting on something else), nothing is guessed or read from its words, and it holds the commit it
+     answered only, as every record saved before does. While every check failing now is held by name (one answer or
+     several), on any commit, nothing is sent and the person item shows the agent's reason (kept on the held entry,
+     since the answer can be older than the history a list carries). While some are and others aren't, `tasksFor`
+     splits the PR: the repair asks for the others only, and the held ones are their own person task
+     (`checks:person:<pr>`, "Part of #N waits on a person"). A commit an answer covered whole stays one held task. The
+     hold ends on Hand back to agent: an answer that names a check the item shows lets it go on every commit, one that
+     names none only for the condition handed back. Passes aren't tracked: a held check that passes and fails again
+     later is still the developer's, shown in Needs you until they hand it back. While no check fails (a new commit
+     still running) there is no item. Only `humanOnly` does this: after a `completed` or plain `blocked` answer, a new
+     commit's failure is sent as before.
    - **A person part is a person item** (`a-person-part-is-a-person-item`). When only part of a batch waits on a person
      (one review thread needs the reviewer's call), the agent names it in `acknowledge_batch` `waitingOn` with any
      outcome and goes on with the rest (`Batch.waitingOn`). The agent's latest answer for that task decides

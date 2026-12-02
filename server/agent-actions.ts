@@ -5,7 +5,8 @@ import { finishedPr } from "../shared/finished";
 import { searchRows } from "../shared/search";
 import { sendingOf } from "../shared/sending";
 import { agentActor, type Actor } from "../shared/actor";
-import { handBackToAgent, conditionId, noProgressSends, personPart } from "../shared/send-decision";
+import { answerKey, handBackToAgent, conditionId, noProgressSends, personPart } from "../shared/send-decision";
+import { tasksFor } from "./tasks";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { ActionPlan } from "../shared/pr-actions";
@@ -110,9 +111,13 @@ export function controlWorkspace(state: State, input: { workspaceId: string; ena
   }
   if (input.retryTask && w.heldTasks?.some(h => (h.held === "capped" || h.held === "person") && h.task.key === input.retryTask)) {
     const h = w.heldTasks.find(h => (h.held === "capped" || h.held === "person") && h.task.key === input.retryTask)!;
-    const id = conditionId(h.task);
-    if (h.held === "person") handBackToAgent(w, h.task.key);
-    w.taskRetries = { ...w.taskRetries, [id]: (w.taskRetries?.[id] ?? 0) + noProgressSends(w, h.task) };
+    if (h.held === "person") handBackToAgent(w, h.task);
+    // Handed back, checks that were a person's beside others rejoin the PR's one checks task: that is re-armed too.
+    const next = h.held === "person" ? tasksFor(w, now).filter(t => t.key === answerKey(h.task.key)) : [];
+    for (const t of [h.task, ...next]) {
+      const id = conditionId(t);
+      w.taskRetries = { ...w.taskRetries, [id]: (w.taskRetries?.[id] ?? 0) + noProgressSends(w, t) };
+    }
     w.heldTasks = w.heldTasks!.filter(x => x !== h);
   }
   if (input.taskAuto) {

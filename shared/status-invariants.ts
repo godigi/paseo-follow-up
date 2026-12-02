@@ -281,13 +281,16 @@ export const INVARIANTS: Invariant[] = [
   },
   {
     id: "a-failing-check-left-to-a-person-outlives-a-push",
-    why: "2026-12-02: a check that fails on purpose (a redesign in progress, a review that blocks until a new design lands) was answered by the agent as one only a person can move, and the same repair went out again after every push, four times: a failing-checks condition is told by its head commit as well as its checks, so the answer held one commit only. While every failing check was named in a standing human-only answer, nothing queues it again until the developer hands it back.",
+    why: "2026-12-02: a check that fails on purpose (a redesign in progress, a review that blocks until a new design lands) was answered by the agent as one only a person can move, and the same repair went out again after every push, four times: a failing-checks condition is told by its head commit as well as its checks, so the answer held one commit only. A check a standing human-only answer identifies as a person's is never queued again until the developer hands it back; the other failing checks of the PR still are.",
     check(w) {
       const queued = w.batches.filter(b => b.state === "pending" && !recoveryBatch(b)).flatMap(b => b.tasks).filter(t => t.checks?.length);
       if (!queued.length) return null;
       const left = checksLeftToPerson(w);
-      const again = queued.find(t => t.checks!.every(name => left.get(t.key)?.has(name)));
-      return again ? `${again.key} is queued again though ${again.checks!.join(", ")} was left to a person` : null;
+      for (const t of queued) {
+        const theirs = t.checks!.filter(name => left.get(t.key)?.names.has(name));
+        if (theirs.length) return `${t.key} is queued again though ${theirs.join(", ")} was left to a person`;
+      }
+      return null;
     },
   },
   {

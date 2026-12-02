@@ -137,8 +137,8 @@ export const taskSchema = z.object({
    */
   parts: z.array(z.string().max(300)).optional(),
   /**
-   * A failing-checks task's required checks that were failing, by name. A human-only answer covers these on any commit
-   * (personAnswer in shared/send-decision.ts). Absent on other kinds and on records saved before they were listed.
+   * A failing-checks task's required checks that were failing, by name: what a human-only answer can identify as a
+   * person's (Batch.humanChecks). Absent on other kinds and on records saved before they were listed.
    */
   checks: z.array(z.string()).optional(),
 });
@@ -171,6 +171,12 @@ export const batchSchema = z.object({
   humanOnly: z.boolean().optional(),
   /** Task keys of a human-only batch the developer handed back to the agent: its answer no longer holds them. */
   handedBack: z.array(z.string()).optional(),
+  /**
+   * By task key, the failing checks the agent named as a person's in a human-only answer (acknowledge_batch
+   * humanChecks): held on any commit (identifiedChecks in shared/send-decision.ts). Absent when it named none, and on
+   * records saved before: those hold the condition answered only.
+   */
+  humanChecks: z.record(z.string(), z.array(z.string())).optional(),
   /**
    * The part of this batch only a person can move, in the agent's words ("thread 2 needs the reviewer's call"), with
    * any outcome. A person item in Needs you until a later answer for the same task drops it, and the next message

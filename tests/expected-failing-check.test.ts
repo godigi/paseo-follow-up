@@ -11,6 +11,7 @@ import { listEntry, type ListWorkspace } from "../shared/list";
 import { HISTORY_KEPT } from "../shared/history";
 import { INVARIANTS, violations } from "../shared/status-invariants";
 import { repairRows } from "../shared/task-rows";
+import { workspaceHeadline } from "../shared/headline";
 import { controlWorkspace } from "../server/agent-actions";
 import { clock, workspace, pr, snapshot } from "./fixtures";
 
@@ -22,6 +23,11 @@ const ID = "a-failing-check-left-to-a-person-outlives-a-push";
 const KEY = "checks:example/app#1";
 const SECOND = "checks:example/app#2";
 const WHY = "design-review blocks on purpose until the new design lands; nothing for an agent to fix.";
+
+type Named = { pr: string; check: string }[];
+/** acknowledge_batch humanChecks: these checks of PR #`n`. */
+const theirs = (n: number, ...checks: string[]): Named => checks.map(check => ({ pr: `example/app#${n}`, check }));
+const PART = "checks:person:example/app#1";
 
 /** The PR on one commit with these required checks failing; none failing reads as still running. */
 const on = (head: string, ...failedChecks: string[]) => snapshot({ head, failedChecks, checksPending: !failedChecks.length, checksRunning: !failedChecks.length });
@@ -43,8 +49,12 @@ async function fixture(t: TestContext, first: Snapshot = on("head-1", "design-re
   /** GitHub shows this now (the first PR, and the second when given); ticks past the settle, so anything due goes out. */
   const see = async (s: Snapshot, other?: Snapshot) => { shown.set("example/app#1", s); if (other) shown.set("example/app#2", other); now += 60_000; await engine.tick(); now += 61_000; await engine.tick(); };
   const sent = async () => (await get()).batches.find(b => b.state === "sent")!;
-  const answer = async (outcome: "completed" | "blocked" = "blocked", humanOnly = outcome === "blocked", result = WHY) => {
-    await engine.acknowledge("main-agent", (await sent()).id, outcome, result, undefined, humanOnly); now += 1_000;
+  /** acknowledge_batch; a human-only answer names every check the message listed unless told otherwise (null: none). */
+  const answer = async (outcome: "completed" | "blocked" = "blocked", humanOnly = outcome === "blocked", result = WHY, humanChecks?: Named | null) => {
+    const batch = await sent();
+    const listed = batch.tasks.flatMap(t => (t.checks ?? []).map(check => ({ pr: t.target, check })));
+    const named = humanChecks === undefined ? humanOnly ? listed : null : humanChecks;
+    await engine.acknowledge("main-agent", batch.id, outcome, result, undefined, humanOnly, undefined, named ?? undefined); now += 1_000;
   };
   const handBack = async (key = KEY) => { await store.mutate(s => { controlWorkspace(s, { workspaceId: "workspace", retryTask: key }, now); }); };
   const person = async () => needsYou(await get(), now).flatMap(i => i.kind === "person" ? [i] : []);
@@ -53,11 +63,11 @@ async function fixture(t: TestContext, first: Snapshot = on("head-1", "design-re
 }
 
 /** The checks repair went out and the agent said only a person can move it. */
-async function leftToPerson(t: TestContext, first?: Snapshot) {
+async function leftToPerson(t: TestContext, first?: Snapshot, humanChecks?: Named | null) {
   const f = await fixture(t, first);
   await f.see(first ?? on("head-1", "design-review"));
   assert.equal(f.sends.length, 1, "the checks repair went out");
-  await f.answer();
+  await f.answer("blocked", true, WHY, humanChecks);
   await f.engine.tick();
   return f;
 }
@@ -105,8 +115,113 @@ test("some of the covered checks failing stays held; a check outside them sends 
   assert.deepEqual(await f.held(), [[KEY, "person"]]);
   await f.see(on("head-3", "unit", "visual-diff"));
   assert.equal(f.sends.length, 2, "a check no answer covers");
-  assert.match(f.sends[1]!, /Fix required checks on example\/app#1: unit, visual-diff/);
-  assert.deepEqual(await f.person(), []);
+  assert.match(f.sends[1]!, /Fix required checks on example\/app#1: unit$/);
+  assert.deepEqual(await f.held(), [[PART, "person"]], "the covered one stays the developer's beside it");
+});
+
+// P1 of the first review: the message listed two checks and the agent fixed one of them.
+const FIXED_ONE = "design-review fails on purpose. Fixed unit.";
+
+test("an answer that names no check holds the commit it answered only", async t => {
+  for (const later of ["unit", "design-review"]) {
+    const f = await fixture(t, on("head-1", "design-review", "unit"));
+    await f.see(on("head-1", "design-review", "unit"));
+    await f.answer("blocked", true, FIXED_ONE, null);
+    await f.see(on("head-1", "design-review", "unit"));
+    assert.equal(f.sends.length, 1, "the commit answered stays with the developer");
+    assert.deepEqual(await f.held(), [[KEY, "person"]]);
+    await f.see(on("head-2", later));
+    assert.equal(f.sends.length, 2, `${later}: nothing is read from the reply, so it goes out`);
+    assert.deepEqual(violations(await f.get(), f.now()), []);
+  }
+});
+
+test("only the checks the answer names stay held after a push; the others are repaired as usual", async t => {
+  const f = await leftToPerson(t, on("head-1", "design-review", "unit"), theirs(1, "design-review"));
+  await f.see(on("head-2", "design-review"));
+  assert.equal(f.sends.length, 1, "the named check stays the developer's");
+  await f.see(on("head-3", "unit"));
+  assert.equal(f.sends.length, 2, "the check it said it fixed goes out when it fails again");
+  assert.match(f.sends[1]!, /Fix required checks on example\/app#1: unit$/);
+});
+
+test("with an expected check and another failing, the other is queued and the expected one stays visible", async t => {
+  const f = await leftToPerson(t);
+  await f.see(on("head-2", "design-review", "unit"));
+  assert.equal(f.sends.length, 2);
+  assert.match(f.sends[1]!, /Fix required checks on example\/app#1: unit$/, "the repair doesn't ask for the expected one");
+  const w = await f.get();
+  assert.deepEqual(await f.held(), [[PART, "person"]]);
+  const [item] = await f.person();
+  assert.equal(item?.key, `person:${PART}`);
+  assert.equal(item?.title, "Part of #1 waits on a person");
+  assert.equal(item?.part, true);
+  assert.equal(item?.detail, WHY);
+  assert.equal(item?.pr?.number, 1);
+  assert.equal(workspaceHeadline([item!])?.line, "Part of the failing checks on #1");
+  assert.deepEqual(repairRows(w).open.map(r => [r.task.title.split(": ")[1], r.text]), [["unit", "Sent"], ["design-review", "Needs you · waits on a person, not the agent"]]);
+  assert.deepEqual(violations(w, f.now()), []);
+  await f.answer("completed", false, "Fixed unit.");
+  await f.see(on("head-3", "design-review"));
+  assert.equal(f.sends.length, 2);
+  assert.deepEqual(await f.held(), [[KEY, "person"]], "alone again, it is the one person task");
+});
+
+test("an answer's own part words aren't repeated beside the checks it left to a person", async t => {
+  const f = await fixture(t);
+  await f.see(on("head-1", "design-review"));
+  await f.engine.acknowledge("main-agent", (await f.sent()).id, "blocked", WHY, undefined, true, "design-review needs the new design.", theirs(1, "design-review"));
+  await f.see(on("head-2", "design-review", "unit"));
+  assert.deepEqual((await f.person()).map(i => i.key), [`person:${PART}`]);
+});
+
+test("handing back the expected check beside another sends both, though that set was already capped", async t => {
+  const both = on("head-1", "design-review", "unit");
+  const f = await fixture(t, both);
+  const tried = async () => { await f.see(both); await f.answer("completed", false, "Tried."); };
+  await tried(); await tried(); // the set of both goes out twice with no change
+  await f.see(on("head-1", "design-review")); await f.answer(); // alone, the agent leaves it to a person
+  await tried(); await tried(); // beside it, the other is repaired until its own cap
+  await f.see(both);
+  assert.deepEqual(await f.held(), [[KEY, "capped"], [PART, "person"]]);
+  const sends = f.sends.length;
+  await f.handBack(PART);
+  await f.see(both);
+  assert.equal(f.sends.length, sends + 1);
+  assert.match(f.sends.at(-1)!, /Fix required checks on example\/app#1: design-review, unit$/);
+  assert.deepEqual(await f.held(), []);
+});
+
+test("a single listed check isn't guessed to be a person's: unnamed, it goes out after a push", async t => {
+  const f = await leftToPerson(t, on("head-1", "unit"), null);
+  assert.deepEqual(await f.held(), [[KEY, "person"]]);
+  await f.see(on("head-2", "unit"));
+  assert.equal(f.sends.length, 2);
+});
+
+test("handing back one of two person items on a PR leaves the other with the developer", async t => {
+  const f = await leftToPerson(t);
+  const both = on("head-2", "design-review", "unit");
+  await f.see(both); await f.answer("blocked", true, "unit needs a secret only a person can add.", null);
+  await f.see(both);
+  assert.deepEqual(await f.held(), [[KEY, "person"], [PART, "person"]]);
+  assert.deepEqual(violations(await f.get(), f.now()), []);
+  await f.handBack(KEY);
+  await f.see(both);
+  assert.equal(f.sends.length, 3);
+  assert.match(f.sends[2]!, /Fix required checks on example\/app#1: unit$/);
+  assert.deepEqual(await f.held(), [[PART, "person"]]);
+});
+
+test("humanChecks names only what the message listed, and goes with humanOnly", async t => {
+  const f = await fixture(t);
+  await f.see(on("head-1", "design-review"));
+  const id = (await f.sent()).id;
+  const ack = (humanOnly: boolean, named: Named) => f.engine.acknowledge("main-agent", id, "blocked", WHY, undefined, humanOnly, undefined, named);
+  await assert.rejects(ack(false, theirs(1, "design-review")), /humanChecks goes with humanOnly=true/);
+  await assert.rejects(ack(true, theirs(1, "lint")), /didn't list "lint" as failing on example\/app#1\. It listed example\/app#1: design-review\./);
+  await assert.rejects(ack(true, theirs(2, "design-review")), /didn't list "design-review" as failing on example\/app#2/);
+  assert.equal((await f.sent()).id, id, "a refused answer leaves the message out");
 });
 
 test("a check that passes and fails again stays held until it is handed back", async t => {
@@ -198,13 +313,13 @@ test("an unrelated PR's cap never hides the person item, and Retry on the cap re
   assert.deepEqual(await f.held(), [[KEY, "person"]]);
 });
 
-test("a cap reached by another failing set on the same PR never hides the person item once only covered checks fail", async t => {
+test("a cap on the other checks of the same PR never hides the person item", async t => {
   const f = await leftToPerson(t);
   const both = on("head-2", "design-review", "unit");
   await f.see(both); await f.answer("completed", false, "Tried.");
   await f.see(both); await f.answer("completed", false, "Tried again.");
   await f.see(both);
-  assert.deepEqual(await f.held(), [[KEY, "capped"]]);
+  assert.deepEqual(await f.held(), [[KEY, "capped"], [PART, "person"]]);
   await f.see(on("head-2", "design-review"));
   assert.deepEqual(await f.held(), [[KEY, "person"]]);
   assert.equal((await f.person())[0]?.detail, WHY);
@@ -219,9 +334,12 @@ test("an answer on the second send of a commit reads as the person's, not as cap
   assert.deepEqual(await f.held(), [[KEY, "person"]]);
 });
 
+/** As a release before checks were listed saved it. */
+const legacy = (f: Awaited<ReturnType<typeof fixture>>) => f.store.mutate(s => { for (const b of s.workspaces[0]!.batches) { delete b.humanChecks; for (const x of b.tasks) delete x.checks; } });
+
 test("a record saved before checks were listed holds its own commit only, as it did", async t => {
   const f = await leftToPerson(t);
-  await f.store.mutate(s => { for (const b of s.workspaces[0]!.batches) for (const x of b.tasks) delete x.checks; });
+  await legacy(f);
   await f.see(on("head-1", "design-review"));
   assert.equal(f.sends.length, 1);
   assert.deepEqual(await f.held(), [[KEY, "person"]]);
@@ -232,11 +350,26 @@ test("a record saved before checks were listed holds its own commit only, as it 
 
 test("a legacy record can be handed back", async t => {
   const f = await leftToPerson(t);
-  await f.store.mutate(s => { for (const b of s.workspaces[0]!.batches) for (const x of b.tasks) delete x.checks; });
+  await legacy(f);
   await f.engine.tick();
   await f.handBack();
   await f.see(on("head-1", "design-review"));
   assert.equal(f.sends.length, 2);
+});
+
+test("handing back a record without names releases that commit's condition only", async t => {
+  const f = await leftToPerson(t);
+  await legacy(f);
+  await f.see(on("head-2", "design-review"));
+  await f.answer();
+  await legacy(f);
+  await f.engine.tick();
+  await f.handBack();
+  await f.see(on("head-1", "design-review"));
+  assert.equal(f.sends.length, 2, "the older commit's answer still stands");
+  assert.deepEqual(await f.held(), [[KEY, "person"]]);
+  await f.see(on("head-2", "design-review"));
+  assert.equal(f.sends.length, 3, "the one handed back goes out");
 });
 
 test("the agent's reason stays on the item once its answer has aged out of the list copy", async t => {
@@ -263,12 +396,12 @@ test("the invariant reads history once, however many repairs are queued", () => 
     let count = 0;
     const numbers = Array.from({ length: n }, (_, i) => i + 1);
     const answers = numbers.map(i => {
-      const b = record(`left-${i}`, [], { humanOnly: true });
+      const b = record(`left-${i}`, [], { humanOnly: true, humanChecks: { [`checks:example/app#${i}`]: ["design-review"] } });
       const tasks = [checksTask(i, "first")];
       Object.defineProperty(b, "tasks", { enumerable: true, get: () => { count++; return tasks; } });
       return b;
     });
-    const queued = record("queued", numbers.map(i => ({ ...checksTask(i, "second"), checks: ["design-review", "unit"] })), { state: "pending", sentAt: null, settledAt: null });
+    const queued = record("queued", numbers.map(i => ({ ...checksTask(i, "second"), checks: ["unit"] })), { state: "pending", sentAt: null, settledAt: null });
     assert.equal(check.check(workspace({ batches: [...answers, queued] }), clock), null);
     return count;
   };
