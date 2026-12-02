@@ -103,6 +103,7 @@ Paseo app (web, desktop, phone)          Paseo daemon (host)                    
 | Wait for checks (one message when a PR's checks finish; the polling nudge) | `shared/check-watch.ts`, `server/check-watches.ts`, `server/wait-for-checks.ts` | [wait-for-checks](docs/wait-for-checks.md) |
 | Wait for background jobs | `server/wait.ts`, `server/host-features.ts`, `server/wait-jobs.ts`, `server/wait-runner.sh`, `shared/wait.ts` | [wait](docs/wait.md) |
 | Onboarding, release notes and What's new, display settings, trust bypass | `server/onboarding.ts`, `server/release-notes.ts`, `server/trust-bypass.ts`, `shared/onboarding.ts`, `shared/setup-popup.ts`, `shared/changelog.ts`, `shared/version.ts`, `shared/display.ts`, `shared/settings-nav.ts` | [settings](docs/settings.md) |
+| Translations: Follow-up's own Language setting, the one text layer, the translators' export | `shared/i18n.ts`, `client/i18n.tsx`, `scripts/i18n-export.ts`, `locales/` | [translations](docs/translations.md) |
 | Self-update (check, install, watchdog, rollback), 2.0's move from 1.x | `server/plugin-move.ts`, `server/data-move.ts`, `shared/plugin-move.ts`, `shared/legacy.ts`, `server/updater.ts`, `server/update-registry.ts`, `server/update-provenance.ts`, `server/update-watchdog.mjs`, `server/updates.ts`, `shared/updates.ts`, `shared/update-policy.ts`, `client/updates.tsx` | [updates](docs/updates.md) |
 | Resource governor, never waking agents, worker memory, usage meters | `server/governor.ts`, `server/memory.ts`, `server/agent-load.ts`, `server/usage.ts`, `shared/agent-load.ts`, `shared/resources.ts`, `shared/usage.ts` | [resources](docs/resources.md) |
 | The workspace view (Home's pane, side panel, tab), its agent card and section hints; the reply box's `/` list | `client/panel.tsx`, `client/card-boundary.tsx`, `client/agent-card.tsx`, `client/hint.tsx`, `client/tab-showing.ts`, `shared/tab-showing.ts`, `shared/workspace-layout.ts`, `client/large.tsx`, `client/slash-commands.tsx`, `client/float-over.ts`, `shared/agent-commands.ts`, `server/agent-commands.ts` | [client](docs/client.md#the-workspace-view) |
@@ -2483,6 +2484,17 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    Guarded by `tests/install-scoped-reads.test.ts` (a scan for any other read kept for the session) and
    `scripts/screenshots.mjs --only notes-after-update` (an update under an open web client whose connection drops
    meanwhile; writes `notes-after-update.json`).
+199. **Follow-up's text follows its own language** (`follow-up-text-follows-its-language`). Every converted UI string
+   (phase 1: the moves Sign off, Sign off & next, Later and its times, wherever they render: the pill, Home's pane head
+   and phone dock, Catch up, the row menu, ⌘K; and the Language setting) comes from one layer, `shared/i18n.ts`, in
+   the language Display `language` picks: Same as Paseo (the default) reads the app's language from the SDK, any
+   other choice is Follow-up's alone, so a language Paseo doesn't offer can still ship. A lookup falls back key by key
+   to English and never shows a raw key; resources keep the SDK's `defineTranslations` shape; a word with several
+   meanings has a key per meaning; agent-facing text stays English. `set_display` sets it (planned) and accepts only
+   shipped languages; a stored one no longer shipped still parses and reads English. Issue #461 asked for a language
+   Paseo doesn't offer, which the SDK alone could never show. Guarded by `tests/i18n.test.ts` (a test-only locale
+   switches the moves, every key has a translator's note, every locale file has only known keys, the export is
+   current) and `tests/agent-parity.test.ts` ([docs/translations.md](docs/translations.md)).
 
 ## Bugs
 

@@ -113,7 +113,11 @@ export const displayPreferences = defineSettings({
     enable_cards: z.boolean().default(true),
     // 2.6: a question the developer asks in an agent's chat lands in Your questions (note_question). Off: no agent is
     // offered note_question or told about it. Asking from the panel, Home or /ask still works.
-    enable_chat_questions: z.boolean().default(true) }),
+    enable_chat_questions: z.boolean().default(true),
+    // Follow-up's own language (invariant 199, shared/i18n.ts): "app" (Same as Paseo, also what unset means) or a
+    // language Follow-up ships. Any string parses, so a language a later version stops shipping never invalidates the
+    // document; it reads as English key by key. set_display accepts only shipped ones (isLanguageChoice).
+    language: z.string().min(1).max(35).optional() }),
 });
 
 /** Every Display key, set or not: what set_display accepts. */

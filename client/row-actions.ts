@@ -12,6 +12,7 @@ import { openRename } from "./rename";
 import { openReportSheet } from "./report-issue";
 import { bindToast, pushToast, runAction } from "./toast-store";
 import type { HomeSources } from "./home-data";
+import { textNow } from "./i18n";
 
 /** What the surface showing the menu does for the moves that leave the list (open, answer, ask). */
 export type RowMenuHost = {
@@ -59,7 +60,7 @@ export function useRowMenu(host: RowMenuHost) {
       const wsSnooze = wsOnly && w!.snooze && workspaceSnoozed(w!, needs, Date.now()) ? w!.snooze : null;
       const workspaceLater = wsOnly ? { snoozedUntil: wsSnooze ? wakeLabel({ until: wsSnooze.until, at: wsSnooze.at }, Date.now()) || null : null } : null;
       const listed = s.workspaceId ? paseo.get(s.workspaceId) : undefined;
-      return rowMenu({ s, workspaceLater, flagged: !!row?.needs, snoozedUntil: row?.needs && row.snooze ? wakeLabel(row.snooze, Date.now()) || null : null, w, needs, branch: listed?.branch ?? null, canAsk: !!prefillAsk && overseerOn,
+      return rowMenu({ t: textNow(), s, workspaceLater, flagged: !!row?.needs, snoozedUntil: row?.needs && row.snooze ? wakeLabel(row.snooze, Date.now()) || null : null, w, needs, branch: listed?.branch ?? null, canAsk: !!prefillAsk && overseerOn,
         archive: deps().archiveWorkspace ? listed?.archive ?? null : null, settings: !!deps().host.openSettings, ...(deps().setPinned && listed && "pinnedAt" in listed ? { pinnedAt: listed.pinnedAt ?? null } : {}) });
     };
     const pick = (s: Workstream, item: RowMenuItem): Promise<boolean> => {
@@ -70,19 +71,19 @@ export function useRowMenu(host: RowMenuHost) {
       const arg = item.arg ?? "";
       switch (item.action) {
         // Later and Sign off: the Undo bar already says it and offers Undo; no toast on top.
-        case "later": return runAction({ label: "Later", run: () => inbox.snooze([s.agentId!], snoozeUntil(arg as LaterChoice, new Date())), success: null }, `later:${s.key}`);
+        case "later": return runAction({ label: textNow()("moves.later"), run: () => inbox.snooze([s.agentId!], snoozeUntil(arg as LaterChoice, new Date())), success: null }, `later:${s.key}`);
         case "bring_back": return runAction({ label: "Bring back now", run: () => inbox.unsnooze([s.agentId!]), success: "Back in Needs you" }, `bring_back:${s.key}`);
         // Workspace Later: the same Undo bar as an agent's Later; Undo puts back whatever workspace snooze this replaced.
         case "later_ws": {
           const prev = w0(workspaceId)?.snooze ?? null;
           const until = snoozeUntil(arg as LaterChoice, new Date());
-          return runAction({ label: "Later", run: async () => {
+          return runAction({ label: textNow()("moves.later"), run: async () => {
             await control({ workspaceId, snooze: { until } }); after();
             inbox.noteLater(s.title, until, async () => { await control({ workspaceId, snooze: prev && Date.parse(prev.until) > Date.now() || prev?.until === "next-event" ? { until: prev.until } : null }); after(); }, s.key);
           }, success: null }, `later_ws:${workspaceId}`);
         }
         case "bring_back_ws": return runAction({ label: "Bring back now", run: async () => { await control({ workspaceId, snooze: null }); after(); }, success: "Back in Needs you" }, `bring_back_ws:${workspaceId}`);
-        case "sign_off": return runAction({ label: "Sign off", run: () => inbox.signOff([s.agentId!]), success: null }, `sign_off:${s.key}`);
+        case "sign_off": return runAction({ label: textNow()("moves.signOff"), run: () => inbox.signOff([s.agentId!]), success: null }, `sign_off:${s.key}`);
         case "answer": return runAction({ label: "Answer", run: async () => openQuestion(s, arg), success: null });
         case "send_repairs": return runAction({ label: "Send repairs", run: async () => { const r = await send({ workspaceId, batchId: arg }); after(); return r; },
           success: r => {

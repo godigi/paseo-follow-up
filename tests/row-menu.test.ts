@@ -28,7 +28,7 @@ test("a flagged row leads with Later, today's four choices, then Sign off", () =
   const [later, signOff] = menu[0].items;
   assert.equal(later.label, "Later");
   const morning = new Date(2026, 10, 10, 9, 0);
-  assert.deepEqual(rowMenu({ ...base, flagged: true, now: morning })[0].items[0].children!.map(c => [c.arg, c.label]), LATER_CHOICES.map(([id, label]) => [id, label]));
+  assert.deepEqual(rowMenu({ ...base, flagged: true, now: morning })[0].items[0].children!.map(c => [c.arg, c.label]), laterChoices(morning).map(([id, label]) => [id, label]));
   assert.deepEqual(LATER_CHOICES.map(([id]) => id), ["hour", "tonight", "tomorrow", "next-event"], "the same choices as the detail pane and pill");
   for (const [id] of LATER_CHOICES) assert.ok(snoozeUntil(id, new Date()), `${id} goes through snoozeUntil`);
   assert.equal(signOff.action, "sign_off");

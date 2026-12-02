@@ -1,3 +1,4 @@
+import { useText } from "./i18n";
 import { MOVE_TEST_IDS } from "./move-testids";
 import { allQuestions } from "../shared/outside-run";
 import { useKept } from "./kept";
@@ -502,6 +503,7 @@ function DetailPane({ s, model, theme, compact, deps, openFull, signOffNext, ask
   /** The row menu's Answer: open this question's card (n changes on every pick, so the same question reopens). */
   ask?: { id: string; n: number } | null;
 }) {
+  const tr = useText();
   const c = theme.colors; const t = text(c, compact);
   const toast = useToast();
   const { inbox, live } = deps.sources;
@@ -602,13 +604,13 @@ function DetailPane({ s, model, theme, compact, deps, openFull, signOffNext, ask
   const canMove = plan.buttons.includes("sign_off") || plan.buttons.includes("later");
   const actionBar = !compact && (plan.buttons.includes("sign_off") || plan.buttons.includes("later")) && <View style={{ gap: 8 }}>
     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-      <Button nativeID={PANE_PRIMARY} theme={theme} compact={compact} kind={plan.primary === "sign_off" ? "primary" : "secondary"} icon={signOffIcon} testID={MOVE_TEST_IDS.signOff} title="Sign off" loading={busy === "sign_off"}
+      <Button nativeID={PANE_PRIMARY} theme={theme} compact={compact} kind={plan.primary === "sign_off" ? "primary" : "secondary"} icon={signOffIcon} testID={MOVE_TEST_IDS.signOff} title={tr("moves.signOff")} loading={busy === "sign_off"}
         onPress={() => void run("sign_off", () => inbox.signOff([s.agentId!]))} />
-      <Button theme={theme} compact={compact} icon="ArrowRight" testID={MOVE_TEST_IDS.signOffNext} title="Sign off & next" onPress={() => signOffNext(s)} />
-      <Button theme={theme} compact={compact} icon="AlarmClock" testID={MOVE_TEST_IDS.later} title="Later…" onPress={() => setLaterOpen(v => !v)} />
+      <Button theme={theme} compact={compact} icon="ArrowRight" testID={MOVE_TEST_IDS.signOffNext} title={tr("moves.signOffNext")} onPress={() => signOffNext(s)} />
+      <Button theme={theme} compact={compact} icon="AlarmClock" testID={MOVE_TEST_IDS.later} title={tr("moves.laterOpen")} onPress={() => setLaterOpen(v => !v)} />
     </View>
     {laterOpen && <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-      {laterChoices(new Date()).map(([k, label]) =>
+      {laterChoices(new Date(), tr).map(([k, label]) =>
         <Button key={k} theme={theme} compact={compact} kind="ghost" title={label} onPress={() => { setLaterOpen(false); void inbox.snooze([s.agentId!], snoozeUntil(k, new Date())); }} />)}
     </View>}
   </View>;
@@ -631,17 +633,17 @@ function DetailPane({ s, model, theme, compact, deps, openFull, signOffNext, ask
     </View>)}
   </View>;
 
-  const laterTimes = laterChoices(new Date());
+  const laterTimes = laterChoices(new Date(), tr);
   // Phones: the moves sit in the dock above the composer, in thumb reach, on one row: Sign off, Sign off & next, Later.
   const narrow = useWindowDimensions().width < 380;
   // The dock's extras step aside while a field in the pane has focus (DockedPane, a-focused-field-and-its-send-stay-in-view).
   const moves = compact && canMove && <View style={{ flexDirection: "row", gap: 8, paddingHorizontal: 12, paddingTop: 10 }}>
-    <View style={{ flex: 1 }}><Button nativeID={PANE_PRIMARY} theme={theme} compact grow kind={plan.primary === "sign_off" && !itemFirst ? "primary" : "secondary"} icon={narrow ? undefined : signOffIcon} testID={MOVE_TEST_IDS.signOff} title="Sign off" loading={busy === "sign_off"}
+    <View style={{ flex: 1 }}><Button nativeID={PANE_PRIMARY} theme={theme} compact grow kind={plan.primary === "sign_off" && !itemFirst ? "primary" : "secondary"} icon={narrow ? undefined : signOffIcon} testID={MOVE_TEST_IDS.signOff} title={tr("moves.signOff")} loading={busy === "sign_off"}
       onPress={() => void run("sign_off", () => inbox.signOff([s.agentId!]))} /></View>
-    <View style={{ flex: 1.3 }}><Button theme={theme} compact grow icon={narrow ? undefined : "ArrowRight"} testID={MOVE_TEST_IDS.signOffNext} title="Sign off & next" onPress={() => signOffNext(s)} /></View>
-    <Button theme={theme} compact icon={narrow ? undefined : "AlarmClock"} testID={MOVE_TEST_IDS.later} title="Later" accessibilityLabel="Later…" onPress={() => setLaterSheet(true)} />
+    <View style={{ flex: 1.3 }}><Button theme={theme} compact grow icon={narrow ? undefined : "ArrowRight"} testID={MOVE_TEST_IDS.signOffNext} title={tr("moves.signOffNext")} onPress={() => signOffNext(s)} /></View>
+    <Button theme={theme} compact icon={narrow ? undefined : "AlarmClock"} testID={MOVE_TEST_IDS.later} title={tr("moves.later")} accessibilityLabel={tr("moves.laterOpen")} onPress={() => setLaterSheet(true)} />
   </View>;
-  const laterModal = compact && <Modal title="Remind me later" open={laterSheet} onOpenChange={setLaterSheet}>
+  const laterModal = compact && <Modal title={tr("moves.laterSheet")} open={laterSheet} onOpenChange={setLaterSheet}>
     <Modal.Content contentContainerStyle={{ paddingVertical: 8 }}>
       {laterTimes.map(([k, label]) => <Pressable key={k} accessibilityRole="button" onPress={() => { setLaterSheet(false); void inbox.snooze([s.agentId!], snoozeUntil(k, new Date())); }}
         style={({ pressed }) => ({ minHeight: 48, justifyContent: "center", paddingHorizontal: 16, backgroundColor: pressed ? c.surface2 : "transparent" })}>
@@ -687,14 +689,14 @@ function DetailPane({ s, model, theme, compact, deps, openFull, signOffNext, ask
       moves={() => compact ? null : <View style={{ gap: 8, marginTop: 4 }}>
         {(!row?.needs && s.sendNow) ? <DetailSendNow s={s} theme={theme} compact={compact} deps={deps} /> : null}
         {canMove && <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-          <Button nativeID={PANE_PRIMARY} theme={theme} compact={compact} kind={plan.primary === "sign_off" && !asks.length && !agent.permissions.length ? "primary" : "secondary"} icon={signOffIcon} testID={MOVE_TEST_IDS.signOff} title="Sign off" loading={busy === "sign_off"}
+          <Button nativeID={PANE_PRIMARY} theme={theme} compact={compact} kind={plan.primary === "sign_off" && !asks.length && !agent.permissions.length ? "primary" : "secondary"} icon={signOffIcon} testID={MOVE_TEST_IDS.signOff} title={tr("moves.signOff")} loading={busy === "sign_off"}
             onPress={() => void run("sign_off", () => inbox.signOff([s.agentId!]))} />
           {/* P2-8: named at every width (the row wraps when the pane is narrow), never a bare → and alarm. */}
-          <Button theme={theme} compact={compact} icon="ArrowRight" testID={MOVE_TEST_IDS.signOffNext} title="Sign off & next" onPress={() => signOffNext(s)} />
-          <Button theme={theme} compact={compact} icon="AlarmClock" testID={MOVE_TEST_IDS.later} title="Later…" onPress={() => setLaterOpen(v => !v)} />
+          <Button theme={theme} compact={compact} icon="ArrowRight" testID={MOVE_TEST_IDS.signOffNext} title={tr("moves.signOffNext")} onPress={() => signOffNext(s)} />
+          <Button theme={theme} compact={compact} icon="AlarmClock" testID={MOVE_TEST_IDS.later} title={tr("moves.laterOpen")} onPress={() => setLaterOpen(v => !v)} />
         </View>}
         {laterOpen && <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-          {laterChoices(new Date()).map(([k, label]) =>
+          {laterChoices(new Date(), tr).map(([k, label]) =>
             <Button key={k} theme={theme} compact={compact} kind="ghost" title={label} onPress={() => { setLaterOpen(false); void inbox.snooze([s.agentId!], snoozeUntil(k, new Date())); }} />)}
         </View>}
         {laterBlock}

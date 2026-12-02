@@ -27,16 +27,17 @@ test("every pill, pane-head and phone-dock move keeps the shared selector", asyn
   // Home has two pane-head branches (with and without a live agent) and a phone dock.
   for (const [file, copies] of [["client/pill.tsx", 1], ["client/home.tsx", 3]] as const) {
     const text = await source(file);
-    for (const [title, key] of [["Sign off", "signOff"], ["Sign off & next", "signOffNext"], ["Later…", "later"], ["Later", "later"]]) {
-      const buttons = [...text.matchAll(/<Button\b(?:(?!\/>)[\s\S])*?\btitle="([^"]+)"/g)].filter(m => m[1] === title);
-      const expected = key !== "later" ? copies : file === "client/pill.tsx" ? 0 : title === "Later" ? 1 : 2;
+    // Titles come through the translation layer (invariant 199), so a move is found by its text key.
+    for (const [title, key] of [["moves.signOff", "signOff"], ["moves.signOffNext", "signOffNext"], ["moves.laterOpen", "later"], ["moves.later", "later"]]) {
+      const buttons = [...text.matchAll(/<Button\b(?:(?!\/>)[\s\S])*?\btitle=\{tr\("([^"]+)"\)\}/g)].filter(m => m[1] === title);
+      const expected = key !== "later" ? copies : file === "client/pill.tsx" ? 0 : title === "moves.later" ? 1 : 2;
       assert.equal(buttons.length, expected, `${file}: ${title} render sites`);
       for (const [button] of buttons) assert.ok(button.includes(`testID={MOVE_TEST_IDS.${key}}`), `${file}: ${title} keeps its selector`);
     }
     if (file === "client/pill.tsx") {
       assert.match(text, /<View testID=\{MOVE_TEST_IDS.later\}/, "inline Later choices share the trigger's base selector");
       assert.match(text, /<Chip key=\{id\} testID=\{`\$\{MOVE_TEST_IDS.later\}-\$\{id\}`\}/, "each choice has its own stable suffix");
-      assert.match(text, /<Pressable testID=\{testID\} accessibilityRole="button" accessibilityLabel=\{`Later:/, "the chip selector reaches the pressable");
+      assert.match(text, /<Pressable testID=\{testID\} accessibilityRole="button" accessibilityLabel=\{`\$\{laterLabel\}:/, "the chip selector reaches the pressable");
     }
   }
 });

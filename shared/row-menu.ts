@@ -1,6 +1,7 @@
 import type { NeedItem } from "./attention";
 import type { Workstream } from "./home";
 import type { ListWorkspace as Workspace } from "./list";
+import { english, type TextKey, type Tr } from "./i18n";
 
 /**
  * Home's row menu (right-click, long-press, the menu key): the quick moves on one workspace row without opening it.
@@ -8,15 +9,15 @@ import type { ListWorkspace as Workspace } from "./list";
  * the agent tool that does the same thing (agent parity), or why it needs none; `tests/row-menu.test.ts` checks both.
  */
 
-/** Today's Later choices, the same four the detail pane and the pill offer (`snoozeUntil`). */
-export const LATER_CHOICES = [["hour", "In 1 hour"], ["tonight", "Tonight 18:00"], ["tomorrow", "Tomorrow 09:00"], ["next-event", "Next event"]] as const;
+/** Today's Later choices, the same four the detail pane and the pill offer (`snoozeUntil`), each with its text key. */
+export const LATER_CHOICES = [["hour", "laterChoices.hour"], ["tonight", "laterChoices.tonight"], ["tomorrow", "laterChoices.tomorrow"], ["next-event", "laterChoices.nextEvent"]] as const satisfies readonly (readonly [string, TextKey])[];
 export type LaterChoice = typeof LATER_CHOICES[number][0];
 /**
  * The Later choices that make sense right now: from 18:00 "Tonight 18:00" would mean tomorrow evening, after
  * "Tomorrow 09:00", so it's left out. The menu, the detail pane and the pill all list these.
  */
-export function laterChoices(now: Date): typeof LATER_CHOICES[number][] {
-  return LATER_CHOICES.filter(([id]) => id !== "tonight" || now.getHours() < 18);
+export function laterChoices(now: Date, t: Tr = english): [LaterChoice, string][] {
+  return LATER_CHOICES.filter(([id]) => id !== "tonight" || now.getHours() < 18).map(([id, key]) => [id, t(key)]);
 }
 
 export const ROW_ACTIONS = {
@@ -123,6 +124,8 @@ function archiveConfirmItem(title: string, f: ArchiveFacts): Pick<RowMenuItem, "
 }
 
 export type RowMenuInput = {
+  /** The UI text lookup (shared/i18n.ts); English when absent. Converted so far: the moves (Later, its times, Sign off). */
+  t?: Tr;
   s: Pick<Workstream, "key" | "agentId" | "workspaceId" | "title" | "agent"> & Partial<Pick<Workstream, "readyToArchive">>;
   /**
    * The agent's inbox flag (needs), snoozed or not: it gets Later and Sign off. A snoozed row's Later changes the time.
@@ -168,7 +171,7 @@ const MAX_ANSWERS = 2;
 
 /** The row's menu, in sections: triage, answer, fix, go, copy and tidy. Only what applies to this row is listed. */
 export function rowMenu(input: RowMenuInput): RowMenuSection[] {
-  const { s, flagged, snoozedUntil, w, needs = [], branch, canAsk, workspaceLater, archive, pinnedAt, settings, now = new Date() } = input;
+  const { s, flagged, snoozedUntil, w, needs = [], branch, canAsk, workspaceLater, archive, pinnedAt, settings, now = new Date(), t = english } = input;
   const sections: RowMenuSection[] = [];
   const add = (key: string, items: (RowMenuItem | null | false | undefined)[]) => {
     const kept = items.filter((x): x is RowMenuItem => !!x);
@@ -182,14 +185,14 @@ export function rowMenu(input: RowMenuInput): RowMenuSection[] {
 
   // 1. Triage, the moves made many times a day. Later first: it's the one Tom named.
   const triage: (RowMenuItem | null | false)[] = s.agentId && flagged ? [
-    { key: "later", action: "later", label: "Later", icon: "AlarmClock", ...(snoozedUntil ? { hint: `Later until ${snoozedUntil}` } : {}),
-      children: laterChoices(now).map(([id, label]) => ({ key: `later:${id}`, action: "later" as const, label, icon: "Clock", arg: id })) },
+    { key: "later", action: "later", label: t("moves.later"), icon: "AlarmClock", ...(snoozedUntil ? { hint: t("moves.laterUntil", { time: snoozedUntil }) } : {}),
+      children: laterChoices(now, t).map(([id, label]) => ({ key: `later:${id}`, action: "later" as const, label, icon: "Clock", arg: id })) },
     !!snoozedUntil && { key: "bring_back", action: "bring_back", label: "Bring back now", icon: "BellRing" },
-    { key: "sign_off", action: "sign_off", label: "Sign off", icon: "Check" },
+    { key: "sign_off", action: "sign_off", label: t("moves.signOff"), icon: "Check" },
   ] : !flagged && workspaceLater && w ? [
     // No agent flag, so nothing to sign off: the workspace's needs themselves are put off.
-    { key: "later_ws", action: "later_ws", label: "Later", icon: "AlarmClock", ...(workspaceLater.snoozedUntil ? { hint: `Later until ${workspaceLater.snoozedUntil}` } : {}),
-      children: laterChoices(now).map(([id, label]) => ({ key: `later_ws:${id}`, action: "later_ws" as const, label, icon: "Clock", arg: id })) },
+    { key: "later_ws", action: "later_ws", label: t("moves.later"), icon: "AlarmClock", ...(workspaceLater.snoozedUntil ? { hint: t("moves.laterUntil", { time: workspaceLater.snoozedUntil }) } : {}),
+      children: laterChoices(now, t).map(([id, label]) => ({ key: `later_ws:${id}`, action: "later_ws" as const, label, icon: "Clock", arg: id })) },
     !!workspaceLater.snoozedUntil && { key: "bring_back_ws", action: "bring_back_ws", label: "Bring back now", icon: "BellRing" },
   ] : [];
   add("triage", [archiveFirst && archiveItem, ...triage]);

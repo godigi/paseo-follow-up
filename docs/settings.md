@@ -40,6 +40,10 @@
   main agent's chat; Cmd/Ctrl-click opens the other one (`rowOpens`, `shared/display.ts`). Enter on a Home row still
   opens the chat (invariant 57). Settings → Inbox & display → Opening from the sidebar and Home picks it; `set_display` sets it with
   `{ values: { open_workspace_on: "chat" } }`.
+- **Language** is the Display field `language` (invariant 199, [translations](translations.md)): `app`, Same as Paseo
+  (the default when absent), or a language Follow-up ships, each listed in its own name. It changes only Follow-up's
+  screens. Settings → General → Language picks it; `display_settings` lists the choices as `languages` and
+  `set_display` sets it with `{ values: { language: "en" } }`, refusing a language Follow-up doesn't ship.
 - **Show Follow-up beside the chat** is the Display field `enable_dock_beside_chat` (default on): every chat Follow-up
   opens (a sidebar row on the chat setting, Home's Enter and Open, Open chat in the workspace view's More and its tab)
   docks the workspace view in the side panel beside it; off opens the chat alone (`rowOpenSteps`' `dock`,

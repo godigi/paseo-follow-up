@@ -1,0 +1,2 @@
+- New Language setting in Settings → General: Same as Paseo, or a language Follow-up ships, just for Follow-up. Agents read and set it with display_settings and set_display.
+- Sign off, Sign off & next, Later and its times now come from Follow-up's translation layer. Only English ships so far; npm run i18n:export writes the strings for translators.

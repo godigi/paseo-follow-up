@@ -240,7 +240,9 @@ test("a context answer shows as plain words, and the card quotes the ask's first
 
 test("P2-7 / P2-8: phone dock moves carry their names, and Later is named at every width", async () => {
   const src = await readFile("client/catch-up.tsx", "utf8");
-  for (const caption of ["Back", "Context", "Later", "Chat"]) assert.match(src, new RegExp(`<DockMove [^>]*caption="${caption}"`), `Catch up's ${caption} has a caption on phones`);
+  for (const caption of ["Back", "Context", "Chat"]) assert.match(src, new RegExp(`<DockMove [^>]*caption="${caption}"`), `Catch up's ${caption} has a caption on phones`);
+  // Later's caption comes through the translation layer (invariant 199).
+  assert.match(src, /<DockMove [^>]*caption=\{tr\("moves\.later"\)\}/, "Catch up's Later has a caption on phones");
   assert.doesNotMatch(src, /<IconButton theme=\{theme\} compact(=\{compact\})? icon="(ChevronLeft|Sparkles|AlarmClock|MessageSquare)"/, "no bare icon move on the phone's bar");
   const home = await readFile("client/home.tsx", "utf8");
   assert.doesNotMatch(home, /<IconButton[^>]*label="Later…"/, "Home's Later is never a bare alarm icon");
