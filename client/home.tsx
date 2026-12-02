@@ -21,7 +21,7 @@ import { useQuery } from "@tanstack/react-query";
 import { browserStatusRpc, controlRpc, inboxBriefRpc, sendRpc } from "../shared/contracts";
 import { isDeveloperAsk, laterWake, needsInLater, needsYou } from "../shared/attention";
 import { briefAsks, briefCardShown, liveBrief } from "../shared/brief";
-import { briefPane, flagAgentOf, followUpLog, lastWorkdayEnd, nextNeeds, paneButtons, prChipSpoken, sameText, sinceLabel, type HomeGroupId, type HomeModel, type LogLine, type Workstream } from "../shared/home";
+import { briefPane, flagAgentOf, rowFor, followUpLog, lastWorkdayEnd, nextNeeds, paneButtons, prChipSpoken, sameText, sinceLabel, type HomeGroupId, type HomeModel, type LogLine, type Workstream } from "../shared/home";
 import { age, backLabel, snoozeUntil, type InboxRow } from "../shared/inbox";
 import { errorText } from "../shared/errors";
 import { prLinksByNumber } from "../shared/presentation";
@@ -190,7 +190,7 @@ function HomeBody(props: PluginScreenProps & { deps: HomeDeps; onboarding: Onboa
   const route = compact && deps.openItem ? deps.openItem : null;
   const onSelect = useCallback((key: string) => { if (route) route(key); else setSelected(key === BRIEF_KEY ? null : key); }, [route]);
   // A key names a row (`ws:…`, an agent row) or, from a ⌘K or chat link, an agent (`agent:<id>`): one lookup for both.
-  const resolve = (key: string | null) => key ? model.byKey.get(key) ?? (key.startsWith("agent:") ? [...model.byKey.values()].find(x => x.agentId === key.slice(6)) ?? null : null) : null;
+  const resolve = (key: string | null) => key ? rowFor(model, key) ?? (key.startsWith("agent:") ? [...model.byKey.values()].find(x => x.agentId === key.slice(6)) ?? null : null) : null;
   const current = resolve(selected);
   const tracked = useSyncExternalStore(deps.sources.live.subscribe, deps.sources.live.version, deps.sources.live.version);
   const rows = useInbox(inbox, () => inbox.rows());

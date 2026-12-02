@@ -268,3 +268,16 @@ test("fixture (2026-11-25, archived asks): a Done, archived workspace whose agen
   const archived = workspace({ id: "w1", mainAgentId: "main", archived: true });
   assert.equal(violations(archived, clock).some(v => v.id === "an-ask-from-a-live-agent-reaches-the-developer"), false);
 });
+
+test("fixture (2026-12-02, hidden questions): a running root agent never takes a workspace's open questions out of Needs you", async () => {
+  const { askOwnerViolations } = await import("../shared/status-invariants");
+  const { buildHome } = await import("../shared/home");
+  const asked = questionSchema.parse({ id: "Q1", title: "Retry window", question: "How long?", options: opts("An hour", "A day"), recommend: "A", askedBy: "main-agent", askedAt: new Date(clock).toISOString(), mode: "work-around" });
+  const w = workspace({ questions: [asked], prs: [] });
+  // What Home drew: the running agent's row alone, which owns nothing.
+  const before = new Map([["agent:helper", { key: "agent:helper", workspaceId: w.id, group: "running", owns: [] } as never]]);
+  assert.deepEqual(askOwnerViolations({ byKey: before }, [{ key: "question:Q1" }], w.id).map(v => v.id), ["every-open-question-keeps-its-workspace-in-needs-you"]);
+  const running = { agentId: "helper", workspaceId: w.id, title: "Helper", workspaceTitle: w.title, multiRoot: true, status: "running", delegatedFrom: null, resumesAt: null, lastActivityAt: null, needs: null, snooze: null, signedOffAt: null, undoable: false, seq: 1, muteTurn: false, enable_finish_flags: true } as never;
+  assert.deepEqual(askOwnerViolations(buildHome({ rows: [running], tracked: [w], paseo: [], now: clock }), [{ key: "question:Q1" }], w.id), []);
+  assert.deepEqual(violations(w, clock), []);
+});

@@ -112,7 +112,7 @@ export function controlWorkspace(state: State, input: { workspaceId: string; ena
   const developer = isDeveloperActor(actor);
   const picked = input.snoozeKeys;
   if (input.snooze === null) {
-    if (developer) w.askLater = bringBackAsks(w, picked ?? null);
+    if (developer && w.askLater?.length) w.askLater = bringBackAsks(w, picked ?? null);
     if (!picked || picked.some(k => !isDeveloperAskKey(k))) w.snooze = null;
   } else if (input.snooze) {
     const until = resolveUntil(input.snooze.until, new Date(now), timeZone);
@@ -121,8 +121,8 @@ export function controlWorkspace(state: State, input: { workspaceId: string; ena
     const targets = picked ? items.filter(i => picked.includes(i.key)) : items;
     if (!targets.length) throw new Error("Nothing needs you on this workspace, so there's nothing to put off.");
     const others = targets.some(i => !isDeveloperAsk(i));
-    if (developer) w.askLater = laterAsks(w, targets.map(i => i.key), until, now);
-    else if (!others) throw new Error("Only questions and answers need the developer here, and only their own Later puts those off. Nothing was changed.");
+    if (developer && targets.some(isDeveloperAsk)) w.askLater = laterAsks(w, targets.map(i => i.key), until, now);
+    else if (!developer && !others) throw new Error("Only questions and answers need the developer here, and only their own Later puts those off. Nothing was changed.");
     if (others) w.snooze = { until, at: new Date(now).toISOString(), keys: items.map(needKey), by: actorBy(actor) };
   }
   if (input.clearHold) w.hold = null;

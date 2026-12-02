@@ -85,7 +85,7 @@ Paseo app (web, desktop, phone)          Paseo daemon (host)                    
 | Batches, repairs, tasks, questions, spec, Done, status invariants | `server/engine.ts`, `shared/status.ts`, `shared/send-decision.ts`, `shared/task-rows.ts`, `shared/send-words.ts`, `shared/task-status.ts`, `shared/status-invariants.ts`, `shared/spin.ts`, `server/status-check.ts`, `server/tasks.ts`, `server/obligations.ts`, `server/batch-archive.ts`, `server/questions.ts`, `server/spec.ts`, `server/delivery.ts`, `server/message-queue.ts`, `shared/queue.ts`, `server/session-guard.ts`, `shared/follow-up.ts`, `shared/model.ts`, `shared/questions.ts`, `shared/put-in-chat.ts`, `shared/spec.ts`, `shared/task-trigger.ts`, `server/scheduled-tasks.ts`, `shared/task-due.ts`, `shared/task-view.ts`, `shared/task-dup.ts`, `shared/communication.ts`, `shared/activity.ts` | [workspaces](docs/workspaces.md) |
 | What each agent is working on now (the agent line on the panel and Home rows; sync_workspace `milestone`, `workspace_now`); what a PR's checks are doing (`checksState`) | `shared/now.ts`, `shared/pr-status.ts`, `client/now-lines.tsx` | [workspaces](docs/workspaces.md#what-each-agent-is-working-on) |
 | Agent peek: an agent's current turn on hover (panel lines, Home rows) or a phone sheet; `TurnView` rows, "timeline already on screen" | `shared/turn.ts`, `shared/peek.ts`, `client/turn-view.tsx`, `client/on-screen.tsx`, `server/transcript.ts` | [client](docs/client.md#agent-peek) |
-| Needs-you inbox, brief, Home | `server/inbox.ts`, `server/brief-timeline.ts`, `server/inbox-classifier.ts`, `shared/message-sender.ts`, `server/inbox-directory.ts`, `server/turn-timeline.ts`, `shared/inbox.ts`, `shared/brief.ts`, `shared/headline.ts`, `shared/optimistic-answers.ts`, `shared/optimistic-removals.ts`, `client/pending-removals.ts`, `shared/home.ts`, `shared/home-arrange.ts`, `shared/sending.ts`, `shared/needs-block.ts`, `shared/search.ts`, `shared/sort.ts`, `shared/attention.ts`, `server/dismiss.ts`, `client/dismiss.tsx`, `shared/catch-up.ts`, `client/catch-up.tsx`, `client/more-context.tsx`, `client/question-context.tsx`, `shared/question-draft.ts`, `client/question-draft.ts`, `shared/dictation.ts`, `client/dictation.tsx`, `server/context-requests.ts`, `shared/your-questions.ts`, `client/chat-seen.tsx` | [needs-you](docs/needs-you.md) |
+| Needs-you inbox, brief, Home | `server/inbox.ts`, `server/brief-timeline.ts`, `server/inbox-classifier.ts`, `shared/message-sender.ts`, `server/inbox-directory.ts`, `server/turn-timeline.ts`, `shared/inbox.ts`, `shared/brief.ts`, `shared/headline.ts`, `shared/optimistic-answers.ts`, `shared/optimistic-removals.ts`, `client/pending-removals.ts`, `shared/ask-later.ts`, `client/pending-later.ts`, `shared/home.ts`, `shared/home-arrange.ts`, `shared/sending.ts`, `shared/needs-block.ts`, `shared/search.ts`, `shared/sort.ts`, `shared/attention.ts`, `server/dismiss.ts`, `client/dismiss.tsx`, `shared/catch-up.ts`, `client/catch-up.tsx`, `client/more-context.tsx`, `client/question-context.tsx`, `shared/question-draft.ts`, `client/question-draft.ts`, `shared/dictation.ts`, `client/dictation.tsx`, `server/context-requests.ts`, `shared/your-questions.ts`, `client/chat-seen.tsx` | [needs-you](docs/needs-you.md) |
 | Summary (internal id `about`), Rename title with AI | `server/about.ts`, `server/transcript.ts`, `shared/about.ts`, `server/rename.ts`, `shared/rename.ts` | [ai-roles](docs/ai-roles.md) |
 | Dispatch (New before 2.4): start work from an issue, PR, link or words | `shared/dispatch.ts`, `shared/issue-workspace.ts`, `shared/linear-issues.ts`, `shared/new-view.ts`, `server/dispatch.ts`, `server/linear-issues.ts`, `client/new.tsx`, `client/action-row.tsx`, `client/new-entry.tsx`, `shared/new-name.ts`, `shared/new-settings.ts`, `client/new-settings.tsx` | [dispatch](docs/dispatch.md) |
 | Morning brief: the whole Linear queue (sweep, snapshot, changes since you last read it), the brief's Since block, the queue screen, raised issues in Needs you | `shared/linear-queue.ts`, `server/linear-queue.ts`, `shared/brief-since.ts`, `client/brief-since.tsx` | [morning-brief](docs/morning-brief.md) |
@@ -2608,6 +2608,27 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    developer: Needs you showed "#N is ready to merge" with a Merge button for PRs on a registry repository only its bot
    and maintainers can merge. Guarded by `tests/who-merges.test.ts`, `tests/pr-workflow.test.ts` and `INVARIANTS`
    ([docs/prs.md](docs/prs.md#who-merges)).
+
+209. **Every open question keeps its workspace in Needs you** (`every-open-question-keeps-its-workspace-in-needs-you`).
+   The developer's asks (open questions, an outside run's included, and answers that failed or aren't sent:
+   `isDeveloperAsk`, `shared/attention.ts`, read from `needsYou`) are in Needs you and its count whatever the
+   workspace's agents are doing, and each has exactly one display owner (`Workstream.owns`, `buildHome`): the main
+   agent's Needs-you row, else the workspace's own Needs-you row, else one row added for the asks alone (`purpose:
+   "asks"`), which carries nothing else of the workspace and no agent's permission, brief or sign-off (`flagAgentOf`).
+   Running, sending, snoozed and other agents' rows stay as they are and don't repeat them; another root agent's row
+   keeps the workspace's other items. Catch up deals only what a row owns, and a question's card is keyed by workspace
+   and question (`ws:<id>|Q3`), so it holds across owner changes; a brief that links a dealt question is not a second
+   card. The row menu, next-item (`nextNeeds`, `nextAgent`), the pill, the badge and the Overseer digest read the same
+   selection, and `inbox_list` adds a `workspace_questions` entry (no agentId, not flagged) beside the agent rows.
+   **Only the developer's own Later puts a question off**, recorded per need with who set it (`Workspace.askLater`,
+   `shared/ask-later.ts`): from the main agent's row (it governs that row too) or the workspace's own rows. A covered
+   question stays in Later while a new one shows; a legacy snooze with no actor and an agent's snooze hide none (an
+   agent-row snooze still governs that row). "Next event" ends on a new need, and one set from an agent's row also on
+   that row's next flag. **An answer to another question never clears a flag or its Later** while the open brief links
+   a question that is open or missing (`withSettledBrief`). 2026-12-02: three open questions, one holding a release,
+   were out of Needs you while any root agent ran, and an answer delivered after a flag rose cleared it under a brief
+   naming four unanswered ones. Guarded by `tests/open-questions-needs-you.test.ts`,
+   `tests/open-questions-worker.test.ts` and `INVARIANTS` ([docs/needs-you.md](docs/needs-you.md#open-questions-stay-in-needs-you)).
 
 ## Bugs
 

@@ -10,7 +10,7 @@ Everything lives in `$PASEO_HOME/plugin-data/follow-up/`.
 
 | File | Owner | What it holds |
 | --- | --- | --- |
-| `state.json` | `server/store.ts` | Tracked workspaces: main agent, PRs and snapshots, obligations (tasks), batches, questions, spec, completion, hold, main-agent history, migrations. Schema `shared/model.ts`. |
+| `state.json` | `server/store.ts` | Tracked workspaces: main agent, PRs and snapshots, obligations (tasks), batches, questions, the developer's Later over questions (`askLater`), spec, completion, hold, main-agent history, migrations. Schema `shared/model.ts`. |
 | `worker.lock` | `server/store.ts` | Makes one worker the only writer. |
 | `state.before-*.json.bak` | `index.server.ts` | One-time backups made before each migration. Never overwritten. |
 | `archive/` | `server/batch-archive.ts` | Never-sent cancelled batches pruned from `state.json`. |

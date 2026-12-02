@@ -154,6 +154,14 @@ export type Workstream = {
 export type RowPurpose = "agent" | "workspace" | "asks";
 /** The agent whose inbox flag, brief, permissions and sign-off a row shows: none on a row added for a workspace's asks. */
 export const flagAgentOf = (s: Pick<Workstream, "agentId" | "purpose">): string | null => s.purpose === "asks" ? null : s.agentId;
+/**
+ * The row a selected key names now: a workspace's row moves to `ws:<id>:later` when all it shows goes to Later beside
+ * its other rows, and back, so a selection follows it.
+ */
+export function rowFor(model: Pick<HomeModel, "byKey">, key: string): Workstream | null {
+  const other = !key.startsWith("ws:") ? null : key.endsWith(":later") ? key.slice(0, -":later".length) : `${key}:later`;
+  return model.byKey.get(key) ?? (other ? model.byKey.get(other) ?? null : null);
+}
 /** A row that owns a question or an answer of its workspace. */
 export const ownsAsks = (s: Pick<Workstream, "owns">): boolean => !!s.owns?.some(isDeveloperAskKey);
 export type HomeGroup = { id: HomeGroupId; title: string; items: Workstream[] };

@@ -132,10 +132,14 @@
 | `inbox_act` | `{ action, agentIds, muteTurn? }`, where `action` is `undo` (the last sign-off or Later), `unsnooze` (Bring back now: ends a Later early), `mute_turn`, `unsorted_flag`, `unsorted_sign_off` or `batch_undo` |
 
 - **Workspace Later.** A workspace-only Needs-you row (a hold, repairs to send, a question with no agent flag) has no
-  inbox flag to snooze. Its Later (row menu, `snooze_workspace`, `follow.control` `snooze`) sets `Workspace.snooze`
-  over the needs it covers (`needKey`). `workspaceSnoozed()` in `shared/attention.ts` keeps the row in Later until the time passes or a new need
-  appears; Bring back now clears it. Every count (the header dot, the pill, Home) goes through `activeNeeds()`, so none
-  counts a workspace in Later; the panel's card stays, reading "Later until …". The Undo bar undoes it like an agent's Later. Invariant `snooze-can-wake`.
+  inbox flag to snooze. Its Later (row menu, Catch up, `snooze_workspace`, `follow.control` `snooze` with `snoozeKeys`,
+  the items the row shows) sets `Workspace.snooze` over the needs there when it was set (`needKey`), with who set it
+  (`by`). It keeps everything but questions and answers in Later until the time passes or a new need appears; Bring back
+  now clears it. Questions and unsent or failed answers go to Later only on the developer's own move, one record per
+  need (`Workspace.askLater`; [below](#open-questions-stay-in-needs-you)): `snooze_workspace` on a workspace with
+  nothing but those is refused. Every count (the header dot, the pill, Home) goes through `activeNeeds()`
+  (`needsInLater`, `shared/attention.ts`), so none counts what is in Later; the panel's card stays, reading "Later until
+  …" when all of it is. The Undo bar undoes it like an agent's Later. Invariant `snooze-can-wake`.
 - **A workspace Later under an agent flag.** If the main agent raises a flag while the workspace's own items are in
   Later, the agent's row shows and the workspace Later stays: it covers the workspace's items, which the flag doesn't
   change, and the developer chose its time. The agent's pane lists it under the agent's own Later, one row each
@@ -276,6 +280,35 @@ Queued with when it retries, Retrying, Failed with **Retry**, Not sent) and clea
 - **The Overseer** is pinned on Home. Its own inbox row (`overseer`) stays out of every count
   ([ai-roles.md](ai-roles.md)).
 - **Priority sort** reads `follow.priorities` ([ai-roles.md](ai-roles.md)).
+
+## Open questions stay in Needs you
+
+Invariant `every-open-question-keeps-its-workspace-in-needs-you`. The developer's asks are the open questions (an
+outside run's included) and the answers that failed or aren't sent yet, as `needsYou` lists them (dismissals and
+delivery included).
+
+- **One owner each** (`buildHome`, `Workstream.owns`): the main agent's Needs-you row, else the workspace's own
+  Needs-you row, else one row added for the asks alone (`purpose: "asks"`, key `ws:<id>`). The added row shows the
+  question headline and the PR chip. It carries nothing else of the workspace (no Merge, Add reviewers or repairs) and
+  no agent's permission, brief or sign-off; Open full still opens the main agent's chat. Running, Sending, Later and
+  other agents' rows stay as they are, without the asks. Another root agent's flag keeps its own brief or permission.
+- **The same selection everywhere.** Home's count and the sidebar badge count rows. Catch up deals only what a row
+  owns; a question's card key is `ws:<workspace>|Q3` whichever row owns it, and a brief that links a dealt question
+  isn't a second card. The row menu offers the row's own items. "Sign off & next" and Next needs-you (`nextAgent`)
+  open a workspace's questions in Home's place for them. The pill, the header dot and the Overseer digest (the line of
+  the row that owns the asks) read it too. `inbox_list` adds an entry per workspace with asks
+  (`entry: "workspace_questions"`, `agentId: null`, `flagged: false`, `questions`).
+- **Later is the developer's** (`Workspace.askLater`, `shared/ask-later.ts`): a record per need with `by`, its time,
+  and the agent row it was set from. Later on the main agent's row (pill, row menu, Home, Catch up, ⌘K) records the
+  asks that row shows; Bring back now and Undo take them back with it, on the click (`client/pending-later.ts`). Later
+  on a workspace's row covers what the row shows. A covered question stays in Later while a new one shows; when
+  another row is in Needs you for the workspace, the covered ones keep a Later row of their own (`ws:<id>:later`).
+  "Next event" ends when a need turns up that it wasn't set over, and one set from an agent's row also when that row
+  flags again. A snooze saved before records named an actor, and any snooze an agent set, hides no question; an
+  agent-row snooze still governs its own row.
+- **A flag isn't cleared from under open questions** (`withSettledBrief`): while the open brief links a question that
+  is open (or missing from the copy), an answer to another question clears neither the flag nor its Later. Visibility
+  doesn't depend on the flag: a message from the developer may clear it, and the questions stay on a row.
 
 ## Catch up
 

@@ -44,7 +44,7 @@ const ops = (patch: Partial<Workspace> = {}): Workspace => workspace({ id: W, ti
 const flag = (since: number, reason = "finished") => ({ reasons: [{ reason: reason as never, at: at(since), detail: "Asks for decisions", dedupeKey: reason }], since: at(since) });
 const row = (agentId: string, patch: Partial<InboxRow> = {}): InboxRow => ({ agentId, workspaceId: W, title: agentId === MAIN ? "Main" : "Helper", workspaceTitle: "acme ops", multiRoot: true, status: "idle", delegatedFrom: null, resumesAt: null,
   lastActivityAt: at(100), needs: null, snooze: null, signedOffAt: null, undoable: false, seq: 1, muteTurn: false, enable_finish_flags: true, brief: null, ...patch });
-const brief = (ids: string[], patch: Record<string, unknown> = {}) => ({ kind: "decision" as const, source: "tool" as const, state: "open" as const, ask: "Four decisions on the rollout", questionIds: ids, at: at(120), ...patch });
+const brief = (ids: string[], patch: Record<string, unknown> = {}) => ({ kind: "decision" as const, source: "agent" as const, state: "open" as const, ask: "Four decisions on the rollout", questionIds: ids, at: at(120), ...patch });
 const mainFlagged = (patch: Partial<InboxRow> = {}) => row(MAIN, { needs: flag(0), brief: brief([...FOUR].reverse()), ...patch });
 const running = (agentId = HELPER) => row(agentId, { status: "running", turnStartedAt: at(150) });
 
