@@ -2,6 +2,7 @@ import { z } from "zod";
 import { briefAsks, briefSchema, BRIEF_KINDS, BRIEF_SOURCES, BRIEF_STATES, reviewersBriefPr, reviewersBriefWithdrawn } from "./brief";
 export { reviewersBriefPr, reviewersBriefWithdrawn };
 import { agentMergesKey, developerMerges } from "./pr-workflow";
+import { flagsWhileWorking, isRunning } from "./working-gate";
 
 /**
  * The "Needs you" inbox: one flag per root agent that only the developer clears, by signing it off or
@@ -233,24 +234,29 @@ export const RUN_STATE_REASONS: readonly Reason[] = ["error", "paused"];
  */
 export const FACT_REASONS: readonly Reason[] = ["ci", "review", "reviewers"];
 /**
- * What a row shows for an agent: a running agent has outlived its last turn's run-state flags and the card that only
- * reported them (`running-is-not-stale`). A card with open questions stays: only the developer closes it.
+ * What a row shows for an agent: during a turn, only what the developer alone can move (the run-state gate,
+ * shared/working-gate.ts; `inTurn` is false when only background work keeps it running, or its own permission prompt
+ * is open), and a running agent has outlived its last turn's run-state flags, a finish that asked nothing and the card
+ * that only reported them (`running-is-not-stale`, `a-running-agent-is-not-finished`). A card with open questions
+ * stays: only the developer closes it.
  */
-export function liveFlag<B extends { kind: string; state: string; questionIds?: string[]; at?: string; source?: string }>(status: string, needs: Needs | null, brief: B | null, turnStartedAt: string | null = null, background = false, waiting = false): { needs: Needs | null; brief: B | null } {
+export function liveFlag<B extends { kind: string; state: string; questionIds?: string[]; at?: string; source?: string }>(status: string, needs: Needs | null, brief: B | null, turnStartedAt: string | null = null, background = false, waiting = false, inTurn = !background): { needs: Needs | null; brief: B | null } {
   // Paseo 0.16 background work still live: the agent isn't finished yet, so a finish waits (shown, not erased).
   if (background) needs = withoutReasons(needs, ["finished"]);
   // The main agent declared a wait (a working or waiting task in its workspace): a finish that states no ask is that
   // wait, not news, so it waits too (shown again once the task settles). An agent's own ask still flags.
   // Status invariant in-flight-reads-waiting; tests/in-flight-status.test.ts.
   if (waiting && !(brief?.state === "open" && brief.source !== "none" && !["done", "unknown"].includes(brief.kind))) needs = withoutReasons(needs, ["finished"]);
+  if (!isRunning(status)) return { needs, brief };
+  if (inTurn) ({ needs, brief } = flagsWhileWorking(needs, brief, turnStartedAt));
   // Only a flag older than the current turn's start is stale. Paseo can still read "running" for a moment after a
   // turn fails (server/directory.ts keeps a failed agent busy until its re-read), so status alone isn't enough, and
-  // without a known turn start nothing is dropped here (the reducer and the load repair cover those turns).
-  if (!["running", "initializing"].includes(status) || !turnStartedAt) return { needs, brief };
+  // without a known turn start no failure is dropped here (the reducer and the load repair cover those turns).
+  if (!turnStartedAt) return { needs, brief };
   const stale = brief?.state === "open" && (brief.kind === "error" || brief.kind === "paused") && !brief.questionIds?.length && !!brief.at && brief.at < turnStartedAt;
   // a-running-agent-is-not-finished: a finish that asked nothing is outlived by the agent's next turn, whoever started
-  // it (Follow-up's own message, another agent, a schedule). Shown, not erased: the stored flag stays, and the next turn
-  // end replaces it. A finish with a real ask or an open question still stands while the agent works.
+  // it. The gate above already holds it back during a turn; this covers the running agent the gate passes over, one
+  // waiting on its permission prompt. Shown, not erased: the stored flag stays, and the next turn end replaces it.
   const outlived = finishOutlived(needs, brief, turnStartedAt);
   // Its card goes with it: Home's detail and the chat drew "Finished · No ask stated" above a working agent.
   const outlivedCard = outlived && brief?.state === "open" && (!brief.at || brief.at < turnStartedAt);
@@ -608,6 +614,10 @@ export const inboxRowSchema = z.object({
   turnStartedAt: z.string().nullable().optional(),
   /** Paseo 0.16: the agent's live background work (shells, tasks); absent means none or a 0.15 host. */
   backgroundWork: z.number().int().positive().optional(),
+  /** With background work: a turn is running too. Absent, the turn ended (the run-state gate waits on a turn). */
+  midTurn: z.boolean().optional(),
+  /** The agent's own permission prompt is flagged and open: it reads "running", but no turn is at work (turnRunning). */
+  awaitingPermission: z.boolean().optional(),
 });
 export type InboxRow = z.infer<typeof inboxRowSchema>;
 

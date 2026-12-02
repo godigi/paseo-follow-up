@@ -24,9 +24,10 @@ export function agentTrackedWorkspace(state: State, agentId: string): Workspace 
 /**
  * A turn started: a newer main-agent turn lifts the stopped turn's automatic hold (holdSuperseded), a turn in an owned
  * workspace ends its Done, the main agent's turn reopens its archived workspace, and a turn in a dormant workspace
- * makes it active again. Returns the workspaces to nudge.
+ * makes it active again. Returns the workspaces to nudge: those, and the one this agent leads (`led`), so its record reads
+ * the agent working at once and Needs you lets go of what the agent can move (shared/working-gate.ts).
  */
-export async function turnStarted(store: Store, agent: { id: string; workspaceId: string | null }, turnId: string | null): Promise<{ lifted: string[]; owned: string | null; woken: string | null; reopened: string | null }> {
+export async function turnStarted(store: Store, agent: { id: string; workspaceId: string | null }, turnId: string | null): Promise<{ lifted: string[]; owned: string | null; woken: string | null; reopened: string | null; led: string | null }> {
   const saved = await store.snapshot();
   const turn = { agentId: agent.id, turnId };
   const owned = agentTrackedWorkspace(saved, agent.id);
@@ -41,7 +42,8 @@ export async function turnStarted(store: Store, agent: { id: string; workspaceId
   const reopened = owned?.archived && owned.mainAgentId === agent.id ? owned.id : null;
   if (reopened) await store.mutateWorkspace(reopened, w => { if (w.archived && w.mainAgentId === agent.id) { w.archived = false; w.updatedAt = new Date().toISOString(); } });
   if (waking) await store.mutateWorkspace(waking.id, w => { delete w.dormant; });
-  return { lifted, owned: owned?.id ?? null, woken: waking?.id ?? null, reopened };
+  const led = owned?.enable_tracking && owned.mainAgentId === agent.id ? owned.id : null;
+  return { lifted, owned: owned?.id ?? null, woken: waking?.id ?? null, reopened, led };
 }
 
 /**

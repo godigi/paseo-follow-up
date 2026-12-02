@@ -85,7 +85,7 @@ Paseo app (web, desktop, phone)          Paseo daemon (host)                    
 | Batches, repairs, tasks, questions, spec, Done, status invariants | `server/engine.ts`, `shared/status.ts`, `shared/send-decision.ts`, `shared/task-rows.ts`, `shared/send-words.ts`, `shared/task-status.ts`, `shared/status-invariants.ts`, `server/status-check.ts`, `server/tasks.ts`, `server/obligations.ts`, `server/batch-archive.ts`, `server/questions.ts`, `server/spec.ts`, `server/delivery.ts`, `server/message-queue.ts`, `shared/queue.ts`, `server/session-guard.ts`, `shared/follow-up.ts`, `shared/model.ts`, `shared/questions.ts`, `shared/put-in-chat.ts`, `shared/spec.ts`, `shared/task-trigger.ts`, `server/scheduled-tasks.ts`, `shared/task-due.ts`, `shared/task-view.ts`, `shared/task-dup.ts`, `shared/communication.ts`, `shared/activity.ts` | [workspaces](docs/workspaces.md) |
 | What each agent is working on now (the agent line on the panel and Home rows; sync_workspace `milestone`, `workspace_now`); what a PR's checks are doing (`checksState`) | `shared/now.ts`, `shared/pr-status.ts`, `client/now-lines.tsx` | [workspaces](docs/workspaces.md#what-each-agent-is-working-on) |
 | Agent peek: an agent's current turn on hover (panel lines, Home rows) or a phone sheet; `TurnView` rows, "timeline already on screen" | `shared/turn.ts`, `shared/peek.ts`, `client/turn-view.tsx`, `client/on-screen.tsx`, `server/transcript.ts` | [client](docs/client.md#agent-peek) |
-| Needs-you inbox, brief, Home | `server/inbox.ts`, `server/brief-timeline.ts`, `server/inbox-classifier.ts`, `shared/message-sender.ts`, `server/inbox-directory.ts`, `server/turn-timeline.ts`, `shared/inbox.ts`, `shared/brief.ts`, `shared/headline.ts`, `shared/optimistic-answers.ts`, `shared/optimistic-removals.ts`, `client/pending-removals.ts`, `shared/home.ts`, `shared/home-arrange.ts`, `shared/sending.ts`, `shared/needs-block.ts`, `shared/search.ts`, `shared/sort.ts`, `shared/attention.ts`, `server/dismiss.ts`, `client/dismiss.tsx`, `shared/catch-up.ts`, `client/catch-up.tsx`, `client/more-context.tsx`, `client/question-context.tsx`, `shared/question-draft.ts`, `client/question-draft.ts`, `shared/dictation.ts`, `client/dictation.tsx`, `server/context-requests.ts`, `shared/your-questions.ts`, `client/chat-seen.tsx` | [needs-you](docs/needs-you.md) |
+| Needs-you inbox, brief, Home | `server/inbox.ts`, `server/brief-timeline.ts`, `server/inbox-classifier.ts`, `shared/message-sender.ts`, `server/inbox-directory.ts`, `server/turn-timeline.ts`, `shared/inbox.ts`, `shared/brief.ts`, `shared/headline.ts`, `shared/optimistic-answers.ts`, `shared/optimistic-removals.ts`, `client/pending-removals.ts`, `shared/home.ts`, `shared/home-arrange.ts`, `shared/sending.ts`, `shared/needs-block.ts`, `shared/search.ts`, `shared/sort.ts`, `shared/attention.ts`, `shared/working-gate.ts`, `server/dismiss.ts`, `client/dismiss.tsx`, `shared/catch-up.ts`, `client/catch-up.tsx`, `client/more-context.tsx`, `client/question-context.tsx`, `shared/question-draft.ts`, `client/question-draft.ts`, `shared/dictation.ts`, `client/dictation.tsx`, `server/context-requests.ts`, `shared/your-questions.ts`, `client/chat-seen.tsx` | [needs-you](docs/needs-you.md) |
 | Summary (internal id `about`), Rename title with AI | `server/about.ts`, `server/transcript.ts`, `shared/about.ts`, `server/rename.ts`, `shared/rename.ts` | [ai-roles](docs/ai-roles.md) |
 | Dispatch (New before 2.4): start work from an issue, PR, link or words | `shared/dispatch.ts`, `shared/issue-workspace.ts`, `shared/linear-issues.ts`, `shared/new-view.ts`, `server/dispatch.ts`, `server/linear-issues.ts`, `client/new.tsx`, `client/action-row.tsx`, `client/new-entry.tsx`, `shared/new-name.ts`, `shared/new-settings.ts`, `client/new-settings.tsx` | [dispatch](docs/dispatch.md) |
 | Morning brief: the whole Linear queue (sweep, snapshot, changes since you last read it), the brief's Since block, the queue screen, raised issues in Needs you | `shared/linear-queue.ts`, `server/linear-queue.ts`, `shared/brief-since.ts`, `client/brief-since.tsx` | [morning-brief](docs/morning-brief.md) |
@@ -453,8 +453,8 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    **A running agent is not finished** (`a-running-agent-is-not-finished`): a finish that asked nothing (no ask in
    words, no question) is outlived by the agent's next turn, whoever started it (Follow-up's own message, another
    agent, a schedule), so a running agent's row is Working, never "Finished · No ask stated" with Sign off
-   (`finishOutlived` in `liveFlag`, `shared/inbox.ts`: shown, not erased; the next turn end flags again). A finish with
-   a real ask or an open question still stands. 2026-11-23 (the batch-churn renders): Follow-up's repair started the
+   (`liveFlag`, with the run-state gate of invariant 211: shown, not erased; the next turn end flags again). A finish that
+   carries a decision, an action or an open question still stands. 2026-11-23 (the batch-churn renders): Follow-up's repair started the
    main agent's next turn and Home listed the workspace in Needs you as finished. A worker that starts mid-turn (a reload, an update)
    never saw the turn start, so the prompt that started it (Paseo's `lastUserMessageAt`) stands in; without it the
    same render, after a disable and enable, listed the working agent as finished again. Guarded by
@@ -1203,7 +1203,7 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    list (agent not running) drops, and so does a closed agent's flag that asks nothing (no asking brief, no question,
    only finished or PR-closed/merged flags). A closed agent's real ask with nothing new for 3 days folds into Home's
    Older group, out of the count, and comes back when the agent runs again or a new flag comes. Nothing is stored or
-   deleted. Never hidden: a running or idle agent's ask, an ask under 3 days old, and a workspace's live item (an Older
+   deleted. Never hidden by this rule (a turn in progress has its own, invariant 211): a running or idle agent's ask, an ask under 3 days old, and a workspace's live item (an Older
    row whose workspace has one stays in Needs you; a dropped row's workspace row carries it). Every reader of Needs you
    follows the same rule: "next" (`nextAfter`: Sign off & next, `/ok next`, the Command Center's Next needs-you) opens
    only a row `flagFate` shows, never a dropped or Older one. 2026-11-22, live: 49
@@ -2572,6 +2572,23 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    developer: Needs you showed "#N is ready to merge" with a Merge button for PRs on a registry repository only its bot
    and maintainers can merge. Guarded by `tests/who-merges.test.ts`, `tests/pr-workflow.test.ts` and `INVARIANTS`
    ([docs/prs.md](docs/prs.md#who-merges)).
+
+211. **A working agent asks only what it can't move** (`a-working-agent-asks-only-what-it-cant-move`). While an agent's
+   turn runs, Needs you holds only what the developer alone can move: a pending permission, an open question, a
+   decision or an action of theirs, and a failure or pause of this run. Of its workspace's items (while the main agent
+   is in a turn): questions, decisions, unsent or failed answers, person items, a hold, an uncertain PR action to check
+   and a message that didn't go out. PR flags (checks, review threads, reviewers), merged or closed news, a review or
+   reviewers ask, Merge, Add reviewers, Send (repairs and the Done check), stuck and capped repairs and an outside run's
+   stuck item wait. It is a view, never a write: what is still true comes back when the turn ends. A background job left
+   running after the turn is not a turn, nor is a wait on the agent's own permission prompt, though Paseo reads it as
+   running (`awaitingPermission` on the row). One module decides it, `shared/working-gate.ts` (`ONLY_THE_DEVELOPER`
+   makes a new item kind answer), read by `liveFlag` for the inbox row and `needsYou` for workspace items; a running main
+   agent's row with such an item is in Needs you on Home, and its turn start refreshes its workspace at once. While a
+   Send waits that way, the Messages strip says so instead of pointing at Needs you and keeps Send now, which the server
+   holds until the main agent is free (invariant 56). 2026-12-02: an agent part-way
+   through a review sat in Needs you, because another agent had started its turn and neither the stored flags nor the
+   workspace's own items looked at whether it was working. Guarded by `tests/working-agent.test.ts` and `INVARIANTS`
+   ([docs/needs-you.md](docs/needs-you.md)).
 
 ## Bugs
 

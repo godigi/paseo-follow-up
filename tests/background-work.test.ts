@@ -30,6 +30,10 @@ test("the inbox's directory reads an idle agent with live background work as run
   const shared = { read: async () => ({ agents: [{ agent }], workspaces: [{ id: "w1", name: "W" }], projects: [] }), cached: () => agent, live: async () => agent };
   const [info] = await daemonDirectory(shared as never).agents();
   assert.equal(info.status, "running"); assert.equal(info.backgroundWork, 1);
+  assert.equal(info.midTurn, undefined, "no turn runs, only the job");
+  agent.status = "running";
+  assert.equal((await daemonDirectory(shared as never).agents())[0]!.midTurn, true, "a turn runs beside the job");
+  agent.status = "idle";
   agent.backgroundWork = { count: 0 };
   const [after] = await daemonDirectory(shared as never).agents();
   assert.equal(after.status, "idle"); assert.equal(after.backgroundWork, undefined, "0.15 rows stay as they were");

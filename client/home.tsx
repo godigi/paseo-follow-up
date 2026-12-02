@@ -529,7 +529,9 @@ function DetailPane({ s, model, theme, compact, deps, openFull, signOffNext, ask
   useQuestionOpener(w?.id, setQuestion);
   const [laterOpen, setLaterOpen] = useKept(`home:${s.key}:later`, false);
   const [busy, setBusy] = useState<string | null>(null);
-  const b = liveBrief(brief.data?.brief);
+  // A row that carries no brief draws none, a cached read included: a working agent's earlier review ask waits
+  // (a-working-agent-asks-only-what-it-cant-move).
+  const b = row?.brief ? liveBrief(brief.data?.brief) : null;
   const asks = w ? needsYou(w) : [];
   const items = asks.map(i => i.kind);
   // Say it once: when a Needs-you row already carries the row's line (a question's title or detail), skip the headline.

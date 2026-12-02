@@ -18,6 +18,7 @@ import { DEFAULT_SORT, sortItems, type SortMode } from "./sort";
 import { messageSender, notificationText, senderLabel, workItems } from "./message-sender";
 import { ANSWER_TIER, type ContextRequest } from "./catch-up";
 import { questionLine, questionsByWorkspace } from "./your-questions";
+import { itemsWhileWorking, turnRunning } from "./working-gate";
 
 /**
  * Home (design §3): every workstream in one list, grouped by what it needs from the developer. Pure, so the
@@ -366,9 +367,20 @@ export function buildHome(input: { rows: InboxRow[]; tracked: Workspace[]; paseo
     const live = row.workspaceId && row.workspaceTitle ? paseo.get(row.workspaceId)?.name : undefined;
     const t = rowTitle(live ? { ...row, workspaceTitle: live } : row);
     const base = { key: `agent:${row.agentId}`, agentId: row.agentId, workspaceId: row.workspaceId, title: t.primary, agent: t.agent, project: project(row.workspaceId), readyToArchive: false };
-    if (section === "needs") {
-      // The workspace's items go with its main agent's flag; another root agent's flag stands on its own.
-      const items = w && w.mainAgentId === row.agentId ? withoutBriefQuestions(needsYou(w, now), row) : [];
+    // The workspace's items go with its main agent's row. The row's status can be a refresh ahead of the workspace
+    // record, so a running main agent's items pass the run-state gate on it too (shared/working-gate.ts).
+    const working = turnRunning(row);
+    const own = !w || w.mainAgentId !== row.agentId ? [] : working ? itemsWhileWorking(needsYou(w, now)) : needsYou(w, now);
+    // A working agent with something only the developer can move (a question it just asked) is in Needs you for it,
+    // unless the developer put it, or the workspace's items, in Later.
+    const asking = section === "running" && working && !row.snooze && w && !workspaceSnoozed(w, own, now) ? workspaceHeadline(own) : null;
+    if (asking) {
+      out.push(make({ ...base, group: "needs", tier: tierOf(asking.key), icon: HEADLINE_ICON[asking.key], tone: HEADLINE_TONE[asking.key], word: rowWord(asking), line: sayNew(asking.line, { chip: prChip(w)?.label }),
+        badges: badges({ headline: asking, row, workspace: w, items: own }), pr: prChip(w), at: askedAt(asking, own, w) ?? row.lastActivityAt }));
+      if (row.workspaceId) covered.add(row.workspaceId);
+    } else if (section === "needs") {
+      // Another root agent's flag stands on its own.
+      const items = withoutBriefQuestions(own, row);
       const h = flagHeadline(row, now, items, w && w.mainAgentId === row.agentId ? w.outsideRun : null);
       if (!h) continue;
       // a-headline-says-only-what-is-new: the row's chip names its PR, so the line drops that ref ("on #240").

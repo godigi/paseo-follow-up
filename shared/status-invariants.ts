@@ -35,6 +35,7 @@ import { askRefusal } from "./reopen";
 import { cardRemoval, withPendingRemovals } from "./optimistic-removals";
 import { emptyDraft, patchDraft, questionDraftKey, readDraft, seedDraft } from "./question-draft";
 export { reopenViolations } from "./reopen";
+import { flagsWhileWorking, mainWorking, ONLY_THE_DEVELOPER, turnRunning } from "./working-gate";
 
 /**
  * Status invariants: what must hold for any workspace, whatever path changed it. Pure, no IO, and never throwing:
@@ -83,6 +84,15 @@ export const INVARIANTS: Invariant[] = [
         if (out.questions.filter(isOpen).length !== w.questions.filter(isOpen).length - 1) return `dismissing ${q.id} changed other questions`;
       }
       return null;
+    },
+  },
+  {
+    id: "a-working-agent-asks-only-what-it-cant-move",
+    why: "An agent part-way through a review showed in Needs you: another agent had started its turn, and neither the stored flags nor the workspace's Merge, Add reviewers and Send looked at whether the agent was working. While it works, Needs you holds only what the developer alone can move (shared/working-gate.ts).",
+    check(w, now) {
+      if (!mainWorking(w)) return null;
+      const item = needsYou(w, now).find(i => !ONLY_THE_DEVELOPER[i.kind]);
+      return item ? `the main agent is working, yet Needs you holds ${item.key}` : null;
     },
   },
   {
@@ -336,7 +346,8 @@ export const INVARIANTS: Invariant[] = [
     id: "done-check-waits-on-you", why: "the Done check never auto-sends, so it must show as yours to send, never as Sending",
     check: (w, now) => {
       const check = w.batches.find(b => b.state === "pending" && completionCheck(b));
-      if (!check || w.completion) return null;
+      // While the main agent works, Needs you holds no Send (a-working-agent-asks-only-what-it-cant-move).
+      if (!check || w.completion || mainWorking(w)) return null;
       if (!needsYou(w, now).some(i => i.kind === "send" && i.batchId === check.id)) return "the Done check is not in Needs you";
       return trackedGroup(w, now) === "needs" ? null : `Done check shown in ${trackedGroup(w, now)}`;
     },
@@ -345,7 +356,7 @@ export const INVARIANTS: Invariant[] = [
     id: "waits-on-you-means-needs-you", why: "2026-11-10 critique: repairs queued for an idle agent said they waited on you while Home filed them under Waiting on others with no Send",
     check: (w, now) => {
       const v = batchView(w, now);
-      if (!v || v.phase !== "queued" || v.waitingOn !== "you" || w.hold || w.goneAgent || w.dormant || summary(w, now).status === "done") return null;
+      if (!v || v.phase !== "queued" || v.waitingOn !== "you" || w.hold || w.goneAgent || w.dormant || mainWorking(w) || summary(w, now).status === "done") return null;
       if (!needsYou(w, now).some(i => i.kind === "send" && i.batchId === v.batch.id)) return `"${v.line}" has no Send in Needs you`;
       return trackedGroup(w, now) === "needs" ? null : `"${v.line}" shown in ${trackedGroup(w, now)}`;
     },
@@ -776,7 +787,7 @@ export function followUpTextViolations(texts: readonly (string | null | undefine
  * just failed is real news even while Paseo still reads "running". `running-is-not-stale`, 2026-11-10: Home said
  * "Error · The turn failed" on an agent that had been running for 15 minutes.
  */
-export function rowViolations(row: Pick<InboxRow, "agentId" | "status" | "needs" | "snooze" | "brief" | "turnStartedAt" | "backgroundWork">, now: number): { id: string; detail: string }[] {
+export function rowViolations(row: Pick<InboxRow, "agentId" | "status" | "needs" | "snooze" | "brief" | "turnStartedAt" | "backgroundWork" | "midTurn" | "awaitingPermission">, now: number): { id: string; detail: string }[] {
   const out: { id: string; detail: string }[] = [];
   // background-work-is-running (Paseo 0.16): a job the agent started and ended its turn on is still its work, so the
   // row is Running and never "finished" until the work ends.
@@ -786,6 +797,12 @@ export function rowViolations(row: Pick<InboxRow, "agentId" | "status" | "needs"
   const doneAt = row.brief?.kind === "done" && row.brief.source === "agent" ? row.brief.at ?? null : null;
   const stale = doneAt ? row.needs?.reasons.find(r => r.reason === "finished" && r.at < doneAt) : undefined;
   if (stale) out.push({ id: "newest-brief-decides", detail: `${row.agentId} said done at ${doneAt} but still flags the finish from ${stale.at}` });
+  // a-working-agent-asks-only-what-it-cant-move: a row in a turn carries only what the run-state gate keeps.
+  if (turnRunning(row)) {
+    const kept = flagsWhileWorking(row.needs, row.brief ?? null, row.turnStartedAt ?? null).needs?.reasons ?? [];
+    const moved = row.needs?.reasons.filter(r => !kept.includes(r)) ?? [];
+    if (moved.length) out.push({ id: "a-working-agent-asks-only-what-it-cant-move", detail: `${row.agentId} is ${row.status} but still flags ${moved.map(r => r.reason).join(", ")}` });
+  }
   if (!["running", "initializing"].includes(row.status) || !row.turnStartedAt) return out;
   const h = flagHeadline(row, now);
   if (!h || (h.key !== "error" && h.key !== "paused")) return out;

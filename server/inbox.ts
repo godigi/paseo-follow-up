@@ -13,6 +13,7 @@ import { deepFreeze } from "./store";
 import { copyOnAccess, detach, peek, type Changes } from "./cow";
 import { z } from "zod";
 import { BRIEF_ORIGINS_MAX, briefOriginSchema, emptyInbox, entrySchema, expired, inboxStateSchema, newEntry, reduce, StaleSignOff, type Entry, type InboxEvent, type InboxRow, type InboxState, type Reason, liveFlag, withoutRunState, FACT_REASONS, prEndEvent, reviewersBriefPr, markNotified, notifiedBefore, prNotice, pruneNotified } from "../shared/inbox";
+import { turnRunning } from "../shared/working-gate";
 import type { State as FollowState, Workspace as FollowWorkspace } from "../shared/model";
 import { reviewersAskStands } from "../shared/attention";
 import { followUpObligations } from "../shared/follow-up";
@@ -237,6 +238,8 @@ export type AgentInfo = {
   pendingPermissionIds?: string[] | null;
   /** Paseo 0.16: live background work; `status` already reads "running" while it's above 0 (liveStatus). */
   backgroundWork?: number;
+  /** With background work: a turn is running too. Absent, the turn ended and only that work reads "running". */
+  midTurn?: boolean;
 };
 export interface Directory {
   agents(): Promise<AgentInfo[]>;
@@ -1126,7 +1129,11 @@ export class Inbox {
       // (a-running-agent-is-not-finished, running-is-not-stale).
       const running = ["running", "initializing"].includes(agent.status);
       const turnStartedAt = !running ? null : turn ? new Date(turn.at).toISOString() : agent.lastUserMessageAt ?? null;
-      const live = liveFlag(agent.status, e?.needs ?? null, e?.brief ? { kind: e.brief.kind, source: e.brief.source, state: e.brief.state, ask: e.brief.ask, questionIds: e.brief.questionIds, at: e.brief.at, ...(reviewersBriefPr(e.brief) ? { prKey: reviewersBriefPr(e.brief)! } : {}) } : null, turnStartedAt, !!agent.backgroundWork, this.waitingMains.has(agent.id));
+      // The agent's own prompt, once flagged (the grace period keeps one a plugin answers at once out of this). A child
+      // agent's prompt flags its root too, but the root's turn goes on, as its workspace record reads it.
+      const awaitingPermission = running && !!agent.pendingPermissionIds?.length && !!e?.needs?.reasons.some(r => r.reason === "permission");
+      const inTurn = turnRunning({ status: agent.status, backgroundWork: agent.backgroundWork, midTurn: agent.midTurn, awaitingPermission });
+      const live = liveFlag(agent.status, e?.needs ?? null, e?.brief ? { kind: e.brief.kind, source: e.brief.source, state: e.brief.state, ask: e.brief.ask, questionIds: e.brief.questionIds, at: e.brief.at, ...(reviewersBriefPr(e.brief) ? { prKey: reviewersBriefPr(e.brief)! } : {}) } : null, turnStartedAt, !!agent.backgroundWork, this.waitingMains.has(agent.id), inTurn);
       return {
       agentId: agent.id, workspaceId: agent.workspaceId, title: agent.title || "Agent",
       workspaceTitle: agent.workspaceId ? names.get(agent.workspaceId) ?? null : null,
@@ -1137,7 +1144,8 @@ export class Inbox {
       undoable: !!e?.undo && Date.parse(e.undo.expires) > now, seq: e?.seq ?? 0, muteTurn: e?.muteTurn ?? false, enable_finish_flags: e?.enable_finish_flags ?? true,
       brief: live.brief,
       turnStartedAt,
-      ...(agent.backgroundWork ? { backgroundWork: agent.backgroundWork } : {}),
+      ...(agent.backgroundWork ? { backgroundWork: agent.backgroundWork, ...(agent.midTurn ? { midTurn: true } : {}) } : {}),
+      ...(awaitingPermission ? { awaitingPermission } : {}),
       };
     };
     const rows: InboxRow[] = [];

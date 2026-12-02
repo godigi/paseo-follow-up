@@ -2519,9 +2519,9 @@ export default function contribute(server: PluginServerContext) {
       engine.outsideTurnStarted(event.agent.id);
       await ready;
       if (stopped || loadError) return;
-      const { lifted, owned, woken, reopened } = await turnStarted(store, event.agent, event.turnId ?? null);
+      const { lifted, owned, woken, reopened, led } = await turnStarted(store, event.agent, event.turnId ?? null);
       if (owned) gateway.markDirty(event.agent.id);
-      for (const id of new Set([...lifted, ...(woken ? [woken] : []), ...(reopened ? [reopened] : [])])) void engine.nudge(id);
+      for (const id of new Set([...lifted, ...[woken, reopened, led].filter(x => x !== null)])) void engine.nudge(id);
     }),
     server.on("agent.turn_ended", async (event, { paseo }) => { seen(paseo); inboxHook(() => inbox.turnEnded(event.agent, event.outcome, event.turnId)); }),
     server.on("agent.permission_requested", async (event, { paseo }) => { seen(paseo); inboxHook(async () => { await inbox.permissionRequested(event.agent, event.request); await writeBriefState(); }); }),

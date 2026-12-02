@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { workspaceHeadline } from "../shared/headline";
-import { heldMerges, ago, headline, liveLine, mergeReady, needsYou, overviewStatus, prTone, stackBar, stackOrder } from "../shared/attention";
+import { allNeeds, heldMerges, ago, headline, liveLine, mergeReady, needsYou, overviewStatus, prTone, stackBar, stackOrder } from "../shared/attention";
 import { linkify } from "../shared/links";
 import { prLinksByNumber } from "../shared/presentation";
 import { clock, pr, snapshot, workspace } from "./fixtures";
@@ -55,7 +55,10 @@ test("needs-you lists one action per decision and respects Auto and send guards"
   const fixed = w.prs.map(p => p.number === 2 ? { ...p, snapshot: { ...p.snapshot!, conflict: false, reviewDecision: "APPROVED" as const, graphiteMergeStatus: "READY_TO_MERGE" } } : p);
   assert.deepEqual(needsYou({ ...w, prs: fixed, enable_auto_sends: true }, clock).filter(i => i.kind === "merge").map(i => i.kind === "merge" && i.number), [3], "one Merge per stack: #3's names #2 too");
   assert.deepEqual(heldMerges({ ...w, prs: fixed }, clock), [], "nothing held once #2 can merge");
-  const busy = needsYou({ ...w, runtimeBusy: true }, clock).find(i => i.kind === "send");
+  // While the main agent's turn runs, Needs you holds no Send (a-working-agent-asks-only-what-it-cant-move); the item
+  // and why it can't go yet stay on record.
+  assert.deepEqual(needsYou({ ...w, runtimeBusy: true }, clock).map(i => i.kind), ["decision"]);
+  const busy = allNeeds({ ...w, runtimeBusy: true }, clock).find(i => i.kind === "send");
   assert.equal(busy?.kind === "send" && busy.blocker, "Sends when the main agent's turn ends, so it isn't interrupted");
   const held = needsYou({ ...w, hold: "You stopped the main agent. Resume follow-up when ready." }, clock);
   assert.equal(held[0].kind, "hold");
@@ -104,7 +107,10 @@ test("done workspaces read as shipped and sort into Done", () => {
   assert.deepEqual(headline(w, clock), [{ text: "Done · 1 PR shipped", tone: "success" }]);
   assert.equal(liveLine(w, clock).text, "Ready to archive");
   assert.equal(overviewStatus(w, clock), "done");
-  assert.equal(overviewStatus(workspace({ prs: [pr({ snapshot: snapshot({ reviewDecision: "APPROVED", graphiteMergeStatus: "READY_TO_MERGE" }) })], runtimeBusy: true }), clock), "needs-you", "a developer action wins over agent activity");
+  const approved = [pr({ snapshot: snapshot({ reviewDecision: "APPROVED", graphiteMergeStatus: "READY_TO_MERGE" }) })];
+  assert.equal(overviewStatus(workspace({ prs: approved, runtimeBusy: true }), clock), "handling", "a Merge waits while the agent works (a-working-agent-asks-only-what-it-cant-move)");
+  const asks = [{ id: "d", title: "Pick a strategy", status: "blocked" as const, afterPrs: [], evidence: "", ask: "Which one?", enable_follow_up: false, revision: 0 }];
+  assert.equal(overviewStatus(workspace({ prs: approved, obligations: asks, runtimeBusy: true }), clock), "needs-you", "the developer's decision wins over agent activity");
 });
 
 test("relative times stay short", () => {

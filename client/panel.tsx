@@ -215,7 +215,8 @@ function useMainBrief(w: Workspace, inbox: InboxStore | undefined): Brief | null
   const row = useInbox(inbox ?? NO_INBOX, () => inbox?.rows().find(r => r.agentId === w.mainAgentId) ?? null);
   const readBrief = useRpc(inboxBriefRpc);
   const brief = useQuery({ queryKey: ["follow-up", "home-brief", w.mainAgentId, row?.seq ?? 0], queryFn: () => readBrief({ agentId: w.mainAgentId }), enabled: !!inbox && !!row?.needs && !!row?.brief });
-  const b = liveBrief(brief.data?.brief);
+  // A row that carries no brief draws none, a cached read included (a-working-agent-asks-only-what-it-cant-move).
+  const b = row?.brief ? liveBrief(brief.data?.brief) : null;
   // Only a real ask (shared briefAsks): not "No ask stated", which repeats the chat, nor a done brief's "Nothing needed".
   return row?.snooze || !briefAsks(b, row) ? null : b;
 }

@@ -8,11 +8,31 @@
 - **Run state is the last turn's, not an outside fact.** `error` and `paused` (`RUN_STATE_REASONS`) describe the
   agent's last turn, so a newer turn start from anyone (the developer, another agent, the host resuming it) drops
   them, along with an open card that only reported them (`briefStep` `turn_start`, unless it has open questions). A
-  new failure flags again. Permission by request, pr_closed, pr_merged and a finish with its ask stay until handled. Rows apply `liveFlag` with the turn start the worker saw (`turnStartedAt`), so a running
+  new failure flags again. Permission by request, pr_closed, pr_merged and a finish with its ask stay stored until
+  handled (a running turn shows only some of them, below). Rows apply `liveFlag` with the turn start the worker saw (`turnStartedAt`), so a running
   agent never headlines an Error or Paused from before its current turn (`rowViolations`, invariant
   `running-is-not-stale`). Status alone isn't enough: Paseo can still read "running" right after a turn fails, and that
   failure is real news. And `Inbox.start` drops such flags for agents already running
   after a restart (a 0.16 host resumes them; on 0.15 the agent stopped, and the flag stays).
+- **A working agent asks only what it can't move** (invariant 211, `a-working-agent-asks-only-what-it-cant-move`,
+  `shared/working-gate.ts`). While a turn runs, Needs you holds only what the developer alone can move; the rest is
+  hidden, never erased, and what is still true comes back when the turn ends.
+
+  | | Stays while the turn runs | Waits for the turn to end |
+  | --- | --- | --- |
+  | The agent's inbox flag (`liveFlag`) | Permission; a failure or pause of this run; a finish that carries a decision, an action or tracked questions | Checks, review threads and reviewers flags; PR merged or closed; a finish whose ask is a review, reviewers, done or nothing |
+  | Its workspace's items (`needsYou`, while the main agent is in a turn) | Question, decision, unsent or failed answer, person item, hold, uncertain PR action, message that didn't go out | Merge, Add reviewers, Send (repairs and the Done check), stuck or capped repairs, an outside run's stuck item |
+
+  A background job left running after the turn ended is not a turn (`midTurn` on the row says when one runs beside it),
+  so a job that never ends hides nothing here. A permission wait or a Session Guard pause isn't a turn at work either,
+  though Paseo still reads an agent on its permission prompt as running: the row says so (`awaitingPermission`, once its
+  own prompt is flagged), so its flags and its workspace's items stay, and only a finish that asked nothing is still held
+  back. A child agent's prompt flags the main agent's row without ending the main agent's turn.
+  On Home a running main agent with an item from the left column is in Needs you. A main agent's turn start refreshes
+  its workspace at once, and a running row filters its items by its own status meanwhile. A Send that waits on the
+  developer leaves Needs you while the main agent works and is offered as Send now on the Messages card, which reads
+  "waits for your Send, and goes once the main agent is done"; the server holds it until the agent is free. Dismiss and
+  `workspace_status` still read every item (`allNeeds`).
 - **PR facts last as long as the fact.** `ci`, `review` and `reviewers` (`FACT_REASONS`) mirror a PR fact Follow-up
   observes. After each PR pass, `liveFacts` (`server/inbox.ts`) lists the facts still live per agent, and a
   `facts_live` event withdraws the rest, with Follow-up's own PR card of that kind (`briefStep` `fact_ended`). An agent
@@ -47,7 +67,7 @@
   `pr_closed` reasons. A closed agent's real ask (action, decision, review, an error) with nothing new for 3 days
   (`OLDER_AFTER_MS`) moves to Home's **Older** group, right under Needs you and folded until opened, out of the Needs-you
   count, the sidebar badge and the brief's headline. It comes back the moment the agent runs or idles again, or a new
-  flag comes. A running or idle agent's ask always shows, and an Older row whose workspace has a live item (an open
+  flag comes. A running or idle agent's ask is never folded away by this rule, and an Older row whose workspace has a live item (an open
   question, a blocked task) stays in Needs you; a dropped row never hides a workspace item, which the workspace's own
   row then carries. Live on 2026-11-22: 49 flagged rows; 19 drop (16 closed agents that asked nothing, 3 in archived
   or gone workspaces), 13 fold into Older, 17 stay. "Next" follows the same rule: Sign off & next, `/ok next` and the

@@ -4,6 +4,7 @@ import type { ListBatch as Batch, ListObligation as Obligation, ListWorkspace as
 import { completionCheck } from "./model";
 import { recoveryBatch } from "./follow-up";
 import { inProgressHolds, sendDecision } from "./send-decision";
+import { mainWorking } from "./working-gate";
 
 /**
  * Repairs are tasks (Q49). A PR condition Follow-up found (a conflict, review feedback, a failing required check, a
@@ -44,7 +45,10 @@ export type MessageStrip = {
   reason: string;
   /** Queued: when it goes out on its own (ISO), if known. Sent: when it went out. */
   at: string | null;
-  /** Send now is offered: the server would take the developer's Send, and the send doesn't wait on them (then Send lives in Needs you only). */
+  /**
+   * Send now is offered: the server would take the developer's Send, and Needs you doesn't carry it. A send that waits
+   * on the developer has its Send there only, except while the main agent works, when Needs you holds none.
+   */
   sendNow: boolean;
   batchId: string;
 };
@@ -54,6 +58,8 @@ export type MessageStrip = {
  * is one name, so it never breaks across lines (P3-16: "Needs / you" beside Preview): a no-break space joins it.
  */
 export const WAITS_ON_YOU = "waits for your Send in Needs\u00a0you";
+/** The same wait while the main agent works: Needs you holds no Send then (shared/working-gate.ts), so the strip's Send now takes it and the server holds it. */
+export const WAITS_UNTIL_DONE = "waits for your Send, and goes once the main agent is done";
 /** A task's title as a row shows it: the agent's instruction up to its first colon, without the PR it names (the chip carries it). */
 export const shortTitle = (t: Pick<Task, "title">) => t.title.split(": ")[0].replace(/ (on|for) [\w.-]+\/[\w.-]+#\d+/, "").replace(/[\w.-]+\/[\w.-]+#(\d+)/g, "#$1");
 const agent = (w: Pick<Workspace, "mainAgentTitle">) => w.mainAgentTitle?.trim() || "the main agent";
@@ -85,8 +91,10 @@ export function messageStrip(w: Workspace, now: number): MessageStrip | null {
   const pending = pendingMessage(w);
   if (!pending) return heldStrip(w, now);
   const d = sendDecision(w, now, { batch: pending });
-  // Say it once: when the send waits on the developer, Needs you carries the reason and the Send.
-  return { phase: "queued", to: agent(w), recipientId: w.mainAgentId, count: pending.tasks.length, what: sendItems(pending.tasks), reason: d.waitingOn === "you" ? WAITS_ON_YOU : d.reason, at: d.eta, sendNow: d.canSendNow && d.waitingOn !== "you", batchId: pending.id };
+  // Say it once: when the send waits on the developer, Needs you carries the reason and the Send. While the main agent
+  // works it carries neither, so the strip keeps the Send (a-repair-goes-to-a-free-main-agent: it can be sent now).
+  const working = mainWorking(w);
+  return { phase: "queued", to: agent(w), recipientId: w.mainAgentId, count: pending.tasks.length, what: sendItems(pending.tasks), reason: d.waitingOn === "you" ? working ? WAITS_UNTIL_DONE : WAITS_ON_YOU : d.reason, at: d.eta, sendNow: d.canSendNow && (d.waitingOn !== "you" || working), batchId: pending.id };
 }
 
 /** Where an agent's or the developer's own task stands in the message, if it rides one (Auto tasks). */

@@ -119,6 +119,23 @@ test("a repair still waits for the main agent's own turn, then goes at its end",
   assert.equal(f.sends.length, 1, "the main agent is free: it goes, the subagent still at work");
 });
 
+test("with Auto-send off, the strip's Send now is taken while the main agent works, held, and goes when it is free", async t => {
+  const f = await engineFixture(t, conflicted({ enable_auto_sends: false }));
+  f.runtime({ ...subagentAtWork, mainBusy: "turn" });
+  await f.engine.tick();
+  const w = await f.get();
+  assert.deepEqual(needsYou(w, f.now()).filter(i => i.kind === "send"), [], "Needs you offers no Send mid-turn");
+  const strip = messageStrip(w, f.now())!;
+  assert.equal(strip.sendNow, true, `the strip offers it: "${strip.reason}"`);
+  await f.engine.sendPending(w.id, strip.batchId);
+  f.advance(61_000); await f.engine.tick();
+  assert.equal(f.sends.length, 0, "held while the main agent works");
+  assert.equal((await f.get()).batches[0].state, "pending");
+  f.runtime(subagentAtWork); await f.engine.tick();
+  assert.equal(f.sends.length, 1, "the main agent is free: the developer's Send goes, Auto-send still off");
+  assert.equal((await f.get()).batches[0].state, "sent");
+});
+
 // Every surface that shows a waiting repair says why, in the same words, and offers Send now where the server takes it.
 const queued = (patch: Partial<Workspace>) => workspace({ enable_auto_sends: true, prs: [pr({ snapshot: snapshot({ conflict: true }) })],
   batches: [{ id: "batch", tasks: [{ kind: "obligation", key: "conflict:example/app#1", target: "example/app#1", fingerprint: "f", title: "Resolve merge conflicts on example/app#1" } as never], state: "pending", createdAt: new Date(clock - 120_000).toISOString(), sentAt: null, settledAt: null, messageId: "m", attempts: 0, result: "", recipientAgentId: null } as never],
