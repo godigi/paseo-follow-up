@@ -2680,7 +2680,7 @@ async function shootAll({ shoot, seeded, plugin, home, cli, call }) {
     await fs.writeFile(file, JSON.stringify({ ...JSON.parse(await fs.readFile(file, "utf8")), error: "the agent was archived" }));
     await shoot("sidebar-overseer-error-dark", SIDEBAR, "dark", async page => { await sidebarView(page, "Couldn't bring it back", false); });
   }
-  if (only.includes("gallery") || only.includes("frames")) await galleryShots({ shoot, call, home, billing });
+  if (only.includes("gallery") || only.includes("frames") || only.includes("i18n")) await galleryShots({ shoot, call, home, billing });
   if (only.includes("dialog-fit")) await dialogFitShots({ shoot, billing });
   for (const name of [...SHOTS, "local-titles"]) {
     if (!only.includes(name) || name === "setup") continue;
@@ -8576,7 +8576,13 @@ async function dialogFitShots({ shoot, billing }) {
 }
 
 async function galleryShots({ shoot, call, home, billing }) {
-  const G = only.includes("gallery"), F = only.includes("frames");
+  const G = only.includes("gallery"), F = only.includes("frames"), I = only.includes("i18n");
+  // `--only i18n` (invariant 199): the Language setting and the moves it translates, at 1440 and 390, light and dark.
+  const quad = async (name, drive) => { if (I) for (const vp of [DESKTOP, PHONE]) for (const theme of ["light", "dark"]) await shoot(`i18n-${name}-${vp.width}-${theme}`, vp, theme, async page => {
+    const clip = await drive(page, vp);
+    if (await page.evaluate(() => document.documentElement.scrollWidth) > vp.width) throw new Error(`i18n-${name}-${vp.width} scrolls sideways`);
+    return clip;
+  }); };
   const pair = async (name, drive, vp = FRAME) => { if (F) for (const theme of ["light", "dark"]) await shoot(`frame-${name}-${theme}`, vp, theme, page => drive(page, vp)); };
   const both = async (surface, drive, { desktop = DESKTOP, phone = PHONE, phoneDrive = drive, desktopOnly = false, scale } = {}) => {
     if (!G) return;
@@ -8785,6 +8791,24 @@ async function galleryShots({ shoot, call, home, billing }) {
   if (F) await shoot("slide-catch-up", PHONE, "dark", page => catchUp(page, PHONE), { scale: 5 });
   // Settings → General.
   await both("settings", async (page, vp) => { await narrow(page, vp); await openSettingsAt(page, "general", vp); await page.waitForTimeout(600); });
+  await quad("language", async (page, vp) => {
+    await narrow(page, vp); await openSettingsAt(page, "general", vp);
+    const row = page.getByText("Follow-up's language", { exact: true }).filter({ visible: true }).first();
+    await row.waitFor({ timeout: 60_000 }); await row.evaluate(el => el.scrollIntoView({ block: "center" })); await page.waitForTimeout(600);
+  });
+  await quad("moves-home", async (page, vp) => {
+    await openHome(page); await narrow(page, vp);
+    await (await homeRow(page, "Billing retries")).click();
+    await page.getByText("Only network failures").first().waitFor();
+    const later = page.getByRole("button", { name: /^Later/ }).filter({ visible: true }).last();
+    await later.click(); await page.waitForTimeout(600);
+  });
+  await quad("moves-pill", async (page, vp) => {
+    await openChat(page, "Billing retries", billing.prompt); await narrow(page, vp);
+    await page.getByRole("button", { name: /^Follow-up · / }).last().click();
+    const signOff = page.getByRole("button", { name: "Sign off & next" }).filter({ visible: true }).last();
+    await signOff.waitFor(); await signOff.evaluate(el => el.scrollIntoView({ block: "center" })); await page.waitForTimeout(500);
+  });
   // Dispatch, from Home: the Linear list and the first issue's preview. The button and dialog take their name from
   // shared/new-name.ts, so a rename can't leave this drive clicking a button that's gone.
   await both("new", async (page, vp) => {
