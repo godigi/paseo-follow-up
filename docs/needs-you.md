@@ -14,25 +14,32 @@
   `running-is-not-stale`). Status alone isn't enough: Paseo can still read "running" right after a turn fails, and that
   failure is real news. And `Inbox.start` drops such flags for agents already running
   after a restart (a 0.16 host resumes them; on 0.15 the agent stopped, and the flag stays).
-- **A working agent asks only what it can't move** (invariant 211, `a-working-agent-asks-only-what-it-cant-move`,
-  `shared/working-gate.ts`). While a turn runs, Needs you holds only what the developer alone can move; the rest is
-  hidden, never erased, and what is still true comes back when the turn ends.
+- **A working main agent holds back only what its turn is still moving** (invariant 211,
+  `a-working-agent-asks-only-what-it-cant-move`, `shared/working-gate.ts`). While the turn of a followed workspace's main
+  agent runs, a short list waits; everything else shows, and so does anything the list doesn't name. Held back is never
+  erased: what is still true comes back when the turn ends.
 
-  | | Stays while the turn runs | Waits for the turn to end |
+  | | Waits for the turn to end | Stays while it runs |
   | --- | --- | --- |
-  | The agent's inbox flag (`liveFlag`) | Permission; a failure or pause of this run; a finish that carries a decision, an action or tracked questions | Checks, review threads and reviewers flags; PR merged or closed; a finish whose ask is a review, reviewers, done or nothing |
-  | Its workspace's items (`needsYou`, while the main agent is in a turn) | Question, decision, unsent or failed answer, person item, hold, uncertain PR action, message that didn't go out | Merge, Add reviewers, Send (repairs and the Done check), stuck or capped repairs, an outside run's stuck item |
+  | The main agent's inbox flag (`liveFlag`) | Checks, review threads and reviewers flags; PR merged or closed; a finish from before the turn whose card asks nothing, or only a review, reviewers or done | Permission; a failure or pause of this run; this turn's own finish; a finish whose card asks anything else, such as a decision, an action or questions |
+  | Its workspace's items (`needsYou`) | Merge, Add reviewers, Send (repairs and the Done check) | Everything else: questions, decisions, unsent or failed answers, person items, holds, PR actions to check, undelivered messages, blocked batches (Retry), capped repairs, an outside run's stuck items |
 
-  A background job left running after the turn ended is not a turn (`midTurn` on the row says when one runs beside it),
-  so a job that never ends hides nothing here. A permission wait or a Session Guard pause isn't a turn at work either,
-  though Paseo still reads an agent on its permission prompt as running: the row says so (`awaitingPermission`, once its
-  own prompt is flagged), so its flags and its workspace's items stay, and only a finish that asked nothing is still held
-  back. A child agent's prompt flags the main agent's row without ending the main agent's turn.
-  On Home a running main agent with an item from the left column is in Needs you. A main agent's turn start refreshes
-  its workspace at once, and a running row filters its items by its own status meanwhile. A Send that waits on the
-  developer leaves Needs you while the main agent works and is offered as Send now on the Messages card, which reads
+  Only the main agent's row is gated; a contributor's or any other agent's row reads as it did. A background job left
+  running after the turn ended is not a turn (`midTurn` on the row says when one runs beside it), and neither is a
+  Session Guard pause or a wait on a permission prompt, though Paseo still reads an agent on its prompt as running: the
+  row says so (`awaitingPermission`, once its own prompt is flagged), and the prompt reaches the workspace record from
+  Paseo's event. A child agent's prompt flags the main agent's row without ending the main agent's turn.
+  **A sign-off clears only what the row showed**: Sign off, Dismiss and Sign off all leave the held-back flags and card,
+  and Undo restores the rest. A running agent that isn't the main one never takes the workspace's open item out of Home:
+  the workspace keeps its own row beside it. On Home a running main agent with an item that stays is in Needs you. A main
+  agent's turn start refreshes its workspace at once, and a running row filters its items by its own status meanwhile. A
+  Send that waits on the developer is offered as Send now on the Messages card while the main agent works, which reads
   "waits for your Send, and goes once the main agent is done"; the server holds it until the agent is free. Dismiss and
   `workspace_status` still read every item (`allNeeds`).
+  Not covered: a message the developer sends the agent clears all its flags, held-back ones included, as any message of
+  theirs does; a main agent with only a background job and no flag still stands for its workspace on Home, so an approved
+  PR can be missing there while the workspace view offers Merge; and an idle contributor's PR flag can keep a workspace
+  in Needs you while its main agent works.
 - **PR facts last as long as the fact.** `ci`, `review` and `reviewers` (`FACT_REASONS`) mirror a PR fact Follow-up
   observes. After each PR pass, `liveFacts` (`server/inbox.ts`) lists the facts still live per agent, and a
   `facts_live` event withdraws the rest, with Follow-up's own PR card of that kind (`briefStep` `fact_ended`). An agent

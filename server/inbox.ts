@@ -12,7 +12,7 @@ import { BackgroundAgents } from "./background-agents";
 import { deepFreeze } from "./store";
 import { copyOnAccess, detach, peek, type Changes } from "./cow";
 import { z } from "zod";
-import { BRIEF_ORIGINS_MAX, briefOriginSchema, emptyInbox, entrySchema, expired, inboxStateSchema, newEntry, reduce, StaleSignOff, type Entry, type InboxEvent, type InboxRow, type InboxState, type Reason, liveFlag, withoutRunState, FACT_REASONS, prEndEvent, reviewersBriefPr, markNotified, notifiedBefore, prNotice, pruneNotified } from "../shared/inbox";
+import { BRIEF_ORIGINS_MAX, briefOriginSchema, emptyInbox, entrySchema, expired, inboxStateSchema, newEntry, reduce, StaleSignOff, type Entry, type InboxEvent, type InboxRow, type InboxState, type Reason, liveFlag, nothingNewSince, withoutRunState, FACT_REASONS, prEndEvent, reviewersBriefPr, markNotified, notifiedBefore, prNotice, pruneNotified } from "../shared/inbox";
 import { turnRunning } from "../shared/working-gate";
 import type { State as FollowState, Workspace as FollowWorkspace } from "../shared/model";
 import { reviewersAskStands } from "../shared/attention";
@@ -292,7 +292,8 @@ export type InboxOptions = {
 export type BriefDecider = (prev: Entry, next: Entry, at: string) => BriefEvent | null;
 /** Brief steps every inbox event implies: sign-off collapses, undo reopens, an answered prompt retires its slim brief. */
 export function autoBrief(event: InboxEvent, prev?: Entry): BriefEvent | null {
-  if (event.type === "sign_off") return { type: "sign_off", ...(event.dismissed ? { dismissed: true } : {}) };
+  // A card the run-state gate held back from the signed-off row stays open (shared/working-gate.ts).
+  if (event.type === "sign_off") return event.keepBrief ? null : { type: "sign_off", ...(event.dismissed ? { dismissed: true } : {}) };
   // Undoing a Later only moves the snooze back: the brief was never collapsed, so nothing reopens.
   if (event.type === "undo") return prev?.undo?.kind === "snooze" ? null : { type: "undo" };
   if (event.type === "permission_resolved") return { type: "permission_resolved" };
@@ -824,7 +825,11 @@ export class Inbox {
   /** #8–#10 from Follow-up's own PR observations. The first pass only primes dedupe keys. */
   /** Main agents whose workspace has a working or waiting task: their declared wait (liveFlag `waiting`). */
   private waitingMains = new Set<string>();
+  /** Followed workspaces' main agents: only their rows pass the run-state gate (shared/working-gate.ts). */
+  private mains = new Set<string>();
+  followed(workspaces: FollowState["workspaces"]): void { this.mains = new Set(workspaces.filter(w => w.enable_tracking && !w.archived && w.mainAgentId).map(w => w.mainAgentId!)); }
   async observeFollowUp(follow: FollowState): Promise<void> {
+    this.followed(follow.workspaces);
     this.waitingMains = new Set(follow.workspaces.filter(w => w.enable_tracking && !w.archived && w.mainAgentId && followUpObligations(w).some(o => o.status === "working" || o.status === "waiting")).map(w => w.mainAgentId!));
     const settings = await this.o.enabled().catch(() => ({ enable_inbox: true, enable_inbox_pr_closed: true }));
     if (!settings.enable_inbox) return;
@@ -978,10 +983,10 @@ export class Inbox {
     const cleared: string[] = [];
     const appends: { agentId: string; brief: Brief }[] = [];
     await this.store.mutate(state => {
-      const each = (event: (id: string) => InboxEvent) => {
+      const each = (event: (id: string, prev: Entry) => InboxEvent) => {
         for (const agentId of input.agentIds ?? []) {
           const prev = peek(state.entries[agentId]) ?? newEntry(agentId);
-          const ev = event(agentId);
+          const ev = event(agentId, prev);
           try { state.entries[agentId] = reduce(prev, ev, at); results.push({ agentId, ok: true, cameBack: false }); }
           catch (error) { if (!(error instanceof StaleSignOff)) throw error; results.push({ agentId, ok: false, cameBack: true }); continue; }
           const step = autoBrief(ev, prev);
@@ -991,7 +996,7 @@ export class Inbox {
       switch (input.action) {
         case "sign_off": {
           const before = Object.fromEntries((input.agentIds ?? []).map(id => [id, state.entries[id]]));
-          each(id => ({ type: "sign_off", ...(input.seqs?.[id] !== undefined ? { seq: input.seqs[id] } : {}), ...(input.muteTurn ? { muteTurn: true } : {}), ...(input.dismissed ? { dismissed: true } : {}) }));
+          each((id, prev) => ({ type: "sign_off", ...(input.seqs?.[id] !== undefined ? { seq: input.seqs[id] } : {}), ...(input.muteTurn ? { muteTurn: true } : {}), ...(input.dismissed ? { dismissed: true } : {}), ...this.heldBack(id, prev) }));
           const done = results.filter(r => r.ok).map(r => r.agentId);
           cleared.push(...done); state.signOffs += done.length;
           if (done.length > 1) state.batchUndo = { at, expires: new Date(now + DAY).toISOString(), unsorted: null, entries: done.map(id => ({ agentId: id, seq: state.entries[id].seq, prev: before[id]?.needs ?? null, prevSnooze: before[id]?.snooze ?? null })) };
@@ -1000,7 +1005,7 @@ export class Inbox {
         case "undo": each(() => ({ type: "undo" })); break;
         case "snooze": each(() => ({ type: "snooze", until: input.until ?? "next-event" })); break;
         case "unsnooze": each(() => ({ type: "unsnooze" })); break;
-        case "mute_turn": each(id => ({ type: "sign_off", ...(input.seqs?.[id] !== undefined ? { seq: input.seqs[id] } : {}), muteTurn: true })); cleared.push(...results.filter(r => r.ok).map(r => r.agentId)); break;
+        case "mute_turn": each((id, prev) => ({ type: "sign_off", ...(input.seqs?.[id] !== undefined ? { seq: input.seqs[id] } : {}), muteTurn: true, ...this.heldBack(id, prev) })); cleared.push(...results.filter(r => r.ok).map(r => r.agentId)); break;
         case "set_finish_flags": each(() => ({ type: "set_finish_flags", value: input.value ?? true })); break;
         case "unsorted_flag": {
           each(() => ({ type: "reconcile", detail: "Moved from Unsorted" }));
@@ -1023,7 +1028,7 @@ export class Inbox {
           if (!batch || Date.parse(batch.expires) < now) break;
           for (const b of batch.entries) {
             const e = state.entries[b.agentId];
-            if (e && !e.needs) { state.entries[b.agentId] = { ...e, needs: b.prev, snooze: b.prevSnooze, undo: null, signedOffAt: null, seq: e.seq + 1 }; this.step(state, b.agentId, { type: "undo" }, at, appends); }
+            if (e && (!e.needs || b.prev && nothingNewSince(e.needs, b.prev))) { state.entries[b.agentId] = { ...e, needs: b.prev, snooze: b.prevSnooze, undo: null, signedOffAt: null, seq: e.seq + 1 }; this.step(state, b.agentId, { type: "undo" }, at, appends); }
             results.push({ agentId: b.agentId, ok: true, cameBack: false });
           }
           if (batch.unsorted) state.unsorted = batch.unsorted;
@@ -1039,6 +1044,43 @@ export class Inbox {
       if (cleared.length) await withDeadline(this.o.directory.clearAttention(cleared), DIRECTORY_MS, "Paseo didn't clear the unread dot in time").catch(() => undefined);
     });
     return { results };
+  }
+
+  /** What the run-state gate reads of an agent, the same for the row list() serves and for the sign-off that answers it. */
+  private runState(agent: AgentInfo, e: Entry | undefined) {
+    // A worker started mid-turn (a reload, an update) never saw this turn start: the prompt that started it (Paseo's
+    // lastUserMessageAt, Follow-up's own messages included) stands in. A flag newer than that prompt stays (a turn
+    // that failed after it, or one Paseo started on its own), so it only drops what a newer turn outlived
+    // (a-running-agent-is-not-finished, running-is-not-stale).
+    const running = ["running", "initializing"].includes(agent.status);
+    const turn = this.turns.get(agent.id);
+    const turnStartedAt = !running ? null : turn ? new Date(turn.at).toISOString() : agent.lastUserMessageAt ?? null;
+    // The agent's own prompt, once flagged (the grace period keeps one a plugin answers at once out of this). A child
+    // agent's prompt flags its root too, but the root's turn goes on, as its workspace record reads it.
+    const awaitingPermission = running && !!agent.pendingPermissionIds?.length && !!e?.needs?.reasons.some(r => r.reason === "permission");
+    const leads = this.mains.has(agent.id);
+    const gated = leads && turnRunning({ status: agent.status, backgroundWork: agent.backgroundWork, midTurn: agent.midTurn, awaitingPermission });
+    const b = e?.brief;
+    const card = b ? { kind: b.kind, source: b.source, state: b.state, ask: b.ask, questionIds: b.questionIds, at: b.at,
+      ...(b.decisions.length ? { decides: true } : {}), ...(reviewersBriefPr(b) ? { prKey: reviewersBriefPr(b)! } : {}) } : null;
+    return { turnStartedAt, awaitingPermission, leads, gated, card };
+  }
+
+  /** An agent's flag and card as its row shows them, with the run-state gate or without it. */
+  private rowFlag(agent: AgentInfo, e: Entry | undefined, run: { card: NonNullable<InboxRow["brief"]> | null; turnStartedAt: string | null }, gated: boolean) {
+    return liveFlag(agent.status, e?.needs ?? null, run.card, run.turnStartedAt, !!agent.backgroundWork, this.waitingMains.has(agent.id), gated);
+  }
+
+  /** What the gate holds back from this agent's row right now: a sign-off leaves it (the developer couldn't see it). */
+  private heldBack(agentId: string, e: Entry): { keep?: string[]; keepBrief?: boolean } {
+    const agent = this.cache?.agents.find(a => a.id === agentId);
+    if (!agent) return {};
+    const run = this.runState(agent, e);
+    if (!run.gated) return {};
+    const shown = this.rowFlag(agent, e, run, true), ungated = this.rowFlag(agent, e, run, false);
+    const keys = new Set(shown.needs?.reasons.map(r => r.dedupeKey));
+    const keep = ungated.needs?.reasons.filter(r => !keys.has(r.dedupeKey)).map(r => r.dedupeKey) ?? [];
+    return { ...(keep.length ? { keep } : {}), ...(e.brief?.state === "open" && ungated.brief && !shown.brief ? { keepBrief: true } : {}) };
   }
 
   /**
@@ -1122,18 +1164,9 @@ export class Inbox {
     const rootsPer = new Map<string, number>();
     for (const { agent } of roots.values()) if (agent.workspaceId) rootsPer.set(agent.workspaceId, (rootsPer.get(agent.workspaceId) ?? 0) + 1);
     const row = (agent: AgentInfo, delegatedFrom: string | null, e: Entry | undefined): InboxRow => {
-      const turn = this.turns.get(agent.id);
-      // A worker started mid-turn (a reload, an update) never saw this turn start: the prompt that started it (Paseo's
-      // lastUserMessageAt, Follow-up's own messages included) stands in. A flag newer than that prompt stays (a turn
-      // that failed after it, or one Paseo started on its own), so it only drops what a newer turn outlived
-      // (a-running-agent-is-not-finished, running-is-not-stale).
-      const running = ["running", "initializing"].includes(agent.status);
-      const turnStartedAt = !running ? null : turn ? new Date(turn.at).toISOString() : agent.lastUserMessageAt ?? null;
-      // The agent's own prompt, once flagged (the grace period keeps one a plugin answers at once out of this). A child
-      // agent's prompt flags its root too, but the root's turn goes on, as its workspace record reads it.
-      const awaitingPermission = running && !!agent.pendingPermissionIds?.length && !!e?.needs?.reasons.some(r => r.reason === "permission");
-      const inTurn = turnRunning({ status: agent.status, backgroundWork: agent.backgroundWork, midTurn: agent.midTurn, awaitingPermission });
-      const live = liveFlag(agent.status, e?.needs ?? null, e?.brief ? { kind: e.brief.kind, source: e.brief.source, state: e.brief.state, ask: e.brief.ask, questionIds: e.brief.questionIds, at: e.brief.at, ...(reviewersBriefPr(e.brief) ? { prKey: reviewersBriefPr(e.brief)! } : {}) } : null, turnStartedAt, !!agent.backgroundWork, this.waitingMains.has(agent.id), inTurn);
+      const run = this.runState(agent, e);
+      const { turnStartedAt, awaitingPermission, leads } = run;
+      const live = this.rowFlag(agent, e, run, run.gated);
       return {
       agentId: agent.id, workspaceId: agent.workspaceId, title: agent.title || "Agent",
       workspaceTitle: agent.workspaceId ? names.get(agent.workspaceId) ?? null : null,
@@ -1146,6 +1179,7 @@ export class Inbox {
       turnStartedAt,
       ...(agent.backgroundWork ? { backgroundWork: agent.backgroundWork, ...(agent.midTurn ? { midTurn: true } : {}) } : {}),
       ...(awaitingPermission ? { awaitingPermission } : {}),
+      ...(leads ? { leads } : {}),
       };
     };
     const rows: InboxRow[] = [];

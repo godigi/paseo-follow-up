@@ -5,6 +5,8 @@ import { applyHistory, extractHistory } from "./discovery";
 import { turnPrompt } from "./inbox-classifier";
 import { conversationGone } from "./agent-load";
 import { answerMarker, awaitingSend, deliveredInChat } from "../shared/questions";
+import { mainWorking } from "../shared/working-gate";
+import { PERMISSION_REASON } from "../shared/send-decision";
 
 /**
  * The writes an agent's turn makes, each to the one workspace the turn is about (a-send-never-clones-the-whole-state).
@@ -82,4 +84,19 @@ export function userTexts(items: unknown[]): string[] {
     if (i && i.type === "user_message" && typeof i.text === "string") texts.push(i.text);
   }
   return texts;
+}
+
+/**
+ * A permission prompt opened (`open`) or resolved. Returns the followed workspace its agent leads. On opening, a record
+ * that still reads the main agent at work reads the wait at once, as the next observation would (PaseoGateway.observe),
+ * so the workspace's Merge, Add reviewers and Send aren't held back while the agent can't move (shared/working-gate.ts).
+ */
+export async function permissionChanged(store: Store, agent: { id: string }, open: boolean): Promise<string | null> {
+  const w = (await store.snapshot()).workspaces.find(w => w.enable_tracking && !w.archived && w.mainAgentId === agent.id);
+  if (!w) return null;
+  if (open && mainWorking(w)) await store.mutateWorkspace(w.id, current => {
+    if (current.mainAgentId !== agent.id || !mainWorking(current)) return;
+    current.mainBusy = "permission"; current.runtimeBusy = false; current.runtimeReason = PERMISSION_REASON;
+  });
+  return w.id;
 }

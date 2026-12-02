@@ -35,7 +35,7 @@ import { askRefusal } from "./reopen";
 import { cardRemoval, withPendingRemovals } from "./optimistic-removals";
 import { emptyDraft, patchDraft, questionDraftKey, readDraft, seedDraft } from "./question-draft";
 export { reopenViolations } from "./reopen";
-import { flagsWhileWorking, mainWorking, ONLY_THE_DEVELOPER, turnRunning } from "./working-gate";
+import { flagsWhileWorking, ITEM_WAITS, mainWorking, turnRunning } from "./working-gate";
 
 /**
  * Status invariants: what must hold for any workspace, whatever path changed it. Pure, no IO, and never throwing:
@@ -88,10 +88,10 @@ export const INVARIANTS: Invariant[] = [
   },
   {
     id: "a-working-agent-asks-only-what-it-cant-move",
-    why: "An agent part-way through a review showed in Needs you: another agent had started its turn, and neither the stored flags nor the workspace's Merge, Add reviewers and Send looked at whether the agent was working. While it works, Needs you holds only what the developer alone can move (shared/working-gate.ts).",
+    why: "An agent part-way through a review showed in Needs you: another agent had started its turn, and neither the stored flags nor the workspace's Merge, Add reviewers and Send looked at whether the agent was working. While it works, Needs you holds back Merge, Add reviewers, Send and its PR flags, and nothing else (shared/working-gate.ts).",
     check(w, now) {
       if (!mainWorking(w)) return null;
-      const item = needsYou(w, now).find(i => !ONLY_THE_DEVELOPER[i.kind]);
+      const item = needsYou(w, now).find(i => ITEM_WAITS[i.kind]);
       return item ? `the main agent is working, yet Needs you holds ${item.key}` : null;
     },
   },
@@ -787,7 +787,7 @@ export function followUpTextViolations(texts: readonly (string | null | undefine
  * just failed is real news even while Paseo still reads "running". `running-is-not-stale`, 2026-11-10: Home said
  * "Error · The turn failed" on an agent that had been running for 15 minutes.
  */
-export function rowViolations(row: Pick<InboxRow, "agentId" | "status" | "needs" | "snooze" | "brief" | "turnStartedAt" | "backgroundWork" | "midTurn" | "awaitingPermission">, now: number): { id: string; detail: string }[] {
+export function rowViolations(row: Pick<InboxRow, "agentId" | "status" | "needs" | "snooze" | "brief" | "turnStartedAt" | "backgroundWork" | "midTurn" | "awaitingPermission" | "leads">, now: number): { id: string; detail: string }[] {
   const out: { id: string; detail: string }[] = [];
   // background-work-is-running (Paseo 0.16): a job the agent started and ended its turn on is still its work, so the
   // row is Running and never "finished" until the work ends.
@@ -797,8 +797,8 @@ export function rowViolations(row: Pick<InboxRow, "agentId" | "status" | "needs"
   const doneAt = row.brief?.kind === "done" && row.brief.source === "agent" ? row.brief.at ?? null : null;
   const stale = doneAt ? row.needs?.reasons.find(r => r.reason === "finished" && r.at < doneAt) : undefined;
   if (stale) out.push({ id: "newest-brief-decides", detail: `${row.agentId} said done at ${doneAt} but still flags the finish from ${stale.at}` });
-  // a-working-agent-asks-only-what-it-cant-move: a row in a turn carries only what the run-state gate keeps.
-  if (turnRunning(row)) {
+  // a-working-agent-asks-only-what-it-cant-move: a main agent's row in a turn carries only what the run-state gate keeps.
+  if (row.leads && turnRunning(row)) {
     const kept = flagsWhileWorking(row.needs, row.brief ?? null, row.turnStartedAt ?? null).needs?.reasons ?? [];
     const moved = row.needs?.reasons.filter(r => !kept.includes(r)) ?? [];
     if (moved.length) out.push({ id: "a-working-agent-asks-only-what-it-cant-move", detail: `${row.agentId} is ${row.status} but still flags ${moved.map(r => r.reason).join(", ")}` });

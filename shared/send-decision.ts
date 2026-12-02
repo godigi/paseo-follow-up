@@ -114,6 +114,8 @@ export const MAIN_WAIT = {
   compacting: "sends when Smart Session finishes compacting the main agent",
 } as const;
 export type MainWait = keyof typeof MAIN_WAIT;
+/** A workspace record's runtime reason while its main agent's permission prompt is open. */
+export const PERMISSION_REASON = "Main agent is waiting for a permission or answer";
 /** Auto-send is off for the workspace: the repair waits for the developer's Send. */
 export const AUTO_OFF_REASON = "Auto-send is off here, so it waits for your Send";
 /**

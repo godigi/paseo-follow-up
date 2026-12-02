@@ -2573,22 +2573,22 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    and maintainers can merge. Guarded by `tests/who-merges.test.ts`, `tests/pr-workflow.test.ts` and `INVARIANTS`
    ([docs/prs.md](docs/prs.md#who-merges)).
 
-211. **A working agent asks only what it can't move** (`a-working-agent-asks-only-what-it-cant-move`). While an agent's
-   turn runs, Needs you holds only what the developer alone can move: a pending permission, an open question, a
-   decision or an action of theirs, and a failure or pause of this run. Of its workspace's items (while the main agent
-   is in a turn): questions, decisions, unsent or failed answers, person items, a hold, an uncertain PR action to check
-   and a message that didn't go out. PR flags (checks, review threads, reviewers), merged or closed news, a review or
-   reviewers ask, Merge, Add reviewers, Send (repairs and the Done check), stuck and capped repairs and an outside run's
-   stuck item wait. It is a view, never a write: what is still true comes back when the turn ends. A background job left
-   running after the turn is not a turn, nor is a wait on the agent's own permission prompt, though Paseo reads it as
-   running (`awaitingPermission` on the row). One module decides it, `shared/working-gate.ts` (`ONLY_THE_DEVELOPER`
-   makes a new item kind answer), read by `liveFlag` for the inbox row and `needsYou` for workspace items; a running main
-   agent's row with such an item is in Needs you on Home, and its turn start refreshes its workspace at once. While a
-   Send waits that way, the Messages strip says so instead of pointing at Needs you and keeps Send now, which the server
-   holds until the main agent is free (invariant 56). 2026-12-02: an agent part-way
-   through a review sat in Needs you, because another agent had started its turn and neither the stored flags nor the
-   workspace's own items looked at whether it was working. Guarded by `tests/working-agent.test.ts` and `INVARIANTS`
-   ([docs/needs-you.md](docs/needs-you.md)).
+211. **A working agent asks only what it can't move** (`a-working-agent-asks-only-what-it-cant-move`). While a followed
+   workspace's main agent is in a turn, Needs you holds back only what that turn is still moving, and when in doubt it
+   shows: of the agent's flags, checks, review threads, reviewers, merged or closed news and a finish from before the turn
+   whose card asks nothing or only a review, reviewers or done; of its workspace's items, Merge, Add reviewers and Send.
+   Everything else stays (blocked batches, capped repairs and stuck items included), and no other agent's row is gated. It
+   is a view, never a write: what is still true comes back when the turn ends, and a sign-off or Dismiss clears only
+   what the row showed. A background job left running after the turn is not a turn, nor is a wait on the agent's own
+   permission prompt, though Paseo reads it as running (`awaitingPermission` on the row; the prompt reaches the workspace
+   record from the event). One module decides it, `shared/working-gate.ts` (`ITEM_WAITS` and `FLAG_WAITS` make a new item
+   or flag kind answer), read by `liveFlag` for the inbox row and `needsYou` for workspace items. On Home a running main
+   agent's row with an item that stays is in Needs you, and a running contributor never stands for a workspace that is
+   itself in Needs you. While a Send waits that way, the Messages strip says so and keeps Send now, which the server
+   holds until the main agent is free (invariant 56). 2026-12-02: an agent part-way through a review sat in Needs you,
+   because another agent had started its turn and neither the stored flags nor the workspace's own items looked at
+   whether it was working. Guarded by `tests/working-agent.test.ts`, `tests/working-agent-worker.test.ts` and
+   `INVARIANTS` ([docs/needs-you.md](docs/needs-you.md)).
 
 ## Bugs
 

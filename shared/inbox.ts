@@ -141,7 +141,9 @@ export type InboxEvent =
   /** The outside facts (FACT_REASONS) that still hold for this agent's PRs: a flag whose fact ended is withdrawn. */
   | { type: "facts_live"; live: Reason[] }
   /** `dismissed`: the developer's Dismiss, a sign-off that also remembers the brief's ask so it isn't flagged again. */
-  | { type: "sign_off"; seq?: number; muteTurn?: boolean; dismissed?: boolean }
+  /** `keep`, `keepBrief`: the flags (dedupe keys) and the card the run-state gate holds back from the row the developer
+   * signs off (shared/working-gate.ts): they couldn't see them, so they stay. */
+  | { type: "sign_off"; seq?: number; muteTurn?: boolean; dismissed?: boolean; keep?: string[]; keepBrief?: boolean }
   | { type: "undo" }
   | { type: "snooze"; until: string }
   /** Bring back now: ends a Later early. */
@@ -234,11 +236,11 @@ export const RUN_STATE_REASONS: readonly Reason[] = ["error", "paused"];
  */
 export const FACT_REASONS: readonly Reason[] = ["ci", "review", "reviewers"];
 /**
- * What a row shows for an agent: during a turn, only what the developer alone can move (the run-state gate,
- * shared/working-gate.ts; `inTurn` is false when only background work keeps it running, or its own permission prompt
- * is open), and a running agent has outlived its last turn's run-state flags, a finish that asked nothing and the card
- * that only reported them (`running-is-not-stale`, `a-running-agent-is-not-finished`). A card with open questions
- * stays: only the developer closes it.
+ * What a row shows for an agent: a followed workspace's main agent in a turn passes the run-state gate
+ * (shared/working-gate.ts; `inTurn` is false for any other agent, while only background work keeps it running, or while
+ * its own permission prompt is open), and a running agent has outlived its last turn's run-state flags, a finish that
+ * asked nothing and the card that only reported them (`running-is-not-stale`, `a-running-agent-is-not-finished`). A
+ * card with open questions stays: only the developer closes it.
  */
 export function liveFlag<B extends { kind: string; state: string; questionIds?: string[]; at?: string; source?: string }>(status: string, needs: Needs | null, brief: B | null, turnStartedAt: string | null = null, background = false, waiting = false, inTurn = !background): { needs: Needs | null; brief: B | null } {
   // Paseo 0.16 background work still live: the agent isn't finished yet, so a finish waits (shown, not erased).
@@ -405,9 +407,10 @@ export function reduce(prev: Entry, event: InboxEvent, now: string): Entry {
     case "sign_off": { // #13
       if (event.seq !== undefined && event.seq !== e.seq) throw new StaleSignOff();
       if (e.needs || e.snooze) e.undo = { kind: "sign_off", seq: e.seq + 1, prev: e.needs, prevSnooze: e.snooze, set: null, expires: new Date(Date.parse(now) + UNDO_MS).toISOString() };
-      e.needs = null; e.snooze = null; e.signedOffAt = now;
+      const held = e.needs?.reasons.filter(r => event.keep?.includes(r.dedupeKey)) ?? [];
+      e.needs = held.length ? { reasons: held, since: held.map(r => r.at).sort()[0]! } : null; e.snooze = null; e.signedOffAt = now;
       if (event.muteTurn) e.muteTurn = true;
-      if (event.dismissed && e.brief?.ask) e.dismissedAsk = { ask: e.brief.ask, kind: e.brief.kind, at: now };
+      if (event.dismissed && !event.keepBrief && e.brief?.ask) e.dismissedAsk = { ask: e.brief.ask, kind: e.brief.kind, at: now };
       break;
     }
     case "undo": { // #14
@@ -418,7 +421,8 @@ export function reduce(prev: Entry, event: InboxEvent, now: string): Entry {
         e.undo = null;
         break;
       }
-      if (!e.needs) { e.needs = u.prev; e.snooze = u.prevSnooze; }
+      // With nothing new since (only what the sign-off left), the row is as it was, its Later included.
+      if (!e.needs || u.prev && nothingNewSince(e.needs, u.prev)) { e.needs = u.prev; e.snooze = u.prevSnooze; }
       else if (u.prev) {
         // Something new flagged since: keep it and bring the signed-off reasons back too.
         const keys = new Set(e.needs.reasons.map(r => r.dedupeKey));
@@ -455,6 +459,9 @@ export function reduce(prev: Entry, event: InboxEvent, now: string): Entry {
   if (JSON.stringify(e) !== before) e.seq = prev.seq + 1;
   return e;
 }
+
+/** Whether every flag standing now is one the earlier list already held. */
+export const nothingNewSince = (needs: Needs, prev: Needs) => needs.reasons.every(r => prev.reasons.some(p => p.dedupeKey === r.dedupeKey && p.at === r.at));
 
 /** True once a gone entry is past its 7-day keep. */
 export const expired = (e: Entry, now: number) => !!e.goneAt && now - Date.parse(e.goneAt) > GONE_MS;
@@ -609,7 +616,8 @@ export const inboxRowSchema = z.object({
   enable_finish_flags: z.boolean(),
   /** The open or collapsed brief's one-liner, so every surface says the same thing (§4). */
   brief: z.object({ kind: z.enum(BRIEF_KINDS), source: z.enum(BRIEF_SOURCES), state: z.enum(BRIEF_STATES), ask: z.string(), questionIds: z.array(z.string()).optional(), at: z.string().optional(),
-    /** An add-reviewers brief's PR, so the client withdraws it with the PR's reviewers flag (`withoutWithdrawnAsks`). */ prKey: z.string().optional() }).nullable().optional(),
+    /** An add-reviewers brief's PR, so the client withdraws it with the PR's reviewers flag (`withoutWithdrawnAsks`). */ prKey: z.string().optional(),
+    /** The card holds decisions to pick (the run-state gate keeps it). */ decides: z.boolean().optional() }).nullable().optional(),
   /** When the agent's current turn started, if the worker saw it start (status invariant running-is-not-stale). */
   turnStartedAt: z.string().nullable().optional(),
   /** Paseo 0.16: the agent's live background work (shells, tasks); absent means none or a 0.15 host. */
@@ -618,6 +626,8 @@ export const inboxRowSchema = z.object({
   midTurn: z.boolean().optional(),
   /** The agent's own permission prompt is flagged and open: it reads "running", but no turn is at work (turnRunning). */
   awaitingPermission: z.boolean().optional(),
+  /** The agent is a followed workspace's main agent: the only rows the run-state gate applies to. */
+  leads: z.boolean().optional(),
 });
 export type InboxRow = z.infer<typeof inboxRowSchema>;
 

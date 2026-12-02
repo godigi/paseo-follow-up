@@ -18,7 +18,7 @@ import { DEFAULT_SORT, sortItems, type SortMode } from "./sort";
 import { messageSender, notificationText, senderLabel, workItems } from "./message-sender";
 import { ANSWER_TIER, type ContextRequest } from "./catch-up";
 import { questionLine, questionsByWorkspace } from "./your-questions";
-import { itemsWhileWorking, turnRunning } from "./working-gate";
+import { isRunning, itemsWhileWorking, mainWorking, turnRunning } from "./working-gate";
 
 /**
  * Home (design §3): every workstream in one list, grouped by what it needs from the developer. Pure, so the
@@ -363,21 +363,27 @@ export function buildHome(input: { rows: InboxRow[]; tracked: Workspace[]; paseo
     const fate = section === "needs" ? flagFate(row, now, !!row.workspaceId && archived.has(row.workspaceId)) : "show";
     if (fate === "drop") continue;
     const w = row.workspaceId ? tracked.get(row.workspaceId) : undefined;
+    // A running agent that isn't the main one never takes the workspace's open item out of Home: its row doesn't stand
+    // for the workspace while the workspace itself is in Needs you.
+    const standsAside = !!w && w.mainAgentId !== row.agentId && isRunning(row.status) && trackedGroup(w, now) === "needs";
+    const cover = () => { if (row.workspaceId && !standsAside) covered.add(row.workspaceId); };
     // Paseo's live workspace list names the workspace (a rename shows at once); the inbox's copy can be a minute old.
     const live = row.workspaceId && row.workspaceTitle ? paseo.get(row.workspaceId)?.name : undefined;
     const t = rowTitle(live ? { ...row, workspaceTitle: live } : row);
     const base = { key: `agent:${row.agentId}`, agentId: row.agentId, workspaceId: row.workspaceId, title: t.primary, agent: t.agent, project: project(row.workspaceId), readyToArchive: false };
-    // The workspace's items go with its main agent's row. The row's status can be a refresh ahead of the workspace
-    // record, so a running main agent's items pass the run-state gate on it too (shared/working-gate.ts).
+    // The workspace's items go with its main agent's row. The row can be a refresh ahead of the workspace record, so a
+    // running main agent's items pass the run-state gate on it too, and one the row shows on its permission prompt isn't
+    // held back by a record that still reads the turn (shared/working-gate.ts).
     const working = turnRunning(row);
-    const own = !w || w.mainAgentId !== row.agentId ? [] : working ? itemsWhileWorking(needsYou(w, now)) : needsYou(w, now);
+    const record = w && row.awaitingPermission && mainWorking(w) ? { ...w, mainBusy: "permission" as const } : w;
+    const own = !record || record.mainAgentId !== row.agentId ? [] : working ? itemsWhileWorking(needsYou(record, now)) : needsYou(record, now);
     // A working agent with something only the developer can move (a question it just asked) is in Needs you for it,
     // unless the developer put it, or the workspace's items, in Later.
     const asking = section === "running" && working && !row.snooze && w && !workspaceSnoozed(w, own, now) ? workspaceHeadline(own) : null;
     if (asking) {
       out.push(make({ ...base, group: "needs", tier: tierOf(asking.key), icon: HEADLINE_ICON[asking.key], tone: HEADLINE_TONE[asking.key], word: rowWord(asking), line: sayNew(asking.line, { chip: prChip(w)?.label }),
         badges: badges({ headline: asking, row, workspace: w, items: own }), pr: prChip(w), at: askedAt(asking, own, w) ?? row.lastActivityAt }));
-      if (row.workspaceId) covered.add(row.workspaceId);
+      cover();
     } else if (section === "needs") {
       // Another root agent's flag stands on its own.
       const items = withoutBriefQuestions(own, row);
@@ -389,18 +395,18 @@ export function buildHome(input: { rows: InboxRow[]; tracked: Workspace[]; paseo
       const group = fate === "older" && !(w && needsYou(w, now).length) ? "older" : "needs";
       out.push(make({ ...base, group, tier: tierOf(h.key), icon: HEADLINE_ICON[h.key], tone: HEADLINE_TONE[h.key], word: rowWord(h),
         line: line === rowWord(h) ? "" : line, badges: badges({ headline: h, row, workspace: w, items }), pr: chip, at: askedAt(h, items, w) ?? row.needs!.since }));
-      if (row.workspaceId) covered.add(row.workspaceId);
+      cover();
     } else if (section === "later") {
       const h = flagHeadline({ ...row, snooze: null }, now);
       out.push(make({ ...base, group: "later", tier: null, icon: "AlarmClock", tone: "muted", word: h ? rowWord(h) : null,
         line: h && sayNew(h.line, { chip: prChip(w)?.label }) !== rowWord(h) ? sayNew(h.line, { chip: prChip(w)?.label }) : "", badges: [], pr: prChip(w), at: row.needs?.since ?? null, wakeAt: row.snooze?.until ?? null }));
-      if (row.workspaceId) covered.add(row.workspaceId);
+      cover();
     } else if (section === "running") {
       const sending = w && w.mainAgentId === row.agentId ? sendingOf(w, now, { held }) : null;
       if (sending) out.push(make({ ...base, group: "sending", tier: null, icon: sendingIcon(sending), tone: "running", word: null, line: sending.line, badges: [], pr: prChip(w), at: sending.state === "sent" ? sending.when ?? row.lastActivityAt : row.lastActivityAt, sendNow: sendNowOf(sending) }));
       else out.push(make({ ...base, group: "running", tier: null, icon: row.resumesAt ? "CirclePause" : "LoaderCircle", tone: "running",
         word: null, ...(row.resumesAt ? { line: "Paused at the usage limit" } : agentLine(w, row.agentId, row, now, "Working")), badges: [], pr: prChip(w), at: row.lastActivityAt }));
-      if (row.workspaceId) covered.add(row.workspaceId);
+      cover();
     }
   }
 

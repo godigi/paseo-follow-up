@@ -50,7 +50,7 @@ import { PriorityStore } from "./server/priorities";
 import { freshPriorities } from "./shared/priorities";
 import { UsageReader } from "./server/usage";
 import { Engine, agentWorkspace, findWorkspace } from "./server/engine";
-import { turnStarted, turnEnded, agentTrackedWorkspace } from "./server/turn-events";
+import { turnStarted, turnEnded, agentTrackedWorkspace, permissionChanged } from "./server/turn-events";
 import { TurnTimeline } from "./server/turn-timeline";
 import { nextMessageInfo } from "./shared/task-rows";
 import { sendingOf } from "./shared/sending";
@@ -234,7 +234,7 @@ export default function contribute(server: PluginServerContext) {
   // path writes here, so one check covers them all; tests/stale-brief.test.ts).
   // Not awaited: onChanged runs inside the store's write queue, and resolving a brief can write the store again
   // (settled), which would wait on this very queue forever (harness 2026-11-11: follow.answer-question timed out).
-  store.onChanged = async state => { await writeScopes(state); void inbox.questionsChanged(state.workspaces).catch(() => undefined); feeds.workspaces(); };
+  store.onChanged = async state => { inbox.followed(state.workspaces); await writeScopes(state); void inbox.questionsChanged(state.workspaces).catch(() => undefined); feeds.workspaces(); };
   const agentHooks = new AgentHooks(directory, clientEntry());
   // Whether Codex runs Follow-up's hooks (it skips one the developer hasn't reviewed in its /hooks): asked when a Codex
   // agent's turn starts, never at start-up (a-hook-codex-doesnt-run-falls-back).
@@ -2499,6 +2499,10 @@ export default function contribute(server: PluginServerContext) {
     }),
     server.on("agent.permission_requested", async event => gateway.directory.permissionRequested(event.agent.id, event.request as { id?: string })),
     server.on("agent.permission_resolved", async event => gateway.directory.permissionResolved(event.agent.id, event.requestId)),
+    // The main agent's record reads a prompt at once, so its workspace's actions aren't held back as for a working
+    // agent; answered, the workspace is observed again (shared/working-gate.ts).
+    server.on("agent.permission_requested", async event => { await ready; if (stopped || loadError) return; await permissionChanged(store, event.agent, true).catch(() => undefined); }),
+    server.on("agent.permission_resolved", async event => { await ready; if (stopped || loadError) return; const led = await permissionChanged(store, event.agent, false).catch(() => null); if (led) void engine.nudge(led); }),
     server.on("agent.archived", async event => gateway.directory.agentArchived(event.agent.id, event.archivedAt)),
     server.on("agent.closed", async event => gateway.directory.agentClosed(event.agent.id)),
     // 0.16: the background flag first shows up here (it isn't in session_open yet), so the hook learns it now.

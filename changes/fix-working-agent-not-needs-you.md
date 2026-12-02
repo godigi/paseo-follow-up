@@ -1,3 +1,3 @@
-- An agent that is busy working no longer sits in Needs you. While it works you only see what only you can do, like answering its question or allowing a permission.
-- Merge, Add reviewers, Send and PR notices for that work come back when its turn ends, if they still apply.
+- An agent that is busy working no longer sits in Needs you for its pull requests' checks, reviews or Merge. Anything it asks you, and anything stuck, still shows.
+- What was held back returns when its turn ends, if it still applies. Signing off clears only what you could see.
 - With Auto-send off, you can still press Send now on a waiting message while the agent works; it goes when the agent is free.

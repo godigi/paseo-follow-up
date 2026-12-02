@@ -15,7 +15,7 @@ import { readSharedJson } from "./shared-file";
 import { createRequire } from "node:module";
 import type { Workspace, Batch } from "../shared/model";
 import type { Gateway, Runtime } from "./engine";
-import { MAIN_WAIT, QUIET_WAIT, repairWait } from "../shared/send-decision";
+import { MAIN_WAIT, QUIET_WAIT, repairWait, PERMISSION_REASON } from "../shared/send-decision";
 import type { State } from "../shared/model";
 import { defaultTracking, followsEvery, optedOut, projectSetting, type Project } from "../shared/settings";
 import { recoveryHandoff } from "./recovery-handoff";
@@ -600,7 +600,7 @@ export class PaseoGateway implements Gateway {
     if (compacting) return { taskAgents, busy: true, mainBusy: "compacting", reason: "Smart Session is compacting the main agent", archived: false };
     const mainLoaded = isLoaded(a), mainRecent = recentlyUsed(a, this.windowMs, this.now());
     if (conversationGone(a.lastError)) return { taskAgents, busy: false, reason: a.lastError ?? "Conversation not found", archived: false, gone: a.lastError ?? "Conversation not found", mainLoaded, mainRecent };
-    if (a.pendingPermissions.length || a.status === "error") return { taskAgents, busy: false, ...(a.status === "error" ? {} : { mainBusy: "permission" as const }), reason: a.status === "error" ? "Main agent needs recovery" : "Main agent is waiting for a permission or answer", archived: false };
+    if (a.pendingPermissions.length || a.status === "error") return { taskAgents, busy: false, ...(a.status === "error" ? {} : { mainBusy: "permission" as const }), reason: a.status === "error" ? "Main agent needs recovery" : PERMISSION_REASON, archived: false };
     // One busy computation, two scopes (Q96 = A, a-repair-goes-to-a-free-main-agent). `busy` and `backgroundBusy` are the
     // whole workspace: Done, a sent message's turn, "all work finished". `mainBusy` is the main agent's own work, and only
     // it holds a repair: its turn, and its own background job while Wait for background jobs is on. Another agent in the
