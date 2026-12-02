@@ -11,7 +11,7 @@ import { Engine, type Gateway, type Runtime } from "../server/engine";
 import { Store } from "../server/store";
 import type { Workspace } from "../shared/model";
 import { batchView } from "../shared/status";
-import { sendDecision } from "../shared/send-decision";
+import { AUTO_OFF_REASON, sendDecision } from "../shared/send-decision";
 import { sendingOf } from "../shared/sending";
 import { messageStrip, nextMessageInfo, repairRows } from "../shared/task-rows";
 import { needsYou } from "../shared/attention";
@@ -117,6 +117,23 @@ test("a repair still waits for the main agent's own turn, then goes at its end",
   assert.match(batchView(await f.get(), f.now())!.line, /the main agent's turn ends/);
   f.runtime(subagentAtWork); await f.engine.tick();
   assert.equal(f.sends.length, 1, "the main agent is free: it goes, the subagent still at work");
+});
+
+test("with Auto-send off, the strip's Send now is taken while the main agent works, held, and goes when it is free", async t => {
+  const f = await engineFixture(t, conflicted({ enable_auto_sends: false }));
+  f.runtime({ ...subagentAtWork, mainBusy: "turn" });
+  await f.engine.tick();
+  const w = await f.get();
+  assert.deepEqual(needsYou(w, f.now()).filter(i => i.kind === "send"), [], "Needs you offers no Send mid-turn");
+  const strip = messageStrip(w, f.now())!;
+  assert.deepEqual([strip.reason, strip.sendNow], [AUTO_OFF_REASON, true], "the strip says why it waits and offers the Send");
+  await f.engine.sendPending(w.id, strip.batchId);
+  f.advance(61_000); await f.engine.tick();
+  assert.equal(f.sends.length, 0, "held while the main agent works");
+  assert.equal((await f.get()).batches[0].state, "pending");
+  f.runtime(subagentAtWork); await f.engine.tick();
+  assert.equal(f.sends.length, 1, "the main agent is free: the developer's Send goes, Auto-send still off");
+  assert.equal((await f.get()).batches[0].state, "sent");
 });
 
 // Every surface that shows a waiting repair says why, in the same words, and offers Send now where the server takes it.

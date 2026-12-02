@@ -13,6 +13,15 @@
   `running-is-not-stale`). Status alone isn't enough: Paseo can still read "running" right after a turn fails, and that
   failure is real news. And `Inbox.start` drops such flags for agents already running
   after a restart (a 0.16 host resumes them; on 0.15 the agent stopped, and the flag stays).
+- **A working agent's actions wait** (invariant 211, `a-working-agents-actions-wait`, `shared/working-gate.ts`). While
+  the main agent's turn runs, its workspace's Merge, Add reviewers and Send (repairs and the Done check) wait for the
+  turn to end, since the turn may still change what they would act on. Every other item shows, blocked batches (Retry),
+  capped repairs and stuck items included. A permission prompt, a background job, a compaction or a Session Guard pause
+  isn't a turn; the prompt reaches the workspace record from Paseo's event, and a main agent's turn start has its
+  workspace observed at once. It filters `needsYou` only: `allNeeds` still lists a waiting item, an earlier Dismiss of it
+  stands, and `follow.dismiss` refuses to remove it while it waits. The Messages card carries a Send that waits on the
+  developer meanwhile: it says why, with Send now where the server takes it, and the server holds the message until the
+  agent is free. The inbox's flags aren't touched, so a PR-state flag can still put a working agent in Needs you.
 - **PR facts last as long as the fact.** `ci`, `review` and `reviewers` (`FACT_REASONS`) mirror a PR fact Follow-up
   observes. After each PR pass, `liveFacts` (`server/inbox.ts`) lists the facts still live per agent, and a
   `facts_live` event withdraws the rest, with Follow-up's own PR card of that kind (`briefStep` `fact_ended`). An agent
@@ -245,7 +254,7 @@ Queued with when it retries, Retrying, Failed with **Retry**, Not sent) and clea
 - **Sending** (Q51, `shared/sending.ts`; it replaced "Follow-up is fixing"): a message out with the agent (send glyph)
   or queued to go out on its own (clock glyph), never Running's spinner. `sendingOf` gives each row its line (count,
   then when and why, never the workspace's or agent's title), and Send now only where the server would take the
-  developer's Send and the send doesn't wait on them; a send that waits on the developer is a Needs-you item only
+  developer's Send and the send doesn't wait on them; a send that waits on the developer is never a Sending row
   (invariant `sending-never-waits-on-you`), said once: "Send · You haven't messaged this agent lately, so it waits for you", or with
   Auto off "Send · 2 tasks ready · auto-send is off here", never the row's title. Send now is outlined: filled is only for what waits on the developer.
   A queued message after a send the agent never acknowledged says "no reply to the last message, so they go again";

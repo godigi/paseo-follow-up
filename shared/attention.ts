@@ -19,6 +19,7 @@ import { configuredReviewers, noReviewers, reviewersAsk, suggestedReviewers } fr
 import { developerMerges, maintainersWait, whoMerges } from "./pr-workflow";
 import { awaitingSend, isOpen as questionOpen, questionState, type QuestionState } from "./questions";
 import { isOutsideId, outsideQuestions, runOpen } from "./outside-run";
+import { waitsForTurn } from "./working-gate";
 
 /** One colour language for the stack bar, rail nodes and overview bars. */
 export type PrTone = "merged" | "approved" | "danger" | "warning" | "pending" | "draft" | "closed" | "unknown";
@@ -304,10 +305,11 @@ export function reviewersAskStands(pr: Pr, w: Pick<Workspace, "prActions" | "dis
  */
 const allNeedsOnce = perSnapshot(computeAllNeeds);
 export const allNeeds = (w: Workspace, now = Date.now()): NeedItem[] => [...allNeedsOnce(w, now)];
-/** What needs the developer, most urgent first, without what they dismissed. Answered once per store snapshot and clock reading (perSnapshot); each caller gets its own array. */
+/** What needs the developer, most urgent first, without what they dismissed or what waits for the main agent's turn to end (shared/working-gate.ts). Answered once per store snapshot and clock reading (perSnapshot); each caller gets its own array. */
 const needsYouOnce = perSnapshot((w: Workspace, now: number) => {
   const all = allNeedsOnce(w, now);
-  return w.dismissed?.length ? all.filter(i => !isDismissedNeed(w, i.key, dismissPrint(i, w))) : all;
+  const kept = w.dismissed?.length ? all.filter(i => !isDismissedNeed(w, i.key, dismissPrint(i, w))) : all;
+  return kept.filter(i => !waitsForTurn(w, i));
 });
 export const needsYou = (w: Workspace, now = Date.now()): NeedItem[] => [...needsYouOnce(w, now)];
 function computeAllNeeds(w: Workspace, now: number): NeedItem[] {

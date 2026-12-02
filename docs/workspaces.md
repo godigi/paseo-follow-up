@@ -217,7 +217,8 @@ back (`heldTasks`), or a settled message (Done). The batch is the internal deliv
 - **Say it once.** The strip at the top of the Messages to the agent card ("Next message to Billing fix · 4 tasks · sends at 14:32 · waits a
   minute so new changes join the same message", with Preview and Send now) carries when and why, from `sendDecision`.
   A row in the message says only Queued or Sent (invariant `message-rows-say-it-once`). Send now shows only where the
-  server takes it (`canSendNow`) and the send doesn't wait on the developer (then Send lives in Needs you only). While
+  server takes it (`canSendNow`) and the send doesn't wait on the developer (then Send lives in Needs you, except while
+  the main agent's turn runs: Needs you holds no Send then, so the strip says why and keeps Send now). While
   sent, the strip reads "Sent to <agent> at 14:32 · N tasks · waiting for it to report back" with Open agent. While the
   agent said it's already on them (`in_progress`, `inProgressHolds`) it reads "Sent to <agent> at 14:32 · N repairs ·
   already on it" (`ALREADY_ON_IT`), and those rows say only Sent: the agent's name is on the strip, never on each row.

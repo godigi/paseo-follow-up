@@ -35,6 +35,7 @@ import { askRefusal } from "./reopen";
 import { cardRemoval, withPendingRemovals } from "./optimistic-removals";
 import { emptyDraft, patchDraft, questionDraftKey, readDraft, seedDraft } from "./question-draft";
 export { reopenViolations } from "./reopen";
+import { mainTurnRunning, waitsForTurn } from "./working-gate";
 
 /**
  * Status invariants: what must hold for any workspace, whatever path changed it. Pure, no IO, and never throwing:
@@ -83,6 +84,14 @@ export const INVARIANTS: Invariant[] = [
         if (out.questions.filter(isOpen).length !== w.questions.filter(isOpen).length - 1) return `dismissing ${q.id} changed other questions`;
       }
       return null;
+    },
+  },
+  {
+    id: "a-working-agents-actions-wait",
+    why: "An agent part-way through its turn showed in Needs you with Merge, Add reviewers and Send for work that turn was still changing. While the main agent's turn runs, those three wait for it to end; every other item shows (shared/working-gate.ts).",
+    check(w, now) {
+      const item = needsYou(w, now).find(i => waitsForTurn(w, i));
+      return item ? `the main agent's turn runs, yet Needs you holds ${item.key}` : null;
     },
   },
   {
@@ -336,7 +345,8 @@ export const INVARIANTS: Invariant[] = [
     id: "done-check-waits-on-you", why: "the Done check never auto-sends, so it must show as yours to send, never as Sending",
     check: (w, now) => {
       const check = w.batches.find(b => b.state === "pending" && completionCheck(b));
-      if (!check || w.completion) return null;
+      // While the main agent's turn runs, Needs you holds no Send (a-working-agents-actions-wait).
+      if (!check || w.completion || mainTurnRunning(w)) return null;
       if (!needsYou(w, now).some(i => i.kind === "send" && i.batchId === check.id)) return "the Done check is not in Needs you";
       return trackedGroup(w, now) === "needs" ? null : `Done check shown in ${trackedGroup(w, now)}`;
     },
@@ -345,7 +355,7 @@ export const INVARIANTS: Invariant[] = [
     id: "waits-on-you-means-needs-you", why: "2026-11-10 critique: repairs queued for an idle agent said they waited on you while Home filed them under Waiting on others with no Send",
     check: (w, now) => {
       const v = batchView(w, now);
-      if (!v || v.phase !== "queued" || v.waitingOn !== "you" || w.hold || w.goneAgent || w.dormant || summary(w, now).status === "done") return null;
+      if (!v || v.phase !== "queued" || v.waitingOn !== "you" || w.hold || w.goneAgent || w.dormant || mainTurnRunning(w) || summary(w, now).status === "done") return null;
       if (!needsYou(w, now).some(i => i.kind === "send" && i.batchId === v.batch.id)) return `"${v.line}" has no Send in Needs you`;
       return trackedGroup(w, now) === "needs" ? null : `"${v.line}" shown in ${trackedGroup(w, now)}`;
     },

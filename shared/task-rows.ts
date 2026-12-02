@@ -4,6 +4,7 @@ import type { ListBatch as Batch, ListObligation as Obligation, ListWorkspace as
 import { completionCheck } from "./model";
 import { recoveryBatch } from "./follow-up";
 import { inProgressHolds, sendDecision } from "./send-decision";
+import { mainTurnRunning } from "./working-gate";
 
 /**
  * Repairs are tasks (Q49). A PR condition Follow-up found (a conflict, review feedback, a failing required check, a
@@ -44,7 +45,10 @@ export type MessageStrip = {
   reason: string;
   /** Queued: when it goes out on its own (ISO), if known. Sent: when it went out. */
   at: string | null;
-  /** Send now is offered: the server would take the developer's Send, and the send doesn't wait on them (then Send lives in Needs you only). */
+  /**
+   * Send now is offered: the server would take the developer's Send, and Needs you doesn't carry it. A send that waits
+   * on the developer has its Send there only, except while the main agent's turn runs, when Needs you holds none.
+   */
   sendNow: boolean;
   batchId: string;
 };
@@ -85,8 +89,10 @@ export function messageStrip(w: Workspace, now: number): MessageStrip | null {
   const pending = pendingMessage(w);
   if (!pending) return heldStrip(w, now);
   const d = sendDecision(w, now, { batch: pending });
-  // Say it once: when the send waits on the developer, Needs you carries the reason and the Send.
-  return { phase: "queued", to: agent(w), recipientId: w.mainAgentId, count: pending.tasks.length, what: sendItems(pending.tasks), reason: d.waitingOn === "you" ? WAITS_ON_YOU : d.reason, at: d.eta, sendNow: d.canSendNow && d.waitingOn !== "you", batchId: pending.id };
+  // Say it once: when the send waits on the developer, Needs you carries the reason and the Send. While the main agent's
+  // turn runs it carries neither, so the strip says why and keeps the Send (the server holds it until the agent is free).
+  const here = d.waitingOn !== "you" || mainTurnRunning(w);
+  return { phase: "queued", to: agent(w), recipientId: w.mainAgentId, count: pending.tasks.length, what: sendItems(pending.tasks), reason: here ? d.reason : WAITS_ON_YOU, at: d.eta, sendNow: d.canSendNow && here, batchId: pending.id };
 }
 
 /** Where an agent's or the developer's own task stands in the message, if it rides one (Auto tasks). */

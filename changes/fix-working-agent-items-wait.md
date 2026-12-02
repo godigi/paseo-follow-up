@@ -1,0 +1,2 @@
+- While a workspace's main agent is working, Merge, Add reviewers and Send wait until its turn ends instead of asking you.
+- With Auto-send off, you can still press Send now on a waiting message while the agent works; it goes when the agent is free.

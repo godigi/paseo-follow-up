@@ -50,7 +50,7 @@ import { PriorityStore } from "./server/priorities";
 import { freshPriorities } from "./shared/priorities";
 import { UsageReader } from "./server/usage";
 import { Engine, agentWorkspace, findWorkspace } from "./server/engine";
-import { turnStarted, turnEnded, agentTrackedWorkspace } from "./server/turn-events";
+import { turnStarted, turnEnded, agentTrackedWorkspace, permissionChanged } from "./server/turn-events";
 import { TurnTimeline } from "./server/turn-timeline";
 import { nextMessageInfo } from "./shared/task-rows";
 import { sendingOf } from "./shared/sending";
@@ -2499,6 +2499,10 @@ export default function contribute(server: PluginServerContext) {
     }),
     server.on("agent.permission_requested", async event => gateway.directory.permissionRequested(event.agent.id, event.request as { id?: string })),
     server.on("agent.permission_resolved", async event => gateway.directory.permissionResolved(event.agent.id, event.requestId)),
+    // The main agent's record reads a prompt at once, so its workspace's actions don't wait as for a turn; answered, the
+    // workspace is observed again (shared/working-gate.ts).
+    server.on("agent.permission_requested", async event => { await ready; if (stopped || loadError) return; await permissionChanged(store, event.agent, true).catch(() => undefined); }),
+    server.on("agent.permission_resolved", async event => { await ready; if (stopped || loadError) return; const led = await permissionChanged(store, event.agent, false).catch(() => null); if (led) void engine.nudge(led); }),
     server.on("agent.archived", async event => gateway.directory.agentArchived(event.agent.id, event.archivedAt)),
     server.on("agent.closed", async event => gateway.directory.agentClosed(event.agent.id)),
     // 0.16: the background flag first shows up here (it isn't in session_open yet), so the hook learns it now.
@@ -2519,9 +2523,9 @@ export default function contribute(server: PluginServerContext) {
       engine.outsideTurnStarted(event.agent.id);
       await ready;
       if (stopped || loadError) return;
-      const { lifted, owned, woken, reopened } = await turnStarted(store, event.agent, event.turnId ?? null);
+      const { lifted, owned, woken, reopened, led } = await turnStarted(store, event.agent, event.turnId ?? null);
       if (owned) gateway.markDirty(event.agent.id);
-      for (const id of new Set([...lifted, ...(woken ? [woken] : []), ...(reopened ? [reopened] : [])])) void engine.nudge(id);
+      for (const id of new Set([...lifted, ...[woken, reopened, led].filter(x => x !== null)])) void engine.nudge(id);
     }),
     server.on("agent.turn_ended", async (event, { paseo }) => { seen(paseo); inboxHook(() => inbox.turnEnded(event.agent, event.outcome, event.turnId)); }),
     server.on("agent.permission_requested", async (event, { paseo }) => { seen(paseo); inboxHook(async () => { await inbox.permissionRequested(event.agent, event.request); await writeBriefState(); }); }),

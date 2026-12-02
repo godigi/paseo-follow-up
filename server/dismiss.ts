@@ -3,6 +3,7 @@ import { actorBy, type Actor } from "../shared/actor";
 import { allNeeds, dismissPrint, isDismissedNeed, type NeedItem } from "../shared/attention";
 import type { Workspace } from "../shared/model";
 import { dismissQuestion, undoDismiss } from "./questions";
+import { waitsForTurn } from "../shared/working-gate";
 
 /**
  * Dismiss for every Needs-you item (dismissing-anything-in-needs-you-sends-the-agent-nothing): "this no longer needs
@@ -36,6 +37,8 @@ export function dismissItem(w: Workspace, key: string, actor: Actor, now: number
   if (!item) throw new Error(`${key} is already gone from Needs you.`);
   const print = dismissPrint(item, w);
   if (isDismissedNeed(w, key, print)) throw new Error(`${key} is already dismissed.`);
+  // Needs you isn't showing it, so nobody is looking at what a Dismiss would take away (a-working-agents-actions-wait).
+  if (waitsForTurn(w, item)) throw new Error(`${dismissName(item)} waits for the main agent's turn to end, so it can't be removed now.`);
   refuseOwn(w, actor);
   // Keep only dismissals that still hold: a changed item's old print would never match again.
   const live = new Map(allNeeds(w, now).map(i => [i.key, dismissPrint(i, w)]));

@@ -5,6 +5,8 @@ import { applyHistory, extractHistory } from "./discovery";
 import { turnPrompt } from "./inbox-classifier";
 import { conversationGone } from "./agent-load";
 import { answerMarker, awaitingSend, deliveredInChat } from "../shared/questions";
+import { mainTurnRunning } from "../shared/working-gate";
+import { PERMISSION_REASON } from "../shared/send-decision";
 
 /**
  * The writes an agent's turn makes, each to the one workspace the turn is about (a-send-never-clones-the-whole-state).
@@ -24,9 +26,10 @@ export function agentTrackedWorkspace(state: State, agentId: string): Workspace 
 /**
  * A turn started: a newer main-agent turn lifts the stopped turn's automatic hold (holdSuperseded), a turn in an owned
  * workspace ends its Done, the main agent's turn reopens its archived workspace, and a turn in a dormant workspace
- * makes it active again. Returns the workspaces to nudge.
+ * makes it active again. Returns the workspaces to nudge: those, and the one this agent leads (`led`), so its record
+ * reads the turn at once and its actions wait for it to end (shared/working-gate.ts).
  */
-export async function turnStarted(store: Store, agent: { id: string; workspaceId: string | null }, turnId: string | null): Promise<{ lifted: string[]; owned: string | null; woken: string | null; reopened: string | null }> {
+export async function turnStarted(store: Store, agent: { id: string; workspaceId: string | null }, turnId: string | null): Promise<{ lifted: string[]; owned: string | null; woken: string | null; reopened: string | null; led: string | null }> {
   const saved = await store.snapshot();
   const turn = { agentId: agent.id, turnId };
   const owned = agentTrackedWorkspace(saved, agent.id);
@@ -41,7 +44,8 @@ export async function turnStarted(store: Store, agent: { id: string; workspaceId
   const reopened = owned?.archived && owned.mainAgentId === agent.id ? owned.id : null;
   if (reopened) await store.mutateWorkspace(reopened, w => { if (w.archived && w.mainAgentId === agent.id) { w.archived = false; w.updatedAt = new Date().toISOString(); } });
   if (waking) await store.mutateWorkspace(waking.id, w => { delete w.dormant; });
-  return { lifted, owned: owned?.id ?? null, woken: waking?.id ?? null, reopened };
+  const led = owned?.enable_tracking && owned.mainAgentId === agent.id ? owned.id : null;
+  return { lifted, owned: owned?.id ?? null, woken: waking?.id ?? null, reopened, led };
 }
 
 /**
@@ -80,4 +84,19 @@ export function userTexts(items: unknown[]): string[] {
     if (i && i.type === "user_message" && typeof i.text === "string") texts.push(i.text);
   }
   return texts;
+}
+
+/**
+ * A permission prompt opened (`open`) or resolved. Returns the followed workspace its agent leads. On opening, a record
+ * that still reads the main agent's turn reads the wait at once, as the next observation would (PaseoGateway.observe):
+ * a prompt isn't a turn, so the workspace's actions don't wait on it (shared/working-gate.ts).
+ */
+export async function permissionChanged(store: Store, agent: { id: string }, open: boolean): Promise<string | null> {
+  const w = (await store.snapshot()).workspaces.find(w => w.enable_tracking && !w.archived && w.mainAgentId === agent.id);
+  if (!w) return null;
+  if (open && mainTurnRunning(w)) await store.mutateWorkspace(w.id, current => {
+    if (current.mainAgentId !== agent.id || !mainTurnRunning(current)) return;
+    current.mainBusy = "permission"; current.runtimeBusy = false; current.runtimeReason = PERMISSION_REASON;
+  });
+  return w.id;
 }
