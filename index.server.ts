@@ -3,6 +3,7 @@ import { plainError } from "./shared/errors";
 import { TranscriptTitleLookup, TranscriptTitleStore, trackedTitleTranscripts } from "./server/transcript-titles";
 import { fillLinkedTitles, fillWorkspaceTitles, localTitles, workspaceNeedsTitles, type TitleIndex } from "./shared/local-titles";
 import { stopWorker } from "./server/teardown";
+import { isSentDoneCheck } from "./server/done-check";
 import { WriteHealth } from "./server/write-behind";
 import { actorBy, actorOf, type Actor } from "./shared/actor";
 import { TICK_MS } from "./shared/poll";
@@ -382,6 +383,7 @@ export default function contribute(server: PluginServerContext) {
   // Who sent a message (server/inbox-classifier.ts): the inbox and the Overseer's new-workspace gate read one ledger.
   const senderSources = fileSources(paseoHome, async () => (await inbox.store.snapshot()).ledger);
   const inbox: Inbox = new Inbox(directory, {
+    async sentDoneCheck(agentId, batchId) { return isSentDoneCheck(await trackedMain(agentId), agentId, batchId); },
     writeMs: INBOX_WRITE_MS,
     enabled: inboxSettings,
     overseer: async () => (await overseer?.state())?.agentId ?? null,

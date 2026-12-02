@@ -2549,19 +2549,19 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    and maintainers can merge. Guarded by `tests/who-merges.test.ts`, `tests/pr-workflow.test.ts` and `INVARIANTS`
    ([docs/prs.md](docs/prs.md#who-merges)).
 
-207. **A settled Done check is not asked again; a Done check never demands a click**
+209. **A settled Done check is not asked again; a Done check never demands a click**
    (`a-settled-done-check-is-not-asked-again`, `a-done-check-never-demands-a-click`). The only answer that finishes a
    Done check is `declare_done`: a reply or `needs_you` kind=done isn't one. However a sent check settles
    (acknowledged, or a turn that ended without an acknowledgment), its condition stays delivered, so it is queued again
    only when what was finished changes (the completion task's fingerprint) or the developer asks again (Ask again,
    Retry, `send_repairs`; at most `DONE_ASKS_MAX` times). Without a declaration the workspace reads "Done not
-   declared" with the agent's reason (its last reply on that turn, else its acknowledgment;
+   declared" with the agent's reason (its acknowledgment, or its last reply on that turn when it never acknowledged;
    `doneNotDeclared`, `shared/status.ts`; written by `server/done-check.ts`), quiet while its agents work. A queued or
    undeclared Done check is never a Needs-you item: it is a quiet Home row, the header's line, a notice in the
-   workspace view with Ask to finish or Ask again (`client/finish-notice.tsx`) and the row menu's item. A check the
-   agent answered blocked stays in Needs you as "Done not declared" with its reason. Follow-up still never sends a Done
-   check or records Done on its own (hard rule: completion checks never auto-send). 2026-12-02: an agent answered Ask to
-   finish with `needs_you` kind=done three times running and each time the workspace came straight back as "Ready to
+   workspace view with Ask to finish or Ask again (`client/finish-notice.tsx`) and the row menu's item. A reply to
+   a recorded Done check with no stated ask adds no inbox finish flag. A check the agent answered blocked
+   stays in Needs you as "Done not declared" with its reason. Follow-up still never sends a Done check or records Done
+   on its own (hard rule: completion checks never auto-send). 2026-12-02: an agent answered Ask to finish with `needs_you` kind=done three times running and each time the workspace came straight back as "Ready to
    finish", because an unacknowledged check was dropped from what had been delivered and the no-progress cap skips
    completion; and finished work sat in Needs you until clicked. Retry on a blocked Done check was also cancelled by
    the next refresh. Guarded by `tests/done-check.test.ts` and `INVARIANTS`.

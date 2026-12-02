@@ -9,6 +9,7 @@ import type { MessageQueue, Resolution } from "./message-queue";
 import type { ImageRef } from "../shared/images";
 import { deliveryOf, type QueueItem, type QueueItemInput } from "../shared/queue";
 import { BackgroundAgents } from "./background-agents";
+import { doneCheckPromptId } from "./done-check";
 import { deepFreeze } from "./store";
 import { copyOnAccess, detach, peek, type Changes } from "./cow";
 import { z } from "zod";
@@ -274,6 +275,7 @@ export type InboxOptions = {
   enabled: () => Promise<{ enable_inbox: boolean; enable_inbox_pr_closed: boolean }>;
   briefs?: BriefHost;
   directory: Directory;
+  sentDoneCheck?: (agentId: string, batchId: string) => Promise<boolean>;
   sources: Sources;
   guard: () => Promise<GuardPause[] | null>;
   now?: () => number;
@@ -499,10 +501,13 @@ export class Inbox {
       // F7: needs_you kind=done means nothing for the developer, and while Paseo still shows the agent running
       // (background work) its own running state is enough. Neither flags; a decision, action or review still does.
       const status = await this.settledStatus(agent.id);
-      const quiet = finishIsQuiet(stated.agent?.kind ?? null, status);
+      // The workspace already reports an answered Done check. Its plain reply adds no second finish flag.
+      const batchId = !stated.agent && this.o.sentDoneCheck ? doneCheckPromptId(items) : null;
+      const doneCheckReply = !!(batchId && await this.o.sentDoneCheck?.(agent.id, batchId));
+      const quiet = doneCheckReply || finishIsQuiet(stated.agent?.kind ?? null, status);
       // The ask replaces the reply's last line as the reason's detail (§4); the fallback keeps the old detail.
       const brief = await this.creator(root.rootId, turnId, "", "finished", stated, !quiet || stated.agent?.kind === "done", quiet);
-      await this.apply([{ agentId: root.rootId, event: { type: "turn_end", outcome: "completed", detail: reply?.text ? lastLine(reply.text) : "", delegated: root.delegated, quiet, ...(stated.agent?.kind === "done" ? { done: true } : {}) }, brief }]);
+      await this.apply([{ agentId: root.rootId, event: { type: "turn_end", outcome: "completed", detail: reply?.text ? lastLine(reply.text) : "", delegated: root.delegated, quiet, ...(doneCheckReply || stated.agent?.kind === "done" ? { done: true } : {}) }, brief }]);
     } else if (outcome.kind === "failed") {
       const message = outcome.error.message || "Turn failed";
       await this.apply([{ agentId: root.rootId, event: { type: "turn_end", outcome: "failed", detail: one(message) }, brief: await this.creator(root.rootId, turnId, "", "error", { ...stated, error: { message } }) }]);

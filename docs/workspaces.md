@@ -551,7 +551,7 @@ minutes), whatever it said: a reply, or `needs_you` kind=done. Either way its co
 check isn't queued again. Each refresh records the one that still stands on the workspace (`doneUndeclared`: batch,
 reason, time, how often asked). The reason is the agent's acknowledgment. When it never acknowledged, it is the
 agent's last reply on the turn the check ran on (`server/turn-events.ts`, from the tail that turn already read; 500
-characters).
+characters). A plain reply to a recorded Done check adds no inbox finish flag. An explicit ask still reaches Needs you.
 
 - The workspace view's notice, the header's line and Home's quiet row read "Done not declared · <reason>". Nothing
   shows while the workspace's agents work, so an acknowledgment followed by `declare_done` in one turn never flashes it.

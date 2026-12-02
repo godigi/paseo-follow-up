@@ -10,6 +10,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { Engine, type Gateway, type Runtime } from "../server/engine";
 import { Store } from "../server/store";
+import { Inbox } from "../server/inbox";
+import { isSentDoneCheck } from "../server/done-check";
+import { envelopeText } from "../shared/queue";
 import { turnEnded } from "../server/turn-events";
 import { controlWorkspace } from "../server/agent-actions";
 import { needsYou, headerLine, liveLine } from "../shared/attention";
@@ -86,6 +89,51 @@ test("an agent that replies without declaring Done leaves Done not declared, and
   assert.ok(liveLine(w, f.now()).text.startsWith(`${NOT_DECLARED} · `));
   assert.equal(batchView(w, f.now()), null);
   assert.deepEqual(violations(w, f.now()), []);
+});
+
+test("only a plain reply to a sent Done-check batch leaves no inbox finish flag", async t => {
+  const f = await fixture(t);
+  await f.engine.tick();
+  await f.ask();
+  const prompt = f.sends[0]!;
+  const agent = { id: "main-agent", workspaceId: (await f.get()).id, status: "idle" } as const;
+  for (const [name, text, asks, flagged] of [
+    ["Done check", prompt, false, false],
+    ["Done check with a stated ask", prompt, true, true],
+    ["unrecorded batch", "Follow-up batch unknown\n\n1. Verify the workspace is finished and declare Done", false, true],
+    ["mixed envelope", envelopeText([prompt, "Follow-up answer Q1 (A): go ahead"]), false, true],
+    ["ordinary prompt", "Continue the work", false, true],
+  ] as const) {
+    const root = await tempDir(t, "follow-done-inbox-");
+    const inbox = testStore(Inbox, root, {
+      enabled: async () => ({ enable_inbox: true, enable_inbox_pr_closed: true }),
+      directory: {
+        agents: async () => [],
+        workspaces: async () => [],
+        agent: async () => ({ ...agent, parentAgentId: null, title: "Main", archivedAt: null, updatedAt: null, lastUserMessageAt: null, requiresAttention: false, attentionReason: null }),
+        tail: async () => [
+          { type: "user_message", text },
+          { type: "assistant_message", text: "I checked the workspace." },
+          { type: "user_message", text: "Stop hook feedback:\nDo routine bookkeeping silently." },
+          { type: "assistant_message", text: "Bookkeeping complete." },
+        ],
+        clearAttention: async () => {},
+      },
+      sources: { ledger: async () => [], defer: async () => false, session: async () => false, schedule: async () => false },
+      guard: async () => null,
+      sentDoneCheck: async (agentId, id) => isSentDoneCheck(await f.get(), agentId, id),
+      briefs: {
+        call: async () => asks ? { at: clock, turnId: "check", call: { kind: "action", ask: "Verify the release notes." } } : null,
+        pr: async () => null,
+        sink: async () => {},
+      },
+      now: () => clock,
+    });
+    await inbox.turnEnded(agent, { kind: "completed" }, "check");
+    const entry = (await inbox.store.snapshot()).entries[agent.id];
+    assert.equal(entry?.needs?.reasons.some(r => r.reason === "finished") ?? false, flagged, name);
+    assert.equal(entry?.brief?.source ?? null, asks ? "agent" : flagged ? "none" : null, name);
+  }
 });
 
 test("an acknowledged Done check without a declaration reads Done not declared with the agent's result", async t => {

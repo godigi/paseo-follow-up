@@ -46,9 +46,9 @@ export const BATCH_PREFIXES = [WORKSPACE_BATCH_PREFIX, BATCH_PREFIX, ...LEGACY_B
 export const RECOVERY_TITLES = [RECOVERY_TITLE, LEGACY_RECOVERY_TITLE] as const;
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** `<prefix> <batchId>\n\n<body>` for any version's batch prefix; null when it isn't one. */
-export function splitBatchText(text: string): { body: string } | null {
-  const match = new RegExp(`^(?:${BATCH_PREFIXES.map(escape).join("|")}) \\S+\\n\\n([\\s\\S]+)$`).exec(text.trim());
-  return match ? { body: match[1] } : null;
+export function splitBatchText(text: string): { id: string; body: string } | null {
+  const match = new RegExp(`^(?:${BATCH_PREFIXES.map(escape).join("|")}) (\\S+)\\n\\n([\\s\\S]+)$`).exec(text.trim());
+  return match ? { id: match[1], body: match[2] } : null;
 }
 /** 1.x's hook text that named the old sidebar; old transcripts carry it. Keep. */
 export const LEGACY_HOOK_TEXT_PREFIXES = ["Maintain this tracked workspace's Follow-through sidebar"] as const;

@@ -2,6 +2,10 @@ import { randomUUID } from "node:crypto";
 import { completionCheck, settledWithoutDone, undeclaredReason, type Batch, type Task, type Workspace } from "../shared/model";
 import { conditionId } from "../shared/send-decision";
 import { DONE_ASKS_MAX } from "../shared/status";
+import { splitBatchText } from "../shared/legacy";
+import { messageSender, workItems } from "../shared/message-sender";
+import { envelopeParts } from "../shared/queue";
+import { startsTurn } from "./turn-timeline";
 
 /**
  * The Done check's writes after it settled (a-settled-done-check-is-not-asked-again). An agent that was asked to check
@@ -19,6 +23,24 @@ export function standingDoneCheck(w: Pick<Workspace, "batches">, check: Task | u
   const b = w.batches.findLast(b => settledWithoutDone(b) && !b.askedAgain && b.tasks.some(t => conditionId(t) === id));
   // What surfaces read goes on the workspace itself: the batch is history, which list copies cut (shared/history.ts).
   return b ? { batchId: b.id, reason: undeclaredReason(b), at: b.settledAt, attempts: b.attempts } : null;
+}
+
+/** The actual prompt in the bounded turn read, past provider wrappers and Stop-hook bookkeeping. */
+export function doneCheckPromptId(items: readonly unknown[]): string | null {
+  const prompt = workItems(items).findLast(item => {
+    if (!startsTurn(item)) return false;
+    const { text } = item as { text?: unknown };
+    if (typeof text !== "string") return true;
+    const sender = messageSender(text);
+    return sender.kind !== "system" || sender.source !== "harness";
+  }) as { type?: string; text?: unknown } | undefined;
+  if (prompt?.type !== "user_message" || typeof prompt.text !== "string" || envelopeParts(prompt.text).length !== 1) return null;
+  return splitBatchText(prompt.text)?.id ?? null;
+}
+
+export function isSentDoneCheck(w: Workspace | null, agentId: string, batchId: string): boolean {
+  return !!w?.batches.some(b => b.id === batchId && (b.recipientAgentId ?? w.mainAgentId) === agentId &&
+    completionCheck(b) && (b.sentAt || b.state === "sending" || b.state === "uncertain"));
 }
 
 /** Done was declared: every settled Done check is answered, so a Done taken back later never reads as not declared. */
