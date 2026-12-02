@@ -17,18 +17,19 @@ import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
 import { ImageField, useImageAttachments } from "./image-attach";
 import type { ImageUpload } from "../shared/images";
 import { useQuery } from "@tanstack/react-query";
-import { inboxBriefRpc } from "../shared/contracts";
+import { controlRpc, inboxBriefRpc } from "../shared/contracts";
 import { needsYou } from "../shared/attention";
 import { liveBrief } from "../shared/brief";
 import { age, snoozeUntil } from "../shared/inbox";
 import { laterChoices } from "../shared/row-menu";
 import { CATCH_UP_RAIL_DEFAULT, CATCH_UP_RAIL_MAX, CATCH_UP_RAIL_MIN } from "../shared/display";
-import { CATCH_UP_KEYS, MODE, catchUpKey, contextFor, keyLabel, deckCards, groupOf, openInWorkspace, park, prevPos, applySwipe, skipWorkspace, swipeLock, swipeOutcome, settle as settleCard, startSession, statsOf, sync, type ContextRequest, type DeckCard, type Outcome, type Session } from "../shared/catch-up";
+import { CATCH_UP_KEYS, MODE, catchUpKey, contextFor, keyLabel, deckCards, groupIn, openInWorkspace, park, prevPos, applySwipe, skipWorkspace, swipeLock, swipeOutcome, settle as settleCard, startSession, statsOf, sync, type ContextRequest, type DeckCard, type Outcome, type Session } from "../shared/catch-up";
 import type { Workspace } from "../shared/model";
 import type { ListWorkspace } from "../shared/list";
 import { bottomInset, Button, errorText, focusSoon, IconButton, SubmitScope, text, type Theme } from "./kit";
 import { glyphColor } from "./home-list";
 import { useHomeModel, type HomeSources } from "./home-data";
+import { runAction } from "./toast-store";
 import { useInbox } from "./inbox";
 import { QuestionBody, QuestionDismissX, type SendReady } from "./questions";
 import { DismissReveal, useDismiss } from "./dismiss";
@@ -307,7 +308,7 @@ export function CatchUp({ theme, compact, deps, navigation, onExit }: { theme: T
       {total > 24 ? <View style={{ flex: 1, height: 4, borderRadius: 2, backgroundColor: c.border }}><View style={{ width: `${Math.round(100 * (stats.done + stats.later + stats.gone) / total)}%`, height: 4, borderRadius: 2, backgroundColor: c.foreground }} /></View>
         : session.order.map((k, i) => {
           const o = session.outcomes[k];
-          const waiting = !o && !!session.parked[groupOf(k)];
+          const waiting = !o && !!session.parked[groupIn(session, k)];
           const bg = i === session.pos && !finished ? c.statusWarning : o === "done" || o === "later" ? c.foreground : o ? withAlpha(c.foreground, 0.35) : waiting ? withAlpha(c.statusWarning, 0.4) : c.border;
           return <View key={k} style={{ flex: 1, height: 4, borderRadius: 2, backgroundColor: bg }} />;
         })}
@@ -487,7 +488,18 @@ function CardViewBody({ card, w, theme, compact, deps, navigation, gone, more, s
   // phone's bar or a popover on their button on desktop, never appended below the card.
   const closeMore = () => { setMore(false); if (!compact) focusSoon("catch-up-more"); };
   const moreBlock = more && <MorePanel theme={theme} compact={compact} onClose={closeMore} onAsk={onAsk} target={s.workspaceId ? { kind: "workspace", workspaceId: s.workspaceId } : s.agentId ? { kind: "agent", agentId: s.agentId } : null} />;
-  const later = (until: string) => { setLaterOpen(false); if (s.agentId) void deps.sources.inbox.snooze([s.agentId], until); onLater(); };
+  // Later puts off the row the card came from: an agent's row through the inbox, a workspace's row (and the row added
+  // for its questions) over exactly what it shows.
+  const control = useRpc(controlRpc);
+  const later = (until: string) => {
+    setLaterOpen(false);
+    if (s.purpose !== "agent" && s.workspaceId && s.owns?.length) {
+      const input = { workspaceId: s.workspaceId, snooze: { until }, snoozeKeys: s.owns };
+      void runAction({ label: tr("moves.later"), run: async () => { await control(input); deps.sources.live.refresh(); }, success: null }, `later_ws:${s.workspaceId}`);
+    } else if (s.agentId) void deps.sources.inbox.snooze([s.agentId], until);
+    onLater();
+  };
+  const canLater = !!s.agentId || !!s.owns?.length;
   const laterBlock = laterOpen && <View {...({ dataSet: { catchUpLater: "1" } } as object)} accessibilityRole="menu" accessibilityLabel={tr("moves.later")} style={{ gap: 8 }}>
     <Text style={[t.small, { fontWeight: "600" }]}>{tr("moves.laterBack")}</Text>
     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
@@ -512,8 +524,8 @@ function CardViewBody({ card, w, theme, compact, deps, navigation, gone, more, s
       : <IconButton theme={theme} icon="ChevronLeft" label="Back (K or ←)" tooltip disabled={!onBack} onPress={() => onBack?.()} />}
     {isAnswer ? null : compact ? <DockMove theme={theme} icon="Sparkles" caption="Context" label="More context" onPress={toggleMore} />
       : <View>{popover(moreBlock, "More context", 560)}<Tip label="More context (M)"><Button theme={theme} icon="Sparkles" title="More context" accessibilityHint="M" nativeID="catch-up-more" onPress={toggleMore} /></Tip></View>}
-    {compact ? <DockMove theme={theme} icon="AlarmClock" caption={tr("moves.later")} label={tr("moves.later")} disabled={!s.agentId} onPress={toggleLater} />
-      : <View>{popover(laterBlock, tr("moves.later"), 380)}<IconButton theme={theme} icon="AlarmClock" label={tr("moves.laterKey")} tooltip disabled={!s.agentId} onPress={toggleLater} /></View>}
+    {compact ? <DockMove theme={theme} icon="AlarmClock" caption={tr("moves.later")} label={tr("moves.later")} disabled={!canLater} onPress={toggleLater} />
+      : <View>{popover(laterBlock, tr("moves.later"), 380)}<IconButton theme={theme} icon="AlarmClock" label={tr("moves.laterKey")} tooltip disabled={!canLater} onPress={toggleLater} /></View>}
     {compact ? <DockMove theme={theme} icon="MessageSquare" caption="Chat" label="Open chat" disabled={!navigation} onPress={openChat} />
       : <IconButton theme={theme} icon="MessageSquare" label="Open chat (O)" tooltip disabled={!navigation} onPress={openChat} />}
     {!compact && <View style={{ flex: 1 }} />}

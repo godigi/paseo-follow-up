@@ -3,7 +3,7 @@ import { NEW_NAME } from "../shared/new-name";
 import { View, type FlatList as NativeFlatList } from "react-native";
 import { Pressable, Text } from "./text";
 import { Icon, FlatList } from "@getpaseo/plugin/client/ui";
-import { type Badge, type HomeGroupId, type HomeModel, type Workstream, blocksOn, lineBasis, lineWidth, prChipSpoken, railChips, railKeeps } from "../shared/home";
+import { type Badge, type HomeGroupId, type HomeModel, type Workstream, blocksOn, lineBasis, lineWidth, prChipSpoken, railChips, railKeeps, flagAgentOf } from "../shared/home";
 import { ASK_KEY, excerpt, FIELD_LABEL, type OmniboxItem, type Range, type RowHit, type SearchHit, sameHit } from "../shared/search";
 import { AskRow, PriorityLine } from "./home-chrome";
 import { age, wakeLabel, wakeShort } from "../shared/inbox";
@@ -415,7 +415,8 @@ const Row = memo(function Row({ s: raw, theme, dense, touch, selected, onSelect,
   const c = theme.colors;
   const trigger = useRowMenuTrigger(s, onMenu, touch);
   // Desktop rows with an agent peek at its turn under a PeekHost (Home); touch rows keep opening the detail pane.
-  const peek = usePeekLine(touch ? null : s.agentId, () => trigger.ref.current);
+  // A row added for a workspace's asks is no agent's: no peek at one.
+  const peek = usePeekLine(touch ? null : flagAgentOf(s), () => trigger.ref.current);
   useEffect(() => {
     if (touch || menuOpen || !onOpen) return;
     return bindRowDoubleClick(trigger.ref.current as unknown as Parameters<typeof bindRowDoubleClick>[0], () => onOpen(s.key));

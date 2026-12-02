@@ -10,9 +10,11 @@ import type { NeedItem } from "./attention";
 export type CardKind = "permission" | "question" | "item" | "brief" | "finished" | "answer";
 /**
  * One card: one thing to act on. A workspace with two questions and a merge is three cards, kept together so its
- * context is read once. `key` is stable across refreshes, so the deck can tell a card that went away from a new one.
+ * context is read once. `key` is stable across refreshes, so the deck can tell a card that went away from a new one:
+ * a question's and an answer's key names the workspace and question, so it holds when the row that owns it changes.
+ * `group` is that row, where the key doesn't start with it.
  */
-export type DeckCard = { key: string; kind: CardKind; s: Workstream; questionId?: string; item?: NeedItem;
+export type DeckCard = { key: string; kind: CardKind; s: Workstream; group?: string; questionId?: string; item?: NeedItem;
   /** An `answer` card: the developer's question (Your questions) whose answer they haven't read. */
   requestId?: string; /** An `answer` card: the question's words, its label in the rail and its fallback line. */ ask?: string };
 
@@ -37,29 +39,39 @@ export const ANSWER_TIER = 3 as const;
 export function deckCards({ model, rows, items, answers }: Source): DeckCard[] {
   const needs = model.groups.find(g => g.id === "needs")?.items ?? [];
   const out: DeckCard[] = [];
-  for (const s of needs) {
-    const row = s.agentId ? rows.find(r => r.agentId === s.agentId) ?? null : null;
+  // Each row deals only the items it owns (Workstream.owns): a row added for a workspace's asks never deals its merge.
+  const owned = needs.map(s => { const all = s.workspaceId ? items(s.workspaceId) : []; const owns = s.owns; return owns ? all.filter(i => owns.includes(i.key)) : all; });
+  /** Every question dealt, whichever row of its workspace deals it: a brief that links one of them isn't a second card. */
+  const dealt = new Set(needs.flatMap((s, at) => owned[at]!.flatMap(i => i.kind === "question" ? [`${s.workspaceId}|${i.questionId}`] : [])));
+  const read = new Set<string>();
+  needs.forEach((s, at) => {
+    // A row added for a workspace's asks shows no agent's permission or brief.
+    const row = s.purpose !== "asks" && s.agentId ? rows.find(r => r.agentId === s.agentId) ?? null : null;
     const reasons = row?.needs?.reasons.map(r => r.reason) ?? [];
     const before = out.length;
     if (reasons.includes("permission")) out.push({ key: `${s.key}|permission`, kind: "permission", s });
-    const asks = s.workspaceId ? items(s.workspaceId) : [];
-    for (const item of asks) {
-      if (item.kind === "question") out.push({ key: `${s.key}|${item.questionId}`, kind: "question", s, questionId: item.questionId, item });
+    const ask = (subject: string) => s.workspaceId ? { key: `ws:${s.workspaceId}|${subject}`, ...(s.key !== `ws:${s.workspaceId}` ? { group: s.key } : {}) } : { key: `${s.key}|${subject}` };
+    for (const item of owned[at]!) {
+      if (item.kind === "question") out.push({ ...ask(item.questionId), kind: "question", s, questionId: item.questionId, item });
+      else if (item.kind === "answer") out.push({ ...ask(item.key), kind: "item", s, item });
       else out.push({ key: `${s.key}|${item.key}`, kind: "item", s, item });
     }
     const brief = row?.brief as { kind?: string; questionIds?: string[] } | null | undefined;
-    const pointsAtQuestion = !!brief?.questionIds?.length && out.slice(before).some(c => c.kind === "question");
-    if (brief && !pointsAtQuestion && BRIEF_CARD_KINDS.includes(brief.kind ?? "")) out.push({ key: `${s.key}|brief`, kind: "brief", s });
+    const linked = !!brief?.questionIds?.some(id => dealt.has(`${s.workspaceId}|${id}`));
+    if (brief && !linked && BRIEF_CARD_KINDS.includes(brief.kind ?? "")) out.push({ key: `${s.key}|brief`, kind: "brief", s });
     // An answer to read: the lowest tier (Q172 C=a), after everything else the workstream asks.
-    const read = s.workspaceId && answers ? answers(s.workspaceId) : [];
-    if (out.length === before && s.tier !== ANSWER_TIER) out.push({ key: `${s.key}|finished`, kind: "finished", s });
-    for (const a of read) out.push({ key: `${s.key}|${a.id}`, kind: "answer", s, requestId: a.id, ...(a.ask ? { ask: a.ask } : {}) });
-  }
+    const answered = (s.workspaceId && answers ? answers(s.workspaceId) : []).filter(a => !read.has(a.id));
+    if (out.length === before && !linked && s.tier !== ANSWER_TIER) out.push({ key: `${s.key}|finished`, kind: "finished", s });
+    for (const a of answered) { read.add(a.id); out.push({ key: `${s.key}|${a.id}`, kind: "answer", s, requestId: a.id, ...(a.ask ? { ask: a.ask } : {}) }); }
+  });
   return out;
 }
 
-/** The workstream a card key belongs to (`agent:<id>` or `ws:<id>`): cards of one workstream move together. */
+/** The workstream a card key starts with (`agent:<id>` or `ws:<id>`). A session reads `groupIn`. */
 export const groupOf = (key: string) => key.slice(0, key.indexOf("|") < 0 ? key.length : key.indexOf("|"));
+/** The workstream a card of this session belongs to: cards of one workstream move together. */
+export const groupIn = (s: Pick<Session, "groups">, key: string) => s.groups?.[key] ?? groupOf(key);
+const groupsOf = (cards: readonly Pick<DeckCard, "key" | "group">[]) => Object.fromEntries(cards.flatMap(c => c.group ? [[c.key, c.group]] : []));
 
 /** What happened to a card this session. `gone`: it left Needs you elsewhere (answered on another device, the agent moved on). */
 export type Outcome = "done" | "skipped" | "later" | "gone";
@@ -70,15 +82,20 @@ export type SessionStats = { done: number; skipped: number; later: number; gone:
  * on screen, `order.length` once nothing is left. `parked` maps a workstream waiting for More context to its request.
  */
 export type Session = { order: string[]; pos: number; outcomes: Record<string, Outcome>; parked: Record<string, string>; lapped?: boolean;
+  /** Cards whose workstream their key doesn't name (DeckCard.group). */
+  groups?: Record<string, string>;
   /** Skip workspace jumped from `to` and landed on `from` (undefined: the finished screen): Back from there returns to `to`. */
   back?: { to: string; from: string | undefined } };
 
-export const startSession = (cards: readonly Pick<DeckCard, "key">[]): Session => ({ order: cards.map(c => c.key), pos: 0, outcomes: {}, parked: {} });
+export const startSession = (cards: readonly Pick<DeckCard, "key" | "group">[]): Session => {
+  const groups = groupsOf(cards);
+  return { order: cards.map(c => c.key), pos: 0, outcomes: {}, parked: {}, ...(Object.keys(groups).length ? { groups } : {}) };
+};
 
 /** Still to act on: not done, later or gone. Skipped cards stay open; they come round again after the rest. */
 const open = (s: Session, key: string) => { const o = s.outcomes[key]; return !o || o === "skipped"; };
 /** A card forward moves may land on: open, and not in a workstream waiting for context. */
-const landable = (s: Session, key: string) => open(s, key) && !s.parked[groupOf(key)];
+const landable = (s: Session, key: string) => open(s, key) && !s.parked[groupIn(s, key)];
 
 /**
  * The next card after `from`: the next landable one in order, else the first skipped one from the start (one second
@@ -104,8 +121,8 @@ export function prevPos(s: Session): number {
 /** The cards of the on-screen card's workspace still to act on, the current one included: Skip workspace shows only above one. */
 export function openInWorkspace(s: Session, key = s.order[s.pos]): string[] {
   if (key === undefined) return [];
-  const g = groupOf(key);
-  return s.order.filter(k => groupOf(k) === g && open(s, k));
+  const g = groupIn(s, key);
+  return s.order.filter(k => groupIn(s, k) === g && open(s, k));
 }
 
 /**
@@ -116,12 +133,12 @@ export function openInWorkspace(s: Session, key = s.order[s.pos]): string[] {
 export function skipWorkspace(s: Session): Session {
   const key = s.order[s.pos];
   if (key === undefined) return s;
-  const g = groupOf(key);
+  const g = groupIn(s, key);
   const outcomes = { ...s.outcomes };
   for (const k of openInWorkspace(s)) outcomes[k] = "skipped";
   const next: Session = { ...s, outcomes };
   let at = advance(next, s.pos);
-  while (at.pos < s.order.length && groupOf(s.order[at.pos]) === g) at = advance({ ...next, lapped: at.lapped }, at.pos);
+  while (at.pos < s.order.length && groupIn(s, s.order[at.pos]) === g) at = advance({ ...next, lapped: at.lapped }, at.pos);
   return { ...next, ...at, back: { to: key, from: s.order[at.pos] } };
 }
 
@@ -166,8 +183,8 @@ export function settle(s: Session, outcome: Outcome, key = s.order[s.pos]): Sess
  */
 export function park(s: Session, requestId: string, key = s.order[s.pos]): Session {
   if (key === undefined) return s;
-  const next = { ...s, parked: { ...s.parked, [groupOf(key)]: requestId } };
-  return s.order[s.pos] !== undefined && groupOf(s.order[s.pos]) === groupOf(key) ? { ...next, ...advance(next, s.pos) } : next;
+  const next = { ...s, parked: { ...s.parked, [groupIn(s, key)]: requestId } };
+  return s.order[s.pos] !== undefined && groupIn(s, s.order[s.pos]) === groupIn(s, key) ? { ...next, ...advance(next, s.pos) } : next;
 }
 
 /**
@@ -176,42 +193,51 @@ export function park(s: Session, requestId: string, key = s.order[s.pos]): Sessi
  * cards move to right after the one on screen (or become the current one when the deck had finished). The card on
  * screen never changes under the developer, except to `gone`.
  */
-export function sync(s: Session, live: readonly Pick<DeckCard, "key">[], settled: (requestId: string) => boolean): Session {
+export function sync(s: Session, live: readonly Pick<DeckCard, "key" | "group">[], settled: (requestId: string) => boolean): Session {
   const liveKeys = new Set(live.map(c => c.key));
   const known = new Set(s.order);
+  // A card whose owning row changed keeps its place and moves to that workstream, and stays waiting if it was.
+  const groups = { ...s.groups };
+  const waits: Record<string, string> = {};
+  for (const c of live) {
+    const was = groupIn(s, c.key), now = c.group ?? groupOf(c.key);
+    if (c.group) groups[c.key] = c.group; else delete groups[c.key];
+    if (known.has(c.key) && was !== now && s.parked[was]) waits[now] = s.parked[was]!;
+  }
+  const at = { groups };
   // A card that turns up mid-session joins its workstream (right after its last card, when that is still ahead of the
   // developer), so the rail keeps one group per workstream; a new workstream, or one already behind, goes last.
   let order = [...s.order];
   for (const k of live.map(c => c.key).filter(k => !known.has(k))) {
-    const g = groupOf(k);
+    const g = groupIn(at, k);
     let last = -1;
-    for (let i = order.length - 1; i >= 0; i--) if (groupOf(order[i]) === g) { last = i; break; }
+    for (let i = order.length - 1; i >= 0; i--) if (groupIn(at, order[i]) === g) { last = i; break; }
     if (last >= s.pos) order.splice(last + 1, 0, k);
     else order.push(k);
   }
   const outcomes = { ...s.outcomes };
   for (const k of order) if (!liveKeys.has(k) && open({ ...s, outcomes }, k)) outcomes[k] = "gone";
   let pos = s.pos;
-  const parked = { ...s.parked };
-  for (const [group, requestId] of Object.entries(s.parked)) {
+  const parked = { ...s.parked, ...waits };
+  for (const [group, requestId] of Object.entries({ ...s.parked, ...waits })) {
     if (!settled(requestId)) continue;
     delete parked[group];
     const current = order[pos];
-    const back = order.filter(k => groupOf(k) === group && k !== current && open({ ...s, outcomes }, k));
+    const back = order.filter(k => groupIn(at, k) === group && k !== current && open({ ...s, outcomes }, k));
     if (!back.length) continue;
     const rest = order.filter(k => !back.includes(k));
-    const at = current === undefined ? rest.length : rest.indexOf(current) + 1;
-    order = [...rest.slice(0, at), ...back, ...rest.slice(at)];
-    pos = current === undefined ? at : order.indexOf(current);
+    const next = current === undefined ? rest.length : rest.indexOf(current) + 1;
+    order = [...rest.slice(0, next), ...back, ...rest.slice(next)];
+    pos = current === undefined ? next : order.indexOf(current);
   }
-  return { ...s, order, pos, outcomes, parked };
+  return { ...s, order, pos, outcomes, parked, ...(Object.keys(groups).length || s.groups ? { groups } : {}) };
 }
 
 /** The progress line's numbers: the card on screen out of every card this session, and what is waiting for context. */
 export function statsOf(s: Session): SessionStats {
   const out: SessionStats = { done: 0, skipped: 0, later: 0, gone: 0, waiting: 0 };
   for (const o of Object.values(s.outcomes)) out[o]++;
-  out.waiting = s.order.filter(k => s.parked[groupOf(k)] && open(s, k)).length;
+  out.waiting = s.order.filter(k => s.parked[groupIn(s, k)] && open(s, k)).length;
   return out;
 }
 

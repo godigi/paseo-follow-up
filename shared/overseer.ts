@@ -4,7 +4,7 @@ import { sendingOf, type Sending } from "./sending";
 import { ANSWER_PREFIX, OTHER_LABEL, parseAnswerMessage, parseAnswersMessage } from "./questions";
 import { envelopeParts } from "./queue";
 import { z } from "zod";
-import { HOME_GROUPS, buildHome, type HomeGroupId, type PaseoWorkspaceLite, type Workstream } from "./home";
+import { HOME_GROUPS, buildHome, type HomeGroupId, type PaseoWorkspaceLite, type Workstream, ownsAsks } from "./home";
 import type { InboxRow } from "./inbox";
 import type { ListWorkspace as Workspace } from "./list";
 import type { Priority } from "./priorities";
@@ -111,12 +111,15 @@ export function workstreams(input: {
   const statuses = new Map(rows.map(r => [r.agentId, r.status]));
   const out: WorkstreamRow[] = [];
   const seen = new Set<string>();
-  for (const g of model.groups) for (const s of g.items) {
-    if (!s.workspaceId || seen.has(s.workspaceId)) continue;
-    seen.add(s.workspaceId);
-    const row = rowOf(s, tracked.get(s.workspaceId), lite.get(s.workspaceId), s.agentId ? statuses.get(s.agentId) ?? input.agentStatus?.(s.agentId) ?? null : null);
-    row.dormant = resting(row, tracked.get(s.workspaceId), input.now, input.windowMs ?? 3 * 86_400_000);
-    const w = tracked.get(s.workspaceId);
+  // One line a workspace: in Needs you, the row that owns its questions, whichever of its rows sorts first.
+  const askRows = new Map(model.groups.find(g => g.id === "needs")?.items.filter(ownsAsks).map(s => [s.workspaceId, s] as const) ?? []);
+  for (const g of model.groups) for (const first of g.items) {
+    if (!first.workspaceId || seen.has(first.workspaceId)) continue;
+    seen.add(first.workspaceId);
+    const s = g.id === "needs" ? askRows.get(first.workspaceId) ?? first : first;
+    const row = rowOf(s, tracked.get(first.workspaceId), lite.get(first.workspaceId), s.agentId ? statuses.get(s.agentId) ?? input.agentStatus?.(s.agentId) ?? null : null);
+    row.dormant = resting(row, tracked.get(first.workspaceId), input.now, input.windowMs ?? 3 * 86_400_000);
+    const w = tracked.get(first.workspaceId);
     if (s.group === "sending" && w) row.sending = sendingOf(w, input.now, { held: input.autoSendsHeld });
     out.push(row);
   }

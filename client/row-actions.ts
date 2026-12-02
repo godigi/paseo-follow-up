@@ -3,10 +3,10 @@ import { usePaseo, useRpc } from "@getpaseo/plugin/client";
 import { copyText, useToast } from "@getpaseo/plugin/client/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { controlRpc, sendRpc, setFollowSettingsRpc, workspaceAboutRpc } from "../shared/contracts";
-import { needsYou, workspaceSnoozed } from "../shared/attention";
+import { needsYou } from "../shared/attention";
 import { snoozeUntil, wakeLabel } from "../shared/inbox";
 import { rowMenu, type LaterChoice, type RowMenuItem } from "../shared/row-menu";
-import type { Workstream } from "../shared/home";
+import { flagAgentOf, type Workstream } from "../shared/home";
 import { aboutKey } from "./about";
 import { openRename } from "./rename";
 import { openReportSheet } from "./report-issue";
@@ -54,13 +54,14 @@ export function useRowMenu(host: RowMenuHost) {
     const deps = () => current.current;
     const build = (s: Workstream) => {
       const { sources: { inbox, live, paseo }, prefillAsk, overseerOn } = deps().host;
-      const row = s.agentId ? inbox.rows().find(r => r.agentId === s.agentId) ?? null : null;
+      const flagAgent = flagAgentOf(s);
+      const row = flagAgent ? inbox.rows().find(r => r.agentId === flagAgent) ?? null : null;
       const w = s.workspaceId ? live.get(s.workspaceId) ?? null : null;
-      const needs = w ? needsYou(w) : [];
-      // A workspace-only Needs-you row: Home's own row for the workspace, with needs and no agent flag behind it.
-      const wsOnly = !!w && s.key === `ws:${w.id}` && needs.length > 0 && !row?.needs;
-      const wsSnooze = wsOnly && w!.snooze && workspaceSnoozed(w!, needs, Date.now()) ? w!.snooze : null;
-      const workspaceLater = wsOnly ? { snoozedUntil: wsSnooze ? wakeLabel({ until: wsSnooze.until, at: wsSnooze.at }, Date.now()) || null : null } : null;
+      // The menu offers what the row shows (Workstream.owns), never another row's question or this workspace's merge.
+      const needs = w ? needsYou(w).filter(i => !s.owns || s.owns.includes(i.key)) : [];
+      // A workspace's own row, or the one holding its questions: needs and no agent flag behind it.
+      const wsOnly = !!w && s.purpose !== "agent" && needs.length > 0 && !row?.needs;
+      const workspaceLater = wsOnly ? { snoozedUntil: s.group === "later" && s.wakeAt ? wakeLabel({ until: s.wakeAt, at: new Date().toISOString() }, Date.now()) || null : null } : null;
       const listed = s.workspaceId ? paseo.get(s.workspaceId) : undefined;
       return rowMenu({ t: textNow(), s, workspaceLater, flagged: !!row?.needs, snoozedUntil: row?.needs && row.snooze ? wakeLabel(row.snooze, Date.now()) || null : null, w, needs, branch: listed?.branch ?? null, canAsk: !!prefillAsk && overseerOn,
         archive: deps().archiveWorkspace ? listed?.archive ?? null : null, settings: !!deps().host.openSettings, ...(deps().setPinned && listed && "pinnedAt" in listed ? { pinnedAt: listed.pinnedAt ?? null } : {}) });
@@ -68,23 +69,24 @@ export function useRowMenu(host: RowMenuHost) {
     const pick = (s: Workstream, item: RowMenuItem): Promise<boolean> => {
       const { host: { sources: { inbox, live }, openFull, openQuestion, prefillAsk }, send, control, about, setFollow, cache, archiveWorkspace } = deps();
       const after = () => { live.refresh(); inbox.refresh(); };
-      const w0 = (id: string) => id ? live.get(id) ?? null : null;
-      const workspaceId = s.workspaceId ?? "";
+        const workspaceId = s.workspaceId ?? "";
       const arg = item.arg ?? "";
       switch (item.action) {
         // Later and Sign off: the Undo bar already says it and offers Undo; no toast on top.
         case "later": return runAction({ label: textNow()("moves.later"), run: () => inbox.snooze([s.agentId!], snoozeUntil(arg as LaterChoice, new Date())), success: null }, `later:${s.key}`);
         case "bring_back": return runAction({ label: "Bring back now", run: () => inbox.unsnooze([s.agentId!]), success: "Back in Needs you" }, `bring_back:${s.key}`);
         // Workspace Later: the same Undo bar as an agent's Later; Undo puts back whatever workspace snooze this replaced.
+        // Over what the row shows. Undo puts back the time it had, else brings it back.
         case "later_ws": {
-          const prev = w0(workspaceId)?.snooze ?? null;
+          const was = s.group === "later" ? s.wakeAt ?? null : null;
+          const snoozeKeys = s.owns;
           const until = snoozeUntil(arg as LaterChoice, new Date());
           return runAction({ label: textNow()("moves.later"), run: async () => {
-            await control({ workspaceId, snooze: { until } }); after();
-            inbox.noteLater(s.title, until, async () => { await control({ workspaceId, snooze: prev && Date.parse(prev.until) > Date.now() || prev?.until === "next-event" ? { until: prev.until } : null }); after(); }, s.key);
-          }, success: null }, `later_ws:${workspaceId}`);
+            await control({ workspaceId, snooze: { until }, snoozeKeys }); after();
+            inbox.noteLater(s.title, until, async () => { await control({ workspaceId, snooze: was && (was === "next-event" || Date.parse(was) > Date.now()) ? { until: was } : null, snoozeKeys }); after(); }, s.key);
+          }, success: null }, `later_ws:${s.key}`);
         }
-        case "bring_back_ws": return runAction({ label: "Bring back now", run: async () => { await control({ workspaceId, snooze: null }); after(); }, success: "Back in Needs you" }, `bring_back_ws:${workspaceId}`);
+        case "bring_back_ws": return runAction({ label: "Bring back now", run: async () => { await control({ workspaceId, snooze: null, snoozeKeys: s.owns }); after(); }, success: "Back in Needs you" }, `bring_back_ws:${s.key}`);
         case "sign_off": return runAction({ label: textNow()("moves.signOff"), run: () => inbox.signOff([s.agentId!]), success: null }, `sign_off:${s.key}`);
         case "answer": return runAction({ label: "Answer", run: async () => openQuestion(s, arg), success: null });
         case "send_repairs": return runAction({ label: "Send repairs", run: async () => { const r = await send({ workspaceId, batchId: arg }); after(); return r; },

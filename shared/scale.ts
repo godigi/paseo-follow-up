@@ -9,6 +9,8 @@ import { z } from "zod";
 export const SCALE = {
   /** PRs or tasks named in one call about one workspace (add_reviewers, follow.refine-tasks). */
   perWorkspace: 500,
+  /** Needs-you items one row shows, named in one call (follow.control snoozeKeys). */
+  needs: 5000,
   /** Agents named in one call (sign_off, snooze, set_finish_flags). */
   agents: 500,
   /** Workspaces named in one call or one model reply (set_priorities, the ranker). */

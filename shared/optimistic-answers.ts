@@ -66,14 +66,16 @@ const waitingToSend = (q: Q) => q.answer?.delivery.state === "copied" || q.answe
 const ON_ITS_WAY = new Set<string>(["sending", "queued", "retrying", "sent"]);
 export function withSettledBrief<R extends { agentId?: string; brief?: { state: string; questionIds?: string[] } | null; needs?: { since: string } | null; snooze?: unknown }>(row: R, w: { mainAgentId?: string | null; questions: readonly (Q & { askedBy?: string | null })[] } | undefined): R {
   if (!w?.questions) return row;
+  const b = row.brief;
+  const asked = b?.state === "open" && b.questionIds?.length ? b.questionIds.map(id => w.questions.find(x => x.id === id)) : null;
+  // every-open-question-keeps-its-workspace-in-needs-you: while a question the open brief points at is still open (or
+  // isn't in this copy), no other answer to this agent clears its flag or its Later.
+  if (asked && !asked.every(q => !!q && (!!q.answer || !!q.closed))) return row;
   // An answer on its way to this agent (Send) is the developer's message once delivered: the flag it answers clears.
   const toThisAgent = (q: Q & { askedBy?: string | null }) => (q.askedBy ?? w.mainAgentId) === row.agentId;
   const answering = row.needs && w.questions.some(q => !!q.answer && ON_ITS_WAY.has(q.answer.delivery.state) && toThisAgent(q) && Date.parse(q.answer.delivery.at ?? q.answer.at) >= Date.parse(row.needs!.since));
   const cleared = answering ? { ...row, needs: null, snooze: null } : row;
-  const b = row.brief;
-  if (b?.state !== "open" || !b.questionIds?.length) return cleared;
-  const asked = b.questionIds.map(id => w.questions.find(x => x.id === id));
-  if (!asked.every(q => !!q && (!!q.answer || !!q.closed))) return cleared;
+  if (!asked) return cleared;
   const sent = asked.some(q => !!q?.answer && !waitingToSend(q));
-  return { ...cleared, brief: { ...b, state: "answered" }, ...(sent ? { needs: null, snooze: null } : {}) };
+  return { ...cleared, brief: { ...b!, state: "answered" }, ...(sent ? { needs: null, snooze: null } : {}) };
 }

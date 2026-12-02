@@ -233,19 +233,64 @@ export function cappedTitle(t: Pick<Task, "kind" | "target" | "title">): string 
 /** One need as a workspace snooze remembers it: its key plus what it says, so a different hold or blocker is news. */
 export const needKey = (i: NeedItem) => `${i.key}|${"detail" in i ? i.detail : i.title}`;
 
-/** A workspace's Later still stands: its time hasn't come and every need it covers was already there when it was set. */
-export function workspaceSnoozed(w: Pick<Workspace, "snooze">, items: readonly NeedItem[], now: number): boolean {
-  const z = w.snooze;
-  if (!z || !items.length) return false;
-  if (z.until !== "next-event" && !(Date.parse(z.until) > now)) return false;
-  const known = new Set(z.keys);
-  return items.every(i => known.has(needKey(i)));
+/**
+ * The developer's own asks (every-open-question-keeps-its-workspace-in-needs-you): open questions, an outside run's
+ * included, and answers that failed or aren't sent yet. Whatever its agents are doing, a workspace with one is in
+ * Needs you; only the developer's own Later (`Workspace.askLater`) puts it off.
+ */
+export const isDeveloperAsk = (i: Pick<NeedItem, "kind">) => i.kind === "question" || i.kind === "answer";
+/** The same, from an item's key (a row's `owns`, follow.control `snoozeKeys`). */
+export const isDeveloperAskKey = (key: string) => key.startsWith("question:") || key.startsWith("answer:");
+
+type Later = Pick<Workspace, "snooze" | "askLater" | "prs">;
+/** Whether a Later's time still stands: its time hasn't come, no need turned up that "next event" wasn't set over, or its PR is still open. */
+export function laterStands(l: { until: string; seen?: readonly string[] }, known: readonly string[], w: Pick<Workspace, "prs">, now: number): boolean {
+  if (l.until === "next-event") { const seen = new Set(l.seen ?? []); return known.every(k => seen.has(k)); }
+  if (l.until.startsWith("pr:")) { const state = w.prs.find(p => p.key === l.until.slice(3))?.snapshot?.state; return state !== "MERGED" && state !== "CLOSED"; }
+  return Date.parse(l.until) > now;
 }
 
-/** The needs that count right now: none while the workspace is in Later. Every count (dot, pill, Home) uses this. */
+/**
+ * Which of a workspace's needs are in Later right now, by item key, each with when it comes back. `items` is the whole
+ * needsYou list.
+ * - A question or an answer is in Later only under the developer's own record for that need (`askLater`): a new
+ *   question shows beside a covered one, and no other snooze (an agent's, one saved before records named who set it)
+ *   hides it.
+ * - Anything else is under the workspace's Later while every need on the list was there when it was set: a new one ends
+ *   it for all of them.
+ */
+export function needsInLater(w: Later, items: readonly NeedItem[], now: number): Map<string, string> {
+  const out = new Map<string, string>();
+  if (!items.length || !w.snooze && !w.askLater?.length) return out;
+  const known = items.map(needKey);
+  const records = new Map((w.askLater ?? []).filter(r => r.by === "developer").map(r => [r.key, r]));
+  const z = w.snooze;
+  const covered = z ? new Set(z.keys) : null;
+  const standing = !!z && (z.until === "next-event" || Date.parse(z.until) > now) && known.every(k => covered!.has(k));
+  items.forEach((i, at) => {
+    if (isDeveloperAsk(i)) { const r = records.get(known[at]!); if (r && laterStands(r, known, w, now)) out.set(i.key, r.until); }
+    else if (standing) out.set(i.key, z!.until);
+  });
+  return out;
+}
+/** When a set of needs in Later first comes back: the earliest time among them, else the first wake word. */
+export function laterWake(later: ReadonlyMap<string, string>, items: readonly Pick<NeedItem, "key">[]): string | null {
+  const untils = items.map(i => later.get(i.key)).filter((x): x is string => !!x);
+  return untils.filter(u => Number.isFinite(Date.parse(u))).sort()[0] ?? untils[0] ?? null;
+}
+
+/** All of these needs (the whole needsYou list) are in Later. */
+export function workspaceSnoozed(w: Later, items: readonly NeedItem[], now: number): boolean {
+  if (!items.length) return false;
+  const later = needsInLater(w, items, now);
+  return items.every(i => later.has(i.key));
+}
+
+/** The needs that count right now: those not in Later. Every count (dot, pill, Home) uses this. */
 export function activeNeeds(w: Workspace, now = Date.now()): NeedItem[] {
   const items = needsYou(w, now);
-  return workspaceSnoozed(w, items, now) ? [] : items;
+  const later = needsInLater(w, items, now);
+  return later.size ? items.filter(i => !later.has(i.key)) : items;
 }
 
 /**

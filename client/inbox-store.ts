@@ -5,6 +5,9 @@ import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
 import { withoutWithdrawnAsks, type InboxRow } from "../shared/inbox";
 import type { Question } from "../shared/questions";
 import { withSettledBrief } from "../shared/optimistic-answers";
+import { confirmLater, dropLater, holdLater } from "./pending-later";
+import type { RowLaterChange } from "../shared/ask-later";
+import type { Workspace } from "../shared/model";
 import { onNoReviewRepos, setHandedBackPrs } from "../shared/pr-workflow";
 import { subscribeDisplay } from "./display";
 import { onVisible, whileVisible } from "./visibility";
@@ -137,6 +140,23 @@ export function createInboxStore(client: PluginClientContext) {
   };
   const titleOf = (id: string) => { const r = data?.rows.find(x => x.agentId === id) ?? data?.unsorted?.find(x => x.agentId === id); return r ? r.workspaceTitle && r.multiRoot ? `${r.workspaceTitle} › ${r.title}` : r.workspaceTitle ?? r.title : "agent"; };
 
+  /**
+   * every-open-question-keeps-its-workspace-in-needs-you: a main agent row's Later takes the questions and answers it
+   * shows with it on the click, as the worker records it (client/pending-later.ts). Returns what the reply settles.
+   */
+  const moveAsks = (agentIds: readonly string[], change: (row: InboxRow) => Omit<RowLaterChange, "agentId"> | null) => {
+    const held: { workspaceId: string; agentId: string }[] = [];
+    for (const r of view().rows) {
+      if (!agentIds.includes(r.agentId) || !r.workspaceId) continue;
+      const w = workspaceOf?.(r.workspaceId) as Workspace | undefined;
+      const move = w?.mainAgentId === r.agentId ? change(r) : null;
+      if (!move) continue;
+      holdLater(w!, { ...move, agentId: r.agentId });
+      held.push({ workspaceId: w!.id, agentId: r.agentId });
+    }
+    return { confirm: () => { for (const h of held) confirmLater(h.workspaceId, h.agentId); }, drop: () => { for (const h of held) dropLater(h.workspaceId, h.agentId); } };
+  };
+
   const labelOf = (agentIds: string[]) => agentIds.length === 1 ? titleOf(agentIds[0]) : `${agentIds.length} agents`;
 
   const signOffNow = async (agentIds: string[], options: { muteTurn?: boolean }) => {
@@ -205,10 +225,12 @@ export function createInboxStore(client: PluginClientContext) {
         // Only flagged rows take a Later (the daemon ignores the rest), so only they get an Undo.
         const flagged = (data?.rows ?? []).filter(r => agentIds.includes(r.agentId) && r.needs);
         const prev = Object.fromEntries(flagged.map(r => [r.agentId, r.snooze]));
-        patch(agentIds, r => ({ ...r, snooze: { until, at: new Date().toISOString() } }));
+        const at = new Date().toISOString();
+        const asks = moveAsks(flagged.map(r => r.agentId), r => ({ change: "later", until, at, again: !!r.snooze }));
+        patch(agentIds, r => ({ ...r, snooze: { until, at } }));
         if (flagged.length) recent = { kind: "later", agentIds: flagged.map(r => r.agentId), label: labelOf(flagged.map(r => r.agentId)), at: Date.now(), batch: false, until, prev };
         emit();
-        await act({ action: "snooze", agentIds, until });
+        await act({ action: "snooze", agentIds, until }).then(asks.confirm, error => { asks.drop(); throw error; });
       } finally { for (const id of agentIds) inflight.delete(id); }
       refresh();
     },
@@ -218,8 +240,9 @@ export function createInboxStore(client: PluginClientContext) {
       if (!agentIds.length) return;
       for (const id of agentIds) inflight.add(id);
       try {
+        const asks = moveAsks(agentIds, r => r.snooze ? { change: "back" } : null);
         patch(agentIds, r => r.needs ? { ...r, snooze: null } : r);
-        await act({ action: "unsnooze", agentIds });
+        await act({ action: "unsnooze", agentIds }).then(asks.confirm, error => { asks.drop(); throw error; });
       } finally { for (const id of agentIds) inflight.delete(id); }
       refresh();
     },
@@ -260,11 +283,12 @@ export function createInboxStore(client: PluginClientContext) {
       const target = agentIds ?? recent?.agentIds ?? [];
       const batch = !agentIds && recent?.batch;
       // A Later's undo shows at once: each row gets its earlier snooze back before the daemon confirms.
+      const asks = recent?.kind === "later" ? moveAsks(target, () => ({ change: "undo" })) : null;
       if (recent?.kind === "later") { const prev = recent.prev; patch(target.filter(id => id in prev), r => ({ ...r, snooze: prev[r.agentId] ?? null })); }
       recent = null;
       pending = pending.filter(p => !target.includes(p.agentId));
       emit();
-      if (batch) await act({ action: "batch_undo" }); else if (target.length) await act({ action: "undo", agentIds: target });
+      if (batch) await act({ action: "batch_undo" }); else if (target.length) await act({ action: "undo", agentIds: target }).then(() => asks?.confirm(), error => { asks?.drop(); throw error; });
       refresh();
     },
     async setFinishFlags(agentId: string, value: boolean) {

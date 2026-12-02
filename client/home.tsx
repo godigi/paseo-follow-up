@@ -19,9 +19,9 @@ import { Icon, Modal, useToast } from "@getpaseo/plugin/client/ui";
 import { ScrollView } from "./keyboard";
 import { useQuery } from "@tanstack/react-query";
 import { browserStatusRpc, controlRpc, inboxBriefRpc, sendRpc } from "../shared/contracts";
-import { needsYou, workspaceSnoozed } from "../shared/attention";
+import { isDeveloperAsk, laterWake, needsInLater, needsYou } from "../shared/attention";
 import { briefAsks, briefCardShown, liveBrief } from "../shared/brief";
-import { briefPane, followUpLog, lastWorkdayEnd, nextNeeds, paneButtons, prChipSpoken, sameText, sinceLabel, type HomeGroupId, type HomeModel, type LogLine, type Workstream } from "../shared/home";
+import { briefPane, flagAgentOf, followUpLog, lastWorkdayEnd, nextNeeds, paneButtons, prChipSpoken, sameText, sinceLabel, type HomeGroupId, type HomeModel, type LogLine, type Workstream } from "../shared/home";
 import { age, backLabel, snoozeUntil, type InboxRow } from "../shared/inbox";
 import { errorText } from "../shared/errors";
 import { prLinksByNumber } from "../shared/presentation";
@@ -178,7 +178,9 @@ function HomeBody(props: PluginScreenProps & { deps: HomeDeps; onboarding: Onboa
     if (compact) deps.openPanel(workspaceId); else setTimeout(() => deps.openPanel(workspaceId), 900);
   } : undefined, [navigation, compact, deps]);
   const archivedIds = useCallback(() => new Set(deps.sources.live.archived().map(w => w.id)), [deps.sources.live]);
-  useNextRelay(inbox, params, openAgentRow, openWorkspaceRelay, archivedIds);
+  const needsRows = useRef<Workstream[]>([]); needsRows.current = model.groups.find(g => g.id === "needs")?.items ?? [];
+  const homeNeeds = useCallback(() => needsRows.current, []);
+  useNextRelay(inbox, params, openAgentRow, openWorkspaceRelay, archivedIds, homeNeeds);
   useEffect(() => { if (params.select) setSelected(`agent:${params.select}`); }, [params.select]);
   // An already-open Home asked to show an item (the sidebar view's Overseer row: Start and Restart live here). `at` makes
   // the same item twice a second request.
@@ -507,18 +509,20 @@ function DetailPane({ s, model, theme, compact, deps, openFull, signOffNext, ask
   const c = theme.colors; const t = text(c, compact);
   const toast = useToast();
   const { inbox, live } = deps.sources;
-  const row = useInbox(inbox, () => s.agentId ? inbox.rows().find(r => r.agentId === s.agentId) ?? null : null);
+  // A row added for a workspace's asks shows no agent's flag, brief, permissions or sign-off (flagAgentOf).
+  const flagAgent = flagAgentOf(s);
+  const row = useInbox(inbox, () => flagAgent ? inbox.rows().find(r => r.agentId === flagAgent) ?? null : null);
   // The open row paints from the list form at once; its PR sheet and question sheet draw detail the list leaves out,
   // so they wait for the full workspace, read once (useWorkspace). Until it answers, the list form draws the rest.
   const { workspace: full, failure, shown, partial } = useWorkspace(live, s.workspaceId ?? "");
   const listed = useSyncExternalStore(live.subscribe, () => s.workspaceId ? live.get(s.workspaceId) : undefined, () => undefined);
   const w: ListWorkspace | undefined = openRowCopy<ListWorkspace>(listed, full);
-  const agent = useAgentLive(s.agentId);
+  const agent = useAgentLive(flagAgent);
   // This pane draws the agent's Chat section, so its row doesn't peek (shared/peek.ts timelineOnScreen).
   useMarkTimelineOnScreen(s.agentId);
   const readBrief = useRpc(inboxBriefRpc);
   const control = useRpc(controlRpc);
-  const brief = useQuery({ queryKey: ["follow-up", "home-brief", s.agentId, row?.seq ?? 0], queryFn: () => readBrief({ agentId: s.agentId! }), enabled: !!s.agentId && !!row?.brief });
+  const brief = useQuery({ queryKey: ["follow-up", "home-brief", flagAgent, row?.seq ?? 0], queryFn: () => readBrief({ agentId: flagAgent! }), enabled: !!flagAgent && !!row?.brief });
   const browserRead = useRpc(browserStatusRpc);
   const [sheet, setSheet] = useKept<{ key: string; intent: "merge" | "reviewers" } | null>(`home:${s.key}:sheet`, null);
   const browser = useQuery({ queryKey: browserKey, queryFn: () => browserRead({}), enabled: !!sheet, staleTime: 0, refetchOnMount: "always" });
@@ -529,7 +533,7 @@ function DetailPane({ s, model, theme, compact, deps, openFull, signOffNext, ask
   useQuestionOpener(w?.id, setQuestion);
   const [laterOpen, setLaterOpen] = useKept(`home:${s.key}:later`, false);
   const [busy, setBusy] = useState<string | null>(null);
-  const b = liveBrief(brief.data?.brief);
+  const b = flagAgent ? liveBrief(brief.data?.brief) : null;
   const asks = w ? needsYou(w) : [];
   const items = asks.map(i => i.kind);
   // Say it once: when a Needs-you row already carries the row's line (a question's title or detail), skip the headline.
@@ -554,13 +558,18 @@ function DetailPane({ s, model, theme, compact, deps, openFull, signOffNext, ask
   const color = glyphColor(s, c, compact);
 
   // A snoozed row says when it comes back and offers Bring back now, on every width.
-  // The workspace's own Later (a workspace-only Needs-you row) reads the same and comes back the same way.
-  const wsSnooze = !row?.needs && w && s.key === `ws:${w.id}` && w.snooze && workspaceSnoozed(w, asks, Date.now()) ? w.snooze : null;
+  // The workspace's own Later (a workspace's row, or the one holding its questions) reads the same and comes back the
+  // same way, over what the row shows.
+  const bringBack = async (keys: string[]) => { await control({ workspaceId: w!.id, snooze: null, snoozeKeys: keys }); live.refresh(); };
+  const wsSnooze = !row?.needs && w && s.purpose !== "agent" && s.group === "later" && s.wakeAt ? { until: s.wakeAt, keys: s.owns ?? [] } : null;
   const later = row?.needs && row.snooze ? { until: row.snooze.until, back: () => inbox.unsnooze([s.agentId!]) }
-    : wsSnooze && w ? { until: wsSnooze.until, back: async () => { await control({ workspaceId: w.id, snooze: null }); live.refresh(); } } : null;
+    : wsSnooze ? { until: wsSnooze.until, back: () => bringBack(wsSnooze.keys) } : null;
   // Workspace Later under an agent flag: the agent's row shows, and the workspace's own items stay put off until their
   // time (the developer chose that; a new item still breaks it). Said in the pane so it isn't hidden (docs/needs-you.md).
-  const wsUnder = row?.needs && w && w.snooze && s.key !== `ws:${w.id}` && workspaceSnoozed(w, asks, Date.now()) ? w.snooze : null;
+  // Its questions in Later have a Later row of their own.
+  const inLater = w ? needsInLater(w, asks, Date.now()) : new Map<string, string>();
+  const underItems = row?.needs && s.purpose === "agent" ? asks.filter(i => !isDeveloperAsk(i) && inLater.has(i.key)) : [];
+  const wsUnder = underItems.length ? { until: laterWake(inLater, underItems)!, keys: underItems.map(i => i.key) } : null;
   const laterText = later ? `Later ${laterLabel(later.until, Date.now())}` : "";
   const ago = s.at ? age(s.at, Date.now()) : "";
   const metaRest = [laterText, ago === "now" ? "just now" : ago, s.project].filter(Boolean).join(" · ");
@@ -622,7 +631,7 @@ function DetailPane({ s, model, theme, compact, deps, openFull, signOffNext, ask
   const laterRows = [
     later && { key: "bring_back", who: wsUnder ? "This agent" : null, until: later.until, label: `Bring back ${s.title} now`, back: later.back },
     wsUnder && w && { key: "bring_back_ws", who: "Workspace items", until: wsUnder.until, label: `Bring back ${s.title}'s workspace items now`,
-      back: async () => { await control({ workspaceId: w.id, snooze: null }); live.refresh(); } },
+      back: () => bringBack(wsUnder.keys) },
   ].filter(Boolean) as { key: string; who: string | null; until: string; label: string; back: () => Promise<unknown> }[];
   const laterBlock = laterRows.length > 0 && <View style={{ gap: compact ? 10 : 6 }}>
     {laterRows.map(r => <View key={r.key} style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 8, rowGap: 6 }}>

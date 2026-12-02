@@ -5,7 +5,7 @@ import { checksState } from "../shared/pr-status";
 import { finishedPr } from "../shared/finished";
 import { searchRows } from "../shared/search";
 import { sendingOf } from "../shared/sending";
-import { agentActor, type Actor } from "../shared/actor";
+import { actorBy, agentActor, DEVELOPER, isDeveloperActor, type Actor } from "../shared/actor";
 import { conditionId, noProgressSends, personPart } from "../shared/send-decision";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -13,12 +13,14 @@ import type { ActionPlan } from "../shared/pr-actions";
 import { mergeBlockers } from "../shared/pr-actions";
 import { recoveryBatch } from "../shared/follow-up";
 import { prLink, type PrLink } from "../shared/presentation";
-import { flagHeadline } from "../shared/headline";
+import { flagHeadline, workspaceHeadline } from "../shared/headline";
 import { resolveUntil, sectionOf, type InboxRow } from "../shared/inbox";
-import { needKey, needsYou } from "../shared/attention";
+import { activeNeeds, isDeveloperAsk, isDeveloperAskKey, needKey, needsYou } from "../shared/attention";
+import { bringBackAsks, laterAsks, rowLaterAsks, type RowLaterChange } from "../shared/ask-later";
 import type { Pr, State, Workspace } from "../shared/model";
 import { configuredReviewers, reviewerLoginSchema, noReviewers, resolveReviewers, reviewerConfig, reviewerLabel, withoutAuthor, type ReviewerEntry } from "../shared/reviewers";
 import { findWorkspace } from "./engine";
+import type { Store } from "./store";
 import { checkMainClaim, lastMainChange, setMainAgent, type MainAgentInfo } from "./discovery";
 import type { InboxAction } from "./inbox";
 import { priorityInputSchema, type Priority } from "../shared/priorities";
@@ -78,9 +80,26 @@ export const SELF_PLANNED_TOOLS: readonly AgentTool[] = ["report_issue"];
 const RPC_TOOL = new Map<string, RpcTool>(RPC_TOOLS.map(t => [t.name, t]));
 void DISPLAY_TOOLS;
 
+/**
+ * What the developer's moves on an agent's inbox row do to the questions and answers it shows (Inbox's `rowLater`):
+ * recorded on the workspace that agent is main agent of (shared/ask-later.ts).
+ */
+export function rowLaterWriter(store: Pick<Store, "snapshot" | "mutateWorkspace">, now: () => number = Date.now) {
+  return async (changes: readonly RowLaterChange[]): Promise<void> => {
+    for (const change of changes) {
+      const w = (await store.snapshot()).workspaces.find(w => w.enable_tracking && !w.archived && w.mainAgentId === change.agentId);
+      if (!w || !rowLaterAsks(w, change, now())) continue;
+      await store.mutateWorkspace(w.id, current => { const next = rowLaterAsks(current, change, now()); if (next) current.askLater = next; });
+    }
+  };
+}
+
+/** One line of at most `max` characters. */
+const clip = (text: string, max: number) => text.length > max ? `${text.slice(0, max - 1)}…` : text;
+
 /** The developer's control panel switches (Auto-send, Resume, Retry). The button and the agent tool share it. */
 /** `timeZone`: where a snooze's "tonight"/"tomorrow" are (the developer's, from their client; the host's without one). */
-export function controlWorkspace(state: State, input: { workspaceId: string; enable_auto_sends?: boolean; clearHold?: boolean; retryBatchId?: string; retryTask?: string; taskAuto?: { key: string; auto: boolean }; mainAgentId?: string; snooze?: { until: string } | null }, now = Date.now(), timeZone?: string | null): Workspace {
+export function controlWorkspace(state: State, input: { workspaceId: string; enable_auto_sends?: boolean; clearHold?: boolean; retryBatchId?: string; retryTask?: string; taskAuto?: { key: string; auto: boolean }; mainAgentId?: string; snooze?: { until: string } | null; snoozeKeys?: string[] }, now = Date.now(), timeZone?: string | null, actor: Actor = DEVELOPER): Workspace {
   const w = findWorkspace(state, input.workspaceId);
   if (!w.enable_tracking || w.archived) throw new Error("Activate this workspace before changing follow-up controls.");
   if (input.mainAgentId && input.mainAgentId !== w.mainAgentId) {
@@ -88,14 +107,23 @@ export function controlWorkspace(state: State, input: { workspaceId: string; ena
     setMainAgent(w, input.mainAgentId, "developer", now);
   }
   if (input.enable_auto_sends !== undefined) { if (input.enable_auto_sends) turnAutoSendOn(w, now); else w.enable_auto_sends = false; }
-  // Later on a workspace-only Needs-you row, and Bring back now (null).
-  if (input.snooze === null) w.snooze = null;
-  else if (input.snooze) {
+  // Later on a workspace's own Needs-you row, and Bring back now (null). Questions and unsent or failed answers move
+  // only on the developer's own Later (every-open-question-keeps-its-workspace-in-needs-you).
+  const developer = isDeveloperActor(actor);
+  const picked = input.snoozeKeys;
+  if (input.snooze === null) {
+    if (developer) w.askLater = bringBackAsks(w, picked ?? null);
+    if (!picked || picked.some(k => !isDeveloperAskKey(k))) w.snooze = null;
+  } else if (input.snooze) {
     const until = resolveUntil(input.snooze.until, new Date(now), timeZone);
     if (!until || until.startsWith("pr:")) throw new Error("snooze: give until as next-event, 1h, tonight, tomorrow or an ISO time.");
     const items = needsYou(w, now);
-    if (!items.length) throw new Error("Nothing needs you on this workspace, so there's nothing to put off.");
-    w.snooze = { until, at: new Date(now).toISOString(), keys: items.map(needKey) };
+    const targets = picked ? items.filter(i => picked.includes(i.key)) : items;
+    if (!targets.length) throw new Error("Nothing needs you on this workspace, so there's nothing to put off.");
+    const others = targets.some(i => !isDeveloperAsk(i));
+    if (developer) w.askLater = laterAsks(w, targets.map(i => i.key), until, now);
+    else if (!others) throw new Error("Only questions and answers need the developer here, and only their own Later puts those off. Nothing was changed.");
+    if (others) w.snooze = { until, at: new Date(now).toISOString(), keys: items.map(needKey), by: actorBy(actor) };
   }
   if (input.clearHold) w.hold = null;
   if (input.retryTask) {
@@ -154,7 +182,7 @@ export type AgentActionDeps = {
   engine: { sendPending(workspaceId: string, batchId: string): Promise<Workspace>; activate(workspaceId: string): Promise<Workspace> };
   inbox: {
     list(): Promise<{ enabled: boolean; rows: InboxRow[] }>;
-    act(input: InboxAction): Promise<{ results: { agentId: string; ok: boolean; cameBack: boolean }[] }>;
+    act(input: InboxAction, actor?: Actor, options?: { noted?: boolean }): Promise<{ results: { agentId: string; ok: boolean; cameBack: boolean }[] }>;
     noteAction(by: string, agentId: string, action: string): Promise<void>;
   };
   reviewersFor?: (repo: string) => ReviewerEntry[];
@@ -502,7 +530,7 @@ export class AgentActions {
   }
 
   private async control(caller: string, tool: AgentTool, input: Parameters<typeof controlWorkspace>[1]) {
-    const w = await this.d.store.mutate(state => controlWorkspace(state, input, this.now(), this.d.timeZone?.()));
+    const w = await this.d.store.mutate(state => controlWorkspace(state, input, this.now(), this.d.timeZone?.(), agentActor(caller)));
     await this.note(caller, w.mainAgentId, tool);
     return { workspaceId: w.id, enable_auto_sends: w.enable_auto_sends, hold: w.hold, snooze: w.snooze ?? null, batches: w.batches.filter(b => !["completed", "cancelled"].includes(b.state)).map(b => ({ id: b.id, state: b.state })) };
   }
@@ -574,9 +602,10 @@ export class AgentActions {
     if (!args.bring_back && !args.until) throw new Error("snooze_workspace: give until (next-event, 1h, tonight, tomorrow or an ISO time), or bring_back=true.");
     const snooze = args.bring_back ? null : { until: args.until! };
     // The dry run runs the mutator on a copy, so a bad until or a workspace with nothing to put off fails here.
-    const preview = controlWorkspace(structuredClone(await this.d.store.snapshot()), { workspaceId: args.workspace, snooze }, this.now(), this.d.timeZone?.());
+    const preview = controlWorkspace(structuredClone(await this.d.store.snapshot()), { workspaceId: args.workspace, snooze }, this.now(), this.d.timeZone?.(), agentActor(caller));
     const planId = this.plan(caller, "snooze_workspace", () => this.control(caller, "snooze_workspace", { workspaceId: args.workspace!, snooze }));
-    return { dryRun: true, planId, workspaceId: preview.id, snooze: preview.snooze ?? null, next: `Only on the developer's request: call snooze_workspace with confirm=true and planId=${planId}.` };
+    const asks = !!snooze && needsYou(preview, this.now()).some(isDeveloperAsk);
+    return { dryRun: true, planId, workspaceId: preview.id, snooze: preview.snooze ?? null, ...(asks ? { note: "Its questions and answers stay in Needs you: only the developer's own Later puts those off." } : {}), next: `Only on the developer's request: call snooze_workspace with confirm=true and planId=${planId}.` };
   }
 
   private async inboxList(caller: string, args: { flagged_only?: boolean; offset?: number; limit?: number }) {
@@ -588,7 +617,15 @@ export class AgentActions {
     // Flagged, snoozed, running and signed-off-today rows (and your own) in full; quiet ones as the newest few and a count.
     const listed = rows.filter(r => !args.flagged_only || r.needs && !r.snooze);
     const bounded = boundDone(listed, r => r.agentId !== caller && sectionOf(r, now) === null, { newestFirst: newestFirst(listed, r => Date.parse(r.lastActivityAt ?? "") || 0), hint: "inbox_list offset/limit pages these (newest first)", offset: args.offset, limit: args.limit });
-    return { enabled, you: caller, quiet: bounded.done, rows: bounded.items.map(r => {
+    // every-open-question-keeps-its-workspace-in-needs-you: each workspace with a question or an unsent or failed answer
+    // that counts now has an entry beside the agent rows, whatever its agents are doing. It is no agent's row: no
+    // agentId, not flagged.
+    const asking = this.tracked(state).flatMap(w => {
+      const items = activeNeeds(w, now).filter(isDeveloperAsk);
+      const head = workspaceHeadline(items);
+      return head ? [{ entry: "workspace_questions" as const, agentId: null, workspaceId: w.id, workspace: clip(w.title, 200), flagged: false, headline: head.label, ask: clip(head.line, 200), questions: items.map(i => "questionId" in i ? i.questionId : i.key) }] : [];
+    });
+    return { enabled, you: caller, quiet: bounded.done, rows: [...bounded.items.map(r => {
       const head = flagHeadline(r, now);
       // Home's Sending row rides its workspace's main agent: queued or sent, when and why, and whether send_repairs would go through.
       const w = r.workspaceId ? tracked.get(r.workspaceId) : undefined;
@@ -598,7 +635,7 @@ export class AgentActions {
       const outsideRun = run ? { plugin: run.plugin, work: runWork(run), openAsks: outsideQuestions(w!).filter(q => !q.outside.answeredThere).map(q => q.id), stuck: runOpen(run) ? run.stuck.length : 0 } : undefined;
       return { agentId: r.agentId, title: r.title, workspace: r.workspaceTitle, workspaceId: r.workspaceId, status: r.status, flagged: !!head, headline: head?.label ?? null, ask: head?.line ?? null, prs: rowPrs(state, r, now), sending, ...(outsideRun ? { outsideRun } : {}),
         snoozedUntil: r.snooze ? (r.snooze as { until?: string }).until ?? "next-event" : null, enable_finish_flags: r.enable_finish_flags, self: r.agentId === caller };
-    }) };
+    }), ...asking] };
   }
 
   /** Sign off, snooze and finish flags, for other agents only. Seqs pin the flag that was shown, like the UI. */
@@ -619,7 +656,8 @@ export class AgentActions {
       const ids = ready.map(p => p.agentId);
       const input: InboxAction = tool === "sign_off" ? { action: "sign_off", agentIds: ids, seqs: Object.fromEntries(ready.filter(p => p.seq !== undefined).map(p => [p.agentId, p.seq!])) }
         : tool === "snooze" ? { action: "snooze", agentIds: ids, until: until! } : { action: "set_finish_flags", agentIds: ids, value: args.value ?? true };
-      const { results } = await this.d.inbox.act(input);
+      // As the agent: its sign-off or Later is never the developer's (it puts no question in Later). The ledger is noted here.
+      const { results } = await this.d.inbox.act(input, agentActor(caller), { noted: true });
       for (const r of results) if (r.ok) await this.note(caller, r.agentId, tool);
       return { results };
     }) : null;

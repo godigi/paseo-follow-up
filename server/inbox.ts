@@ -1,5 +1,6 @@
 import { prLink } from "../shared/presentation";
 import { DEVELOPER, ledgerBy, onBehalfLine, type Actor } from "../shared/actor";
+import type { RowLaterChange } from "../shared/ask-later";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -268,10 +269,23 @@ export type BriefHost = {
 };
 /** Sends one message to the brief's agent. */
 export type Send = (text: string, messageId: string) => Promise<void>;
+/** What the developer's move did to a row's Later, for the asks it shows: set or re-timed, ended, or undone. */
+function movedLater(agentId: string, event: InboxEvent, prev: Entry, next: Entry): RowLaterChange | null {
+  if (event.type === "snooze") return prev.needs && next.snooze ? { agentId, change: "later", until: next.snooze.until, at: next.snooze.at, again: !!prev.snooze } : null;
+  if (event.type === "unsnooze") return prev.snooze && !next.snooze ? { agentId, change: "back" } : null;
+  if (event.type === "undo") return prev.undo?.kind === "snooze" && prev.undo.set ? { agentId, change: "undo", at: prev.undo.set.at } : null;
+  return null;
+}
+
 export type InboxOptions = {
   /** The inbox file's write window (INBOX_WRITE_MS in the worker; 0 writes through, for tests). */
   writeMs?: number;
   enabled: () => Promise<{ enable_inbox: boolean; enable_inbox_pr_closed: boolean }>;
+  /**
+   * The developer moved a row's Later (or a flag ended a "next event" one): the questions and answers that row shows
+   * move with it, recorded on its workspace (every-open-question-keeps-its-workspace-in-needs-you). Never an agent's move.
+   */
+  rowLater?: (changes: readonly RowLaterChange[]) => Promise<void>;
   briefs?: BriefHost;
   directory: Directory;
   sources: Sources;
@@ -364,15 +378,19 @@ export class Inbox {
     if (!events.length) return;
     const at = this.iso();
     const appends: { agentId: string; brief: Brief }[] = [];
+    const woke: RowLaterChange[] = [];
     await this.store.mutate(state => {
       for (const { agentId, event, brief } of events) {
         const prev = peek(state.entries[agentId]) ?? newEntry(agentId);
         const next = reduce(prev, event, at);
         state.entries[agentId] = next;
+        // A new flag ended the row's "next event" Later: what that Later covered comes back with it.
+        if (prev.snooze?.until === "next-event" && !next.snooze && next.needs) woke.push({ agentId, change: "woke" });
         const steps = [autoBrief(event, prev), brief?.(prev, next, at) ?? null].filter((s): s is BriefEvent => !!s);
         for (const step of steps) this.step(state, agentId, step, at, appends);
       }
     });
+    if (woke.length) await this.o.rowLater?.(woke);
     await this.flush(appends);
   }
 
@@ -967,10 +985,12 @@ export class Inbox {
     }
   }
 
-  async act(input: InboxAction, actor: Actor = DEVELOPER): Promise<{ results: { agentId: string; ok: boolean; cameBack: boolean }[] }> {
+  /** `noted`: the caller records the agent's action in the ledger itself. */
+  async act(input: InboxAction, actor: Actor = DEVELOPER, options: { noted?: boolean } = {}): Promise<{ results: { agentId: string; ok: boolean; cameBack: boolean }[] }> {
     // An agent's inbox_act is recorded against every row it touched as that agent (agent parity), never the developer.
-    if (actor.kind === "agent") for (const id of input.agentIds ?? []) await this.noteAction(ledgerBy(actor), id, input.action).catch(() => undefined);
+    if (actor.kind === "agent" && !options.noted) for (const id of input.agentIds ?? []) await this.noteAction(ledgerBy(actor), id, input.action).catch(() => undefined);
     const at = this.iso(); const now = this.now();
+    const later: RowLaterChange[] = [];
     const results: { agentId: string; ok: boolean; cameBack: boolean }[] = [];
     const cleared: string[] = [];
     const appends: { agentId: string; brief: Brief }[] = [];
@@ -979,7 +999,11 @@ export class Inbox {
         for (const agentId of input.agentIds ?? []) {
           const prev = peek(state.entries[agentId]) ?? newEntry(agentId);
           const ev = event(agentId);
-          try { state.entries[agentId] = reduce(prev, ev, at); results.push({ agentId, ok: true, cameBack: false }); }
+          try {
+            const next = reduce(prev, ev, at); state.entries[agentId] = next; results.push({ agentId, ok: true, cameBack: false });
+            const moved = actor.kind === "developer" ? movedLater(agentId, ev, prev, next) : null;
+            if (moved) later.push(moved);
+          }
           catch (error) { if (!(error instanceof StaleSignOff)) throw error; results.push({ agentId, ok: false, cameBack: true }); continue; }
           const step = autoBrief(ev, prev);
           if (step) this.step(state, agentId, step, at, appends);
@@ -1029,6 +1053,7 @@ export class Inbox {
         }
       }
     });
+    if (later.length) await this.o.rowLater?.(later);
     // After the reply (tests/rpc-ack.test.ts): the rows moved in our store above. The chat cards follow, and (D8, one
     // way) signing off clears Paseo's own unread dot, when the daemon answers.
     this.after(async () => {
