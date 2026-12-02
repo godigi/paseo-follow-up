@@ -14,7 +14,7 @@ import { blockedOnDeveloper, completionCheck, liveWorkingTask, summary } from ".
 import { liveLine, needsYou, reviewersAskStands, type NeedItem } from "./attention";
 import { HOME_GROUPS, homeCounts, prChip, trackedGroup, type HomeModel } from "./home";
 import { freshPriorities, type Priority } from "./priorities";
-import { agentCard, automaticHold, batchView, holdSuperseded } from "./status";
+import { agentCard, automaticHold, batchView, doneNotDeclared, finishCheck, holdSuperseded } from "./status";
 import { conditionId, isCapped, mainWait, NO_PROGRESS_CAP, personHeld, personPart, sendDecision, stuckRepair } from "./send-decision";
 import { messageStrip, obligationDelivery, repairRows } from "./task-rows";
 import { followUpObligations } from "./follow-up";
@@ -333,19 +333,34 @@ export const INVARIANTS: Invariant[] = [
     },
   },
   {
-    id: "done-check-waits-on-you", why: "the Done check never auto-sends, so it must show as yours to send, never as Sending",
+    id: "a-done-check-never-demands-a-click", why: "2026-12-02: with every PR merged or closed and nothing open, \"Ready to finish · ask the main agent to check and declare Done\" stayed in Needs you until the developer clicked it",
     check: (w, now) => {
       const check = w.batches.find(b => b.state === "pending" && completionCheck(b));
-      if (!check || w.completion) return null;
-      if (!needsYou(w, now).some(i => i.kind === "send" && i.batchId === check.id)) return "the Done check is not in Needs you";
-      return trackedGroup(w, now) === "needs" ? null : `Done check shown in ${trackedGroup(w, now)}`;
+      const items = needsYou(w, now);
+      if (items.some(i => i.kind === "send" && w.batches.some(b => b.id === i.batchId && completionCheck(b)))) return "the Done check is in Needs you";
+      if (!check || w.completion || !w.enable_tracking || w.archived || items.length) return null;
+      // It never goes out on its own either, so it never reads as Sending: its quiet places offer Ask to finish.
+      const group = trackedGroup(w, now);
+      return group === "needs" || group === "sending" && batchView(w, now)?.batch.id === check.id ? `Done check shown in ${group}` : null;
+    },
+  },
+  {
+    id: "a-settled-done-check-is-not-asked-again", why: "2026-12-02: an agent answered Ask to finish without declare_done (a reply, needs_you kind=done), the same check was queued at once, and the developer could ask for it again and again",
+    check: w => {
+      for (const next of w.batches.filter(b => b.state === "pending" && completionCheck(b))) {
+        const asked = w.batches.find(b => b !== next && completionCheck(b) && b.state === "completed" && !b.askedAgain && b.tasks.some(t => next.tasks.some(x => conditionId(x) === conditionId(t))));
+        if (asked) return "a Done check the agent already answered is queued again";
+      }
+      const missed = doneNotDeclared(w);
+      return missed && w.batches.some(b => b.state === "pending" && completionCheck(b)) ? "Done not declared beside a queued Done check" : null;
     },
   },
   {
     id: "waits-on-you-means-needs-you", why: "2026-11-10 critique: repairs queued for an idle agent said they waited on you while Home filed them under Waiting on others with no Send",
     check: (w, now) => {
       const v = batchView(w, now);
-      if (!v || v.phase !== "queued" || v.waitingOn !== "you" || w.hold || w.goneAgent || w.dormant || summary(w, now).status === "done") return null;
+      // The Done check waits for a Send too, but asks nothing of the developer (a-done-check-never-demands-a-click).
+      if (!v || v.kind === "finish" || v.phase !== "queued" || v.waitingOn !== "you" || w.hold || w.goneAgent || w.dormant || summary(w, now).status === "done") return null;
       if (!needsYou(w, now).some(i => i.kind === "send" && i.batchId === v.batch.id)) return `"${v.line}" has no Send in Needs you`;
       return trackedGroup(w, now) === "needs" ? null : `"${v.line}" shown in ${trackedGroup(w, now)}`;
     },
@@ -357,7 +372,7 @@ export const INVARIANTS: Invariant[] = [
       if (trackedGroup(w, now) !== "quiet") return `Done but grouped ${trackedGroup(w, now)}`;
       if (liveLine(w, now).icon !== "done") return `Done but the live line says "${liveLine(w, now).text}"`;
       if (agentCard(w, now)) return "Done but an agent card is showing";
-      return needsYou(w, now).some(i => i.kind === "send" && i.finish) ? "Done but still asking to finish" : null;
+      return finishCheck(w, now) ? "Done but still asking to finish" : null;
     },
   },
   {

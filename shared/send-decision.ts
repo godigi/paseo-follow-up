@@ -1,4 +1,4 @@
-import type { Task, Batch as StoredBatch } from "./model";
+import { completionCheck, type Task, type Batch as StoredBatch } from "./model";
 import type { ListBatch as Batch, ListWorkspace as Workspace } from "./list";
 import { recoveryBatch } from "./follow-up";
 
@@ -181,6 +181,9 @@ export const isCapped = (w: Pick<Workspace, "batches" | "taskRetries">, t: Pick<
  * NO_PROGRESS_CAP times unchanged: reconcile holds that one task as capped, and Retry on it is the developer's.
  */
 export function settleUnacknowledged(w: Workspace, b: Batch, open: readonly Task[], now: number): void {
+  // A Done check's only answer is declare_done: a turn that ended without one answered it, and it isn't asked again
+  // (a-settled-done-check-is-not-asked-again).
+  if (completionCheck(b)) { b.unacknowledged = true; b.undeclared = true; b.settledAt = new Date(now).toISOString(); b.state = "completed"; b.result = "The turn ended without declaring Done."; return; }
   const openIds = new Set(open.map(conditionId));
   const still = b.tasks.filter(t => openIds.has(conditionId(t)));
   const capped = still.filter(t => noProgressSends(w, t, b) >= NO_PROGRESS_CAP);

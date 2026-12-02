@@ -1,0 +1,3 @@
+- Finished work no longer sits in Needs you: once every PR is merged or closed, "Ready to finish" is a quiet row, with Ask to finish in the workspace and the row menu.
+- An agent that answers Ask to finish without declaring Done now shows "Done not declared" with its reason, instead of being asked the same thing again and again.
+- Retry on a Done check the agent called blocked no longer disappears at the next refresh.

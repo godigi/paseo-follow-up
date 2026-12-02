@@ -23,6 +23,7 @@ const SECTIONS: Record<string, { fold: keyof typeof PANEL_FOLDS; file: string; m
   pointedCards: { fold: "cards", file: "client/shown-cards.tsx", mark: /useFold\(place === "large" \? null : `\$\{PANEL_FOLDS\.cards\}\.\$\{card\.id\}`/ },
   shownCards: { fold: "cards", file: "client/shown-cards.tsx", mark: /useFold\(place === "large" \? null : `\$\{PANEL_FOLDS\.cards\}\.\$\{card\.id\}`/ },
   shipped: { exempt: "the Shipped notice once the work is done: one moment, not a list to fold" },
+  finish: { exempt: "the Ready to finish notice: one ask and its button, not a list to fold" },
   history: { exempt: "itself a fold, once shipped: it brings back the Pull requests and tasks sections, which fold on their own" },
 };
 

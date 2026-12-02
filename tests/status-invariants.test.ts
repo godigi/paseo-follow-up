@@ -139,12 +139,13 @@ test("regression wks_4b27f268: an idle agent with a queued Done check is not 'on
   assert.notEqual(trackedGroup(w, clock), "sending");
   const home = buildHome({ rows: [], tracked: [w], paseo: [], now: clock });
   assert.ok(!home.groups.some(g => g.id === "sending" && g.items.length), "Home doesn't put it under Sending");
-  const row = home.groups.find(g => g.id === "needs")?.items[0];
-  assert.ok(row, "it waits on you: Ready to finish");
-  assert.equal(row.word, "Ready to finish", "the Done check isn't labelled as a fix");
-  assert.notEqual(row.icon, "Wrench");
-  const finish = needsYou(w, clock).find(i => i.kind === "send");
-  assert.equal(finish?.title, FINISH_LINE);
+  // a-done-check-never-demands-a-click: a quiet Ready to finish row, never Needs you.
+  assert.equal(home.needs, 0);
+  const row = home.groups.find(g => g.id === "quiet")?.items[0];
+  assert.ok(row, "a quiet Ready to finish row");
+  assert.equal(row.line, FINISH_LINE, "the Done check isn't labelled as a fix");
+  assert.equal(row.icon, "ListChecks");
+  assert.deepEqual(needsYou(w, clock), []);
 });
 
 test("regression wks_4b27f268: the same workspace once Done reads Done everywhere", () => {
@@ -157,14 +158,14 @@ test("regression 2026-11-10 critique: repairs queued for an idle agent Follow-up
   const w = workspace({ enable_auto_sends: true, sendWait: "stale", prs: [pr()], batches: [batch("repairs", "pending")] });
   assert.deepEqual(violations(w, clock), []);
   assert.equal(trackedGroup(w, clock), "needs");
-  assert.ok(needsYou(w, clock).some(i => i.kind === "send" && !i.finish), "a Send for the queued repair");
+  assert.ok(needsYou(w, clock).some(i => i.kind === "send"), "a Send for the queued repair");
   assert.equal(agentCard(w, clock), null, "no 'Queued for the main agent' card that can't act");
 });
 
 test("regression 2026-11-10 critique: a stuck Done check is never called a repair", () => {
   const w = workspace({ prs: [merged("latched")], batches: [batch("finish", "blocked")] });
   const retry = needsYou(w, clock).find(i => i.kind === "retry");
-  assert.equal(retry?.title, "The Done check didn't go through");
+  assert.equal(retry?.title, "Done not declared");
   assert.doesNotMatch(liveLine(w, clock).text, /repairs/);
 });
 

@@ -183,6 +183,15 @@ export const batchSchema = z.object({
    * result; this only takes it out of Needs you and the queue (holdsQueue, stuckRepair). Never a failure on screen.
    */
   movedOn: z.object({ at: z.string(), why: z.enum(["changed", "gone", "retried", "duplicate"]), reason: z.string() }).optional(),
+  /** A Done check only: the main agent's last reply on the turn it ran on, the reason when it didn't declare Done. */
+  reply: z.string().max(500).optional(),
+  /**
+   * A Done check only: true once the agent settled it, false once Done was declared after it. Absent (a check settled
+   * before this was kept): one whose turn ended without an acknowledgment reads as true (settledWithoutDone).
+   */
+  undeclared: z.boolean().optional(),
+  /** A Done check only: the developer asked for it again, so its condition may be queued once more (askAgain). */
+  askedAgain: z.boolean().optional(),
 });
 export const workspaceSchema = z.object({
   id: idSchema, title: textSchema, goal: textSchema, mainAgentId: idSchema,
@@ -216,6 +225,11 @@ export const workspaceSchema = z.object({
   completion: z.object({ summary: textSchema, declaredAt: z.string(),
     /** PRs whose deploy Follow-up could not confirm when Done was accepted ("Deploy not confirmed by Follow-up"). */
     unconfirmed: z.array(z.string()).optional() }).nullable(),
+  /**
+   * The settled Done check the main agent didn't answer with Done, while what was finished stays the same
+   * (a-settled-done-check-is-not-asked-again, set by every refresh). Surfaces read it through shared/status.ts.
+   */
+  doneUndeclared: z.object({ batchId: idSchema, reason: z.string(), at: z.string().nullable(), attempts: z.number().int().nonnegative() }).nullable().optional(),
   /** The main agent declared Done while only Follow-up's own waits remained (a rollout, a refresh); recorded as Done once they clear. */
   declaration: z.object({ summary: textSchema, at: z.string() }).nullable().optional(),
   /** Why the worker holds queued repairs although nothing in this record blocks them (unloaded/long-idle agent, setup). */
@@ -345,6 +359,9 @@ export type Blocker = { text: string; owner: BlockerOwner; contrary?: true };
 export type CompletionGate = { blockers: Blocker[]; unconfirmed: string[] };
 /** A completion check is the nudge to declare Done; it never blocks Done itself. */
 export const completionCheck = (b: Pick<Batch, "tasks">): boolean => b.tasks.length > 0 && b.tasks.every(t => t.kind === "completion");
+/** A Done check the agent settled with no Done declared since (a-settled-done-check-is-not-asked-again). */
+export const settledWithoutDone = (b: Pick<Batch, "tasks" | "state" | "undeclared" | "unacknowledged">): boolean =>
+  b.state === "completed" && completionCheck(b) && !!(b.undeclared ?? b.unacknowledged);
 export function completionGate(w: ListWorkspace, now = Date.now()): CompletionGate {
   const blockers: Blocker[] = [];
   const unconfirmed: string[] = [];

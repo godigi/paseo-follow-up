@@ -2,7 +2,7 @@ import { MERGE_QUEUED_STATUSES as QUEUED, checksState, mergeQueued } from "./pr-
 export { mergeQueued } from "./pr-status";
 import { sendItems } from "./send-words";
 import { githubOffLine } from "./github-setup";
-import { batchView, FINISH_LINE, perSnapshot, stuckLine, unconfirmedRefs } from "./status";
+import { batchView, doneNotDeclared, perSnapshot, stuckLine, unconfirmedRefs } from "./status";
 import { deliveryStatus } from "./queue";
 import { sentence } from "./errors";
 import { blockedOnDeveloper, completionCheck, liveWorkingTask, statusKnown, summary, type Task, type Status } from "./model";
@@ -156,15 +156,18 @@ export function mergeReady(pr: Pr, w: Pick<Workspace, "prActions">, now = Date.n
 export const workflowReady = (pr: Pr) => isGithubFlow(pr.snapshot) ? mergeBlockers(pr).length === 0 : graphiteReady(pr.snapshot?.graphiteMergeStatus);
 
 /** Why a pending batch cannot be sent right now, or null when Send is available. Mirrors the server's guards. */
-export function sendBlocker(w: Workspace, batch: Batch): string | null {
+export const sendBlocker = (w: Workspace, batch: Batch): string | null => blockerFor(w, batch.id, completionCheck(batch));
+/** Why Ask to finish or Ask again on this Done check can't go now. */
+export const askBlocker = (w: Workspace, batchId: string): string | null => blockerFor(w, batchId, true);
+function blockerFor(w: Workspace, batchId: string, done: boolean): string | null {
   if (w.hold) return "Resume follow-up first";
   // The Done check waits for the whole workspace; a repair only for the main agent's own wait (Q96 = A), said in the
   // send decision's words.
-  if (completionCheck(batch) && (w.runtimeBusy || w.backgroundBusy)) return capitalize(QUIET_WAIT);
+  if (done && (w.runtimeBusy || w.backgroundBusy)) return capitalize(QUIET_WAIT);
   const main = mainWait(w);
   if (main) return capitalize(MAIN_WAIT[main]);
   if (w.runtimeReason) return w.runtimeReason;
-  if (w.batches.some(other => other.id !== batch.id && holdsQueue(other))) return "Another batch is still open";
+  if (w.batches.some(other => other.id !== batchId && holdsQueue(other))) return "Another batch is still open";
   return null;
 }
 
@@ -179,8 +182,8 @@ type NeedItemBase =
    * re-review (the PR sheet's reviewers). Send to agent hands it back (retryTask, the retry_batch tool).
    */
   | { kind: "person"; key: string; taskKey: string; prKey: string | null; review: boolean; /** Only part of the task (Batch.waitingOn): the agent goes on with the rest. */ part: boolean; title: string; detail: string }
-  /** `finish`: the Done check. It never auto-sends, so it always waits on you. */
-  | { kind: "send"; key: string; batchId: string; title: string; tasks: string[]; /** "2 repairs": what the message holds, in the developer's words (send-words). */ what: string; blocker: string | null; finish?: true }
+  /** Repairs waiting on the developer's Send. Never the Done check (a-done-check-never-demands-a-click). */
+  | { kind: "send"; key: string; batchId: string; title: string; tasks: string[]; /** "2 repairs": what the message holds, in the developer's words (send-words). */ what: string; blocker: string | null }
   | { kind: "decision"; key: string; obligationId: string; title: string; detail: string }
   | { kind: "question"; key: string; questionId: string; title: string; detail: string; state: QuestionState; big: string | null }
   /**
@@ -383,10 +386,10 @@ function computeAllNeeds(w: Workspace, now: number): NeedItem[] {
   // Repairs Auto won't send (an agent the developer hasn't messaged within the active window) wait on you just like hand-sent ones (shared/status.ts).
   const view = batchView(w, now);
   const idleWait = (b: Batch) => view?.batch.id === b.id && view.phase === "queued" && view.waitingOn === "you" && !w.hold && !w.goneAgent && !w.dormant;
-  for (const b of pendingSends(w).filter(b => completionCheck(b) ? !w.completion : !w.enable_auto_sends || idleWait(b))) {
-    items.push(completionCheck(b)
-      ? { kind: "send", key: `send:${b.id}`, batchId: b.id, tasks: b.tasks.map(t => t.title), what: sendItems(b.tasks), blocker: sendBlocker(w, b), title: FINISH_LINE, finish: true }
-      : { kind: "send", key: `send:${b.id}`, batchId: b.id, tasks: b.tasks.map(t => t.title), what: sendItems(b.tasks), blocker: sendBlocker(w, b),
+  // The Done check is never an item (a-done-check-never-demands-a-click): finished work asks nothing; its quiet places
+  // offer Ask to finish (shared/status.ts finishCheck).
+  for (const b of pendingSends(w).filter(b => !completionCheck(b) && (!w.enable_auto_sends || idleWait(b)))) {
+    items.push({ kind: "send", key: `send:${b.id}`, batchId: b.id, tasks: b.tasks.map(t => t.title), what: sendItems(b.tasks), blocker: sendBlocker(w, b),
       // Say it once: the tasks are rows in Tasks; the send item says only why it waits on you, and its button how many.
       title: w.enable_auto_sends ? capitalize(STALE_REASON) : autoOffLine(b.tasks) });
   }
@@ -531,6 +534,8 @@ export function liveLine(w: Workspace, now = Date.now()): { icon: LiveIcon; text
   if (w.runtimeReason) return { icon: "waiting", text: w.runtimeReason, since: null };
   // Queued work, in the same words as the agent card and Home (shared/status.ts). Repairs you send by hand live in Needs you.
   if (view?.phase === "queued" && (view.kind === "finish" || w.enable_auto_sends)) return { icon: "waiting", text: view.line, since: view.batch.createdAt };
+  const missed = doneNotDeclared(w);
+  if (missed) return { icon: "waiting", text: missed.line, since: missed.at };
   // Say who: the main agent only when it is its own turn (Q96 = A), never for a subagent at work beside an idle main.
   if (w.runtimeBusy) return { icon: "spinner", text: mainWait(w) === "turn" ? "Main agent is working" : "Agents in this workspace are working", since: null };
   // A working task spins only while its recorded agent is running (invariant `a-task-only-says-working-when-its-agent-is`).

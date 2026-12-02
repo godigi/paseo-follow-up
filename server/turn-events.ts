@@ -1,5 +1,7 @@
 import type { Store } from "./store";
-import type { State, Workspace } from "../shared/model";
+import { completionCheck, type State, type Workspace } from "../shared/model";
+import { finalMessage } from "../shared/your-questions";
+import { workItems } from "../shared/message-sender";
 import { holdOnTurnEnd, holdSuperseded, liftHold } from "../shared/status";
 import { applyHistory, extractHistory } from "./discovery";
 import { turnPrompt } from "./inbox-classifier";
@@ -59,6 +61,11 @@ export async function turnEnded(store: Store, agentId: string, outcome: TurnOutc
   const sent = items ? userTexts(items) : [];
   if (sent.length && w.questions.some(q => awaitingSend(q) && sent.some(t => t.includes(answerMarker(q.id)))))
     await store.mutateWorkspace(w.id, current => { if (tracksAgent(current, agentId)) deliveredInChat(current.questions, agentId, sent, new Date().toISOString()); });
+  // A Done check out with this agent: its last reply is the reason shown if the turn ends without Done
+  // (a-settled-done-check-is-not-asked-again). From the tail just read; no read of its own.
+  const check = (x: Workspace) => x.batches.find(b => b.state === "sent" && completionCheck(b) && (b.recipientAgentId ?? x.mainAgentId) === agentId);
+  const reply = items && outcome.kind === "completed" && check(w) ? finalMessage(workItems(items) as Parameters<typeof finalMessage>[0]).trim().slice(0, 500) : "";
+  if (reply) await store.mutateWorkspace(w.id, current => { const b = tracksAgent(current, agentId) ? check(current) : undefined; if (b) b.reply = reply; });
   const interruption = o.interruption;
   if ((outcome.kind === "canceled" || outcome.kind === "failed") && !o.guarded && interruption && w.mainAgentId === agentId) {
     const prompt = items ? turnPrompt(items).message?.text ?? null : null;

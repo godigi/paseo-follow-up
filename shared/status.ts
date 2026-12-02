@@ -96,9 +96,13 @@ export function liftHold(w: Workspace): void { w.hold = null; delete w.interrupt
 export const FINISH_WORD = "Ready to finish";
 export const FINISH_ASK = "ask the main agent to check and declare Done";
 export const FINISH_LINE = `${FINISH_WORD} · ${FINISH_ASK}`;
+/** A Done check the agent answered, on every surface, when it didn't declare Done. */
+export const NOT_DECLARED = "Done not declared";
+/** How often the developer can ask for the same Done check: the retry limit every batch has. */
+export const DONE_ASKS_MAX = 3;
 /** A blocked or unconfirmed batch, in its own words: the Done check is never called a repair. */
 export function stuckLine(b: Batch): string {
-  if (completionCheck(b)) return b.state === "uncertain" ? "Check whether the Done request arrived" : "The Done check didn't go through";
+  if (completionCheck(b)) return b.state === "uncertain" ? "Check whether the Done request arrived" : NOT_DECLARED;
   return b.state === "uncertain" ? "Check whether the message arrived" : "The repairs didn't finish";
 }
 /** "#1" or "#1, #3": the merged PRs whose deploy Follow-up never confirmed. */
@@ -175,10 +179,44 @@ function computeBatchView(w: Workspace, now: number): BatchView | null {
     const why = queuedReason(w, repairs, now);
     return { batch: repairs, kind: "repairs", phase: "queued", recipient: "main", waitingOn: why.waitingOn, line: `${sendItems(repairs.tasks)} queued · ${why.text}` };
   }
-  // The Done check never goes out on its own (it would wake an idle agent for bookkeeping): it waits on you.
+  // The Done check never goes out on its own (it would wake an idle agent for bookkeeping): it waits for your Send, in
+  // a quiet place, never in Needs you (a-done-check-never-demands-a-click).
   const finish = work.find(b => b.state === "pending" && completionCheck(b));
   if (finish) return { batch: finish, kind: "finish", phase: "queued", recipient: "main", waitingOn: "you", line: FINISH_LINE };
   return null;
+}
+
+/** A reason in one line, short enough for a row. */
+const brief = (text: string) => { const line = text.replace(/\s+/g, " ").trim(); return line.length > 160 ? `${line.slice(0, 159).trimEnd()}…` : line; };
+export type NotDeclared = { batchId: string; reason: string; line: string; at: string | null; exhausted: boolean };
+/**
+ * a-settled-done-check-is-not-asked-again: the main agent was asked to check and declare Done, answered, and didn't
+ * declare it; nothing finished has changed since (server/done-check.ts). The reason is its reply, else its result.
+ * Quiet while the workspace's agents work: declare_done may still follow in the same turn.
+ */
+export function doneNotDeclared(w: Workspace): NotDeclared | null {
+  const missed = w.doneUndeclared;
+  if (!missed || !w.enable_tracking || w.archived || w.completion || w.declaration || w.runtimeBusy) return null;
+  const { batchId, reason, at, attempts } = missed;
+  return { batchId, reason, line: reason ? `${NOT_DECLARED} · ${brief(reason)}` : NOT_DECLARED, at, exhausted: attempts >= DONE_ASKS_MAX };
+}
+export type FinishCheck = { state: "ready"; batchId: string; line: string } | ({ state: "not-declared" } & NotDeclared);
+/**
+ * a-done-check-never-demands-a-click: where finished work stands without a Done, for its quiet places (Home's row, the
+ * workspace view's notice, the row menu). It is never a Needs-you item: whatever blocks Done has its own item.
+ */
+export function finishCheck(w: Workspace, now = Date.now()): FinishCheck | null {
+  if (!w.enable_tracking || w.archived || w.completion) return null;
+  const view = batchView(w, now);
+  if (view) return view.kind === "finish" && view.phase === "queued" ? { state: "ready", batchId: view.batch.id, line: view.line } : null;
+  const missed = doneNotDeclared(w);
+  return missed ? { state: "not-declared", ...missed } : null;
+}
+
+/** The batch a Send's reply is about: asking a settled Done check again queues a new one. */
+export function repliedBatch<B extends Pick<Batch, "id" | "tasks" | "askedAgain">>(w: { batches: readonly B[] }, batchId: string): B | undefined {
+  const b = w.batches.find(x => x.id === batchId);
+  return b?.askedAgain ? w.batches.findLast(completionCheck) : b;
 }
 
 /** The panel's agent card: only while an agent really has Follow-up's work, or repairs are lined up for it. */

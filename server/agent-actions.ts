@@ -39,6 +39,8 @@ import { boundDone, newestFirst, pageInput } from "../shared/paged";
 import { boundReply } from "./bounded-reply";
 import { dispatchInputSchema } from "../shared/dispatch";
 import type { DispatchInput, DispatchPlan } from "./dispatch";
+import { askAgain, canAskAgain } from "./done-check";
+import { repliedBatch } from "../shared/status";
 
 type DispatchToolInput = Partial<Omit<DispatchInput, "images">> & { images?: string[]; dry_run?: boolean; planId?: string; confirm?: boolean };
 type DispatchPreview = DispatchPlan;
@@ -122,15 +124,20 @@ export function controlWorkspace(state: State, input: { workspaceId: string; ena
   }
   if (input.retryBatchId) {
     const b = w.batches.find(b => b.id === input.retryBatchId);
-    if (!b || !["blocked", "uncertain"].includes(b.state) || b.movedOn) throw new Error("This batch cannot be retried.");
-    if (b.attempts >= 3) throw new Error("Three delivery attempts were made. Resolve this batch with the main agent.");
-    // The agent's answer stays its record (invariant a-changed-review-updates-never-cancels): a blocked batch is marked
-    // sent again, never rewritten as cancelled. An unconfirmed one never reached an answer, so it is cancelled.
-    if (b.state === "blocked" && b.sentAt) b.movedOn = { at: new Date(now).toISOString(), why: "retried", reason: "Sent again on Retry." };
-    else b.state = "cancelled";
-    // The copy is a new message: it carries none of the old one's outcome marks.
-    const { movedOn: _movedOn, inProgress: _inProgress, ...copy } = b;
-    w.batches.push({ ...copy, ...(recoveryBatch(b) ? { enable_manual_recovery: true } : {}), id: randomUUID(), messageId: randomUUID(), state: "pending", attempts: b.attempts + 1, createdAt: new Date(now).toISOString(), sentAt: null, settledAt: null, result: "", activityAt: null, acknowledgmentError: null });
+    const done = !!b && canAskAgain(w, b);
+    if (!b || !done && (!["blocked", "uncertain"].includes(b.state) || b.movedOn)) throw new Error("This batch cannot be retried.");
+    if (!done && b.attempts >= 3) throw new Error("Three delivery attempts were made. Resolve this batch with the main agent.");
+    // A Done check the agent didn't answer with Done, or answered blocked, is asked again (server/done-check.ts).
+    if (done) askAgain(w, b, now);
+    else {
+      // The agent's answer stays its record (invariant a-changed-review-updates-never-cancels): a blocked batch is marked
+      // sent again, never rewritten as cancelled. An unconfirmed one never reached an answer, so it is cancelled.
+      if (b.state === "blocked" && b.sentAt) b.movedOn = { at: new Date(now).toISOString(), why: "retried", reason: "Sent again on Retry." };
+      else b.state = "cancelled";
+      // The copy is a new message: it carries none of the old one's outcome marks.
+      const { movedOn: _movedOn, inProgress: _inProgress, ...copy } = b;
+      w.batches.push({ ...copy, ...(recoveryBatch(b) ? { enable_manual_recovery: true } : {}), id: randomUUID(), messageId: randomUUID(), state: "pending", attempts: b.attempts + 1, createdAt: new Date(now).toISOString(), sentAt: null, settledAt: null, result: "", activityAt: null, acknowledgmentError: null });
+    }
   }
   const at = new Date(now).toISOString();
   if (input.clearHold || input.retryBatchId && !recoveryBatch(w.batches.find(b => b.id === input.retryBatchId)!)) { w.completion = null; w.declaration = null; w.updatedAt = at; }
@@ -492,11 +499,12 @@ export class AgentActions {
 
   private async sendRepairs(caller: string, args: { workspace: string; batchId?: string }) {
     const w = findWorkspace(await this.d.store.snapshot(), args.workspace);
-    const batchId = args.batchId ?? w.batches.find(b => b.state === "pending" && !recoveryBatch(b))?.id;
+    // Nothing queued: a Done check the agent didn't answer with Done is the developer's Ask again.
+    const batchId = args.batchId ?? w.batches.find(b => b.state === "pending" && !recoveryBatch(b))?.id ?? w.doneUndeclared?.batchId;
     if (!batchId) throw new Error("No repairs are waiting to send in this workspace.");
     const after = await this.d.engine.sendPending(w.id, batchId);
     await this.note(caller, w.mainAgentId, "send_repairs");
-    const b = after.batches.find(b => b.id === batchId);
+    const b = repliedBatch(after, batchId);
     return { workspaceId: w.id, batch: b ? { id: b.id, state: b.state, tasks: b.tasks.length, result: b.result } : null };
   }
 

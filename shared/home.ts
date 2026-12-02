@@ -18,6 +18,7 @@ import { DEFAULT_SORT, sortItems, type SortMode } from "./sort";
 import { messageSender, notificationText, senderLabel, workItems } from "./message-sender";
 import { ANSWER_TIER, type ContextRequest } from "./catch-up";
 import { questionLine, questionsByWorkspace } from "./your-questions";
+import { finishCheck } from "./status";
 
 /**
  * Home (design §3): every workstream in one list, grouped by what it needs from the developer. Pure, so the
@@ -39,7 +40,7 @@ export type Tier = 0 | 1 | 2 | 3;
 export { ANSWER_TIER };
 const TIER: Record<HeadlineKey, Tier> = {
   permission: 0, error: 0, paused: 0, blocked: 0, decision: 0, question: 0,
-  action: 1, repairs: 1, finish: 1, merge: 1, reviewers: 1, review: 1, flagged: 1,
+  action: 1, repairs: 1, merge: 1, reviewers: 1, review: 1, flagged: 1,
   finished: 2, pr_closed: 2, pr_merged: 2,
 };
 export const tierOf = (key: HeadlineKey): Tier => TIER[key];
@@ -416,7 +417,8 @@ export function buildHome(input: { rows: InboxRow[]; tracked: Workspace[]; paseo
     else if (group === "running") out.push(make({ ...base, group: "running", tier: null, icon: "LoaderCircle", tone: "running", word: null, ...agentLine(w, w.mainAgentId, undefined, now, live.text, true), badges: [], pr: prChip(w), at: w.updatedAt, readyToArchive: false }));
     else if (state.status === "done") out.push(make({ ...base, group: "quiet", tier: null, icon: "CircleCheck", tone: "success", word: null, line: w.completion?.summary ?? "Done", badges: [], pr: prChip(w), at: w.completion?.declaredAt ?? w.updatedAt, readyToArchive: true }));
     else if (group === "waiting") out.push(make({ ...base, group: "waiting", tier: null, icon: "Clock", tone: "muted", word: null, ...agentLine(w, w.mainAgentId, undefined, now, live.text, true), badges: badges({ headline: null, workspace: w, items }), pr: prChip(w), at: w.updatedAt, readyToArchive: false }));
-    else out.push(make({ ...base, group: "quiet", tier: null, icon: "Circle", tone: "muted", word: null, line: live.text, badges: [], pr: prChip(w), at: w.updatedAt, readyToArchive: false }));
+    // Finished work without a Done is a quiet row that says where it stands (a-done-check-never-demands-a-click).
+    else out.push(make({ ...base, group: "quiet", tier: null, icon: finishCheck(w, now) ? "ListChecks" : "Circle", tone: "muted", word: null, line: live.text, badges: [], pr: prChip(w), at: w.updatedAt, readyToArchive: false }));
   }
 
   for (const p of paseo.values()) {
@@ -556,7 +558,7 @@ export type BriefPaneModel = {
 const MOVE: Partial<Record<HeadlineKey, string>> = {
   permission: "It's waiting on a permission.", error: "It stopped on an error.", paused: "It's paused until you look.", blocked: "Follow-up is blocked on it.",
   decision: "The agent is blocked on your answer.", question: "The agent is waiting on your answer.", merge: "It's approved and ready to merge.",
-  reviewers: "Its PR has no reviewers yet.", repairs: "Fixes are ready to send.", finish: "Its work is in: ask the main agent to check and declare Done.", review: "It has review feedback.", action: "It needs something only you can do.",
+  reviewers: "Its PR has no reviewers yet.", repairs: "Fixes are ready to send.", review: "It has review feedback.", action: "It needs something only you can do.",
   finished: "It finished and is waiting for your sign-off.", pr_closed: "Its PR closed without merging.", pr_merged: "Its PR merged.",
 };
 const keyOfWord = (word: string | null): HeadlineKey | null => (Object.entries(HEADLINE_WORD).find(([, w]) => w === word)?.[0] as HeadlineKey | undefined) ?? null;

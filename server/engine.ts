@@ -3,7 +3,7 @@ import { taskSchedule } from "../shared/task-trigger";
 import { STOP_WAIT_MS, settleWithin, type Deadline } from "./teardown";
 import { DEVELOPER, type Actor } from "../shared/actor";
 import { randomUUID } from "node:crypto";
-import { completionBlockers, completionCheck, completionGate, revokesDone, type CompletionGate, type Workspace, type State, type Batch, type Task } from "../shared/model";
+import { completionBlockers, completionCheck, completionGate, revokesDone, settledWithoutDone, type CompletionGate, type Workspace, type State, type Batch, type Task } from "../shared/model";
 import { Store } from "./store";
 import { Github } from "./github";
 import { batchPrompt, messageText, tasksFor, isRecovery, needsPrObservations, type TaskWording } from "./tasks";
@@ -22,6 +22,7 @@ import { PASEO_UNREACHABLE, deliveryOf, type NewQueueItem, type QueueItem, type 
 import { recordSnapshot } from "./deployment-anchor";
 import { askRefusal } from "../shared/reopen";
 import { pruneUnsent } from "./batch-archive";
+import { askAgain, canAskAgain, markDeclared, standingDoneCheck } from "./done-check";
 import { holdSuperseded, liftHold } from "../shared/status";
 import { agentAnswered, DEFAULT_MAX_AUTO_SENDS, runningAutoTurns, changedNotGone, conditionId, holdsQueue, inProgressHolds, IN_PROGRESS_MAX_MS, isCapped, MAIN_WAIT, movedOnReason, personHeld, personPart, QUIET_WAIT, readSince, repairWait, sendDecision, settleUnacknowledged, stillApplies, stuckRepair, UNACKNOWLEDGED_MS, type MainWait } from "../shared/send-decision";
 import { isRepair } from "../shared/task-rows";
@@ -690,11 +691,18 @@ export class Engine {
     const current = findWorkspace(await this.store.snapshot(), workspaceId);
     if (!current.enable_tracking || current.archived || this.stopped) throw new Error("Follow-up isn't following this workspace. Turn it back on in Follow-up settings, under Workspace exceptions.");
     if (current.hold) throw new Error(current.hold);
-    if (current.batches.some(b => !isRecovery(b) && holdsQueue(b))) throw new Error("Resolve the outstanding batch before sending another");
-    const batch = current.batches.find(b => b.id === batchId && b.state === "pending");
-    if (!batch) throw new Error("This batch has changed or resolved; refresh the queue");
+    // The developer's Send on a Done check the agent didn't answer with Done (or answered blocked) asks again.
+    const again = current.batches.some(b => b.id === batchId && canAskAgain(current, b));
+    if (current.batches.some(b => !isRecovery(b) && holdsQueue(b) && !(again && b.id === batchId))) throw new Error("Resolve the outstanding batch before sending another");
+    if (!again && !current.batches.some(b => b.id === batchId && b.state === "pending")) throw new Error("This batch has changed or resolved; refresh the queue");
     if (current.goneAgent?.agentId === current.mainAgentId) throw new Error(GONE_REASON);
-    return this.dispatch(workspaceId, batchId, false);
+    if (!again) return this.dispatch(workspaceId, batchId, false);
+    const queued = await this.store.mutateWorkspace(workspaceId, w => {
+      const b = w.batches.find(b => b.id === batchId);
+      if (!b || !canAskAgain(w, b)) throw new Error("This batch has changed or resolved; refresh the queue");
+      return askAgain(w, b, this.now()).id;
+    });
+    return this.dispatch(workspaceId, queued, false);
   }
   /** Puts a pending repair batch on the queue (once). The sender sends it when its agent is idle. */
   private async dispatch(workspaceId: string, batchId: string, automatic: boolean): Promise<Workspace> {
@@ -872,9 +880,17 @@ export class Engine {
     // A human-only outcome isn't a delivery that awaits GitHub: its still-open conditions are held as "person" at once.
     // An in-progress answer holds its unchanged conditions while the agent's work runs (inProgressHolds), then they go
     // out again like any unacknowledged condition, toward the same cap.
-    const delivered = new Set(w.batches.filter(b => ["sending", "sent", "completed", "blocked", "uncertain"].includes(b.state) && !(b.state === "completed" && (b.unacknowledged || b.humanOnly || b.inProgress && !inProgressHolds(w, b, this.now()))))
+    // A settled Done check stays delivered however it ended, until the developer asks again
+    // (a-settled-done-check-is-not-asked-again): only a change in what was finished makes a new condition.
+    const reopens = (b: Batch) => completionCheck(b) ? !!b.askedAgain : b.state === "completed" && (b.unacknowledged || b.humanOnly || b.inProgress && !inProgressHolds(w, b, this.now()));
+    const delivered = new Set(w.batches.filter(b => ["sending", "sent", "completed", "blocked", "uncertain"].includes(b.state) && !reopens(b))
       .flatMap(b => b.tasks.filter(t => b.state !== "completed" || b.inProgress || !isRepair(t) || !readSince(w, t, b.settledAt)).map(conditionId)));
     const open = tasks.filter(t => !delivered.has(conditionId(t)));
+    // Which settled Done check stands for the finished work the workspace shows now, whatever the agent is doing.
+    const asked = w.batches.some(settledWithoutDone)
+      ? tasks.find(t => t.kind === "completion") ?? tasksFor({ ...w, runtimeBusy: false }, this.now(), this.wording).find(t => t.kind === "completion") : undefined;
+    const undeclared = standingDoneCheck(w, asked);
+    if (JSON.stringify(w.doneUndeclared ?? null) !== JSON.stringify(undeclared)) w.doneUndeclared = undeclared;
     // One rule for every task in a message (Q49): a task the developer keeps for themselves, or a condition that went
     // out NO_PROGRESS_CAP times unchanged, stays out of it; only that task waits, the rest go out.
     const manual = new Set(w.manualTasks ?? []);
@@ -967,6 +983,8 @@ export class Engine {
       // in_progress: the agent (or its own subagent) is already on it. Not a failure and not finished: the batch settles
       // completed and its unchanged conditions wait for that work (inProgressHolds), never sent again meanwhile.
       b.state = humanOnly || outcome === "in_progress" ? "completed" : outcome; b.result = result; b.acknowledgmentError = null; b.settledAt = new Date(this.now()).toISOString();
+      // Acknowledging a Done check isn't declaring Done: it stands undeclared until declare_done (server/done-check.ts).
+      if (completionCheck(b) && outcome === "completed") b.undeclared = true;
       if (humanOnly) b.humanOnly = true; else delete b.humanOnly;
       // The person part is this answer's: a later answer without one says nothing waits on a person any more.
       // An in_progress answer that names none carries the last one over: "already on it" isn't "nothing waits on a person".
@@ -1066,6 +1084,8 @@ function settleDoneChecks(w: Workspace, now: number): void {
     const sent = b.state !== "pending";
     b.state = sent ? "completed" : "cancelled"; b.result = "The main agent declared Done."; if (sent) b.settledAt = new Date(now).toISOString();
   }
+  markDeclared(w);
+  if (w.doneUndeclared) w.doneUndeclared = null;
 }
 /** Records a stored declaration as Done; the Done check it answers is no longer needed. */
 function acceptDeclaration(w: Workspace, gate: CompletionGate, now: number): void {

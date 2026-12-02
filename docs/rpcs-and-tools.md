@@ -108,7 +108,7 @@ the developer's; it never clears a Needs-you flag and never passes the Overseer'
 | `workspace_cards`, `card_action` | `follow.cards`, `follow.card-act` | read / planned: what agents show in a workspace's view, and its ⋯ menu ([cards.md](cards.md)) |
 | `add_reviewers` | `follow.request-reviewers` | planned |
 | `merge`, `enable_merge_when_ready`, `disable_merge_when_ready` | `follow.prepare-pr-action`, `follow.confirm-pr-action` | planned |
-| `send_repairs` | `follow.send` | write |
+| `send_repairs` | `follow.send` | write. Also Ask to finish and Ask again on a Done check ([workspaces.md](workspaces.md#a-done-check-that-settles-without-done)) |
 | `set_auto_send`, `clear_hold`, `retry_batch` | `follow.control` | write. `set_auto_send` with `task` is the task sheet's Auto-send switch (`taskAuto`); `retry_batch` with `task` is a capped task's Retry (`retryTask`). |
 | `snooze_workspace` | `follow.control` (`snooze`) | planned; Later and Bring back now on a workspace-only Needs-you row |
 | `make_main_agent` | `follow.control` (`mainAgentId`) | planned; claim rules in `checkMainClaim` |

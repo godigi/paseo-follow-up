@@ -1,0 +1,50 @@
+import { randomUUID } from "node:crypto";
+import { completionCheck, settledWithoutDone, type Batch, type Task, type Workspace } from "../shared/model";
+import { conditionId } from "../shared/send-decision";
+import { DONE_ASKS_MAX } from "../shared/status";
+
+/**
+ * The Done check's writes after it settled (a-settled-done-check-is-not-asked-again). An agent that was asked to check
+ * and declare Done and didn't declare it has answered: the same check isn't queued again until what was finished changes
+ * (the completion task's fingerprint) or the developer asks again. What surfaces say about it is shared/status.ts.
+ */
+
+/**
+ * The settled Done check that still stands: the newest one the agent was asked and didn't answer with Done, for the
+ * finished work the workspace shows now (`check`, its completion task; none while there's new work).
+ */
+export function standingDoneCheck(w: Pick<Workspace, "batches">, check: Task | undefined): Workspace["doneUndeclared"] {
+  if (!check) return null;
+  const id = conditionId(check);
+  const b = w.batches.findLast(b => settledWithoutDone(b) && !b.askedAgain && b.tasks.some(t => conditionId(t) === id));
+  // What surfaces read goes on the workspace itself: the batch is history, which list copies cut (shared/history.ts).
+  return b ? { batchId: b.id, reason: b.reply || b.result, at: b.settledAt, attempts: b.attempts } : null;
+}
+
+/** Done was declared: every settled Done check is answered, so a Done taken back later never reads as not declared. */
+export function markDeclared(w: Pick<Workspace, "batches">): void {
+  for (const b of w.batches) if (settledWithoutDone(b)) b.undeclared = false;
+}
+
+/** Whether the developer can ask for this Done check again: it stands undeclared, or the agent answered it blocked. */
+export const canAskAgain = (w: Pick<Workspace, "completion" | "doneUndeclared">, b: Batch): boolean =>
+  completionCheck(b) && !w.completion && !b.askedAgain && (b.id === w.doneUndeclared?.batchId || b.state === "blocked" && !b.movedOn);
+
+/**
+ * The developer's Ask again (or Retry): the settled check is marked asked again, keeping the agent's answer as its
+ * record, and a new one is queued. Returns the queued check, which still only goes out on a Send.
+ */
+export function askAgain(w: Workspace, b: Batch, now: number): Batch {
+  if (b.attempts >= DONE_ASKS_MAX) throw new Error("The main agent was asked three times. Talk to it in its chat.");
+  const at = new Date(now).toISOString();
+  b.askedAgain = true;
+  // A blocked answer stays the check's record and leaves Needs you, as any retried batch does.
+  if (b.state === "blocked") b.movedOn = { at, why: "retried", reason: "Asked again." };
+  w.doneUndeclared = null; w.completion = null; w.declaration = null;
+  // What's finished changed meanwhile and its own check is already queued: that one is the ask.
+  const queued = w.batches.find(x => x.state === "pending" && completionCheck(x));
+  if (queued) return queued;
+  const next: Batch = { id: randomUUID(), messageId: randomUUID(), tasks: b.tasks, state: "pending", attempts: b.attempts + 1, createdAt: at, sentAt: null, settledAt: null, result: "", recipientAgentId: null, contextPath: null, activityAt: null, acknowledgmentError: null, recoveryHandoffs: [] };
+  w.batches.push(next);
+  return next;
+}

@@ -323,7 +323,8 @@ Messages card and its preview); the PR and question sheets open once the read la
 (the app just started), `PanelSkeleton` draws the view's shape in rows: the header, the agent card, the PR card.
 
 The head spans every column; nothing is centred in a max-width box. In one column the order is Shipped, Needs you, the
-agent card, Messages to the agent, Your questions, what agents show (cards; [cards](cards.md#in-the-view)), the shipped history, Pull requests, Agent's tasks, Activity, then
+Ready to finish notice (finished work without a Done: `client/finish-notice.tsx`, never amber; in more columns it sits
+over the agent card), the agent card, Messages to the agent, Your questions, what agents show (cards; [cards](cards.md#in-the-view)), the shipped history, Pull requests, Agent's tasks, Activity, then
 Spec, agent and recovery. In more columns the left column (the wide one in two) holds Shipped, the agent card, Messages
 and the history; Needs you, Your questions, Pull requests and Agent's tasks take the next. While anything waits on the
 developer, Needs you takes the left column under Shipped instead and the agent card, Messages and the history move to
@@ -433,8 +434,8 @@ panel-sections-fold):
   fold wins.
 - **Adding a section**: give its card `fold={{ id }}` with a new `PANEL_FOLDS` id, or an exemption with a reason in
   `tests/panel-folds.test.ts`, which fails on any element the panel lays out without one, and on any `Card` without
-  a fold that isn't an error or empty state. Exempt today: the Shipped notice and the shipped
-  history fold.
+  a fold that isn't an error or empty state. Exempt today: the Shipped notice, the Ready to finish notice and the
+  shipped history fold.
 
 ## Section search
 

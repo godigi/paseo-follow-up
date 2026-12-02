@@ -2,7 +2,8 @@ import { allQuestions } from "../shared/outside-run";
 import { PagedRows } from "./paged-list";
 import { LinkWorkspaceProvider, openLinkQuietly } from "./open-link";
 import { sendButton } from "../shared/send-words";
-import { FINISH_ASK } from "../shared/status";
+import { FINISH_ASK, repliedBatch } from "../shared/status";
+import { completionCheck } from "../shared/model";
 import { View, type StyleProp, type ViewStyle } from "react-native";
 import { Pressable, Text } from "./text";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
@@ -47,7 +48,7 @@ function glyph(item: NeedItem, colors: Colors): { name: string; color: string } 
     case "decision": return { name: "MessageCircleQuestion", color: colors.statusWarning };
     case "question": return { name: item.state === "stopped" ? "CirclePause" : "MessageCircleQuestion", color: colors.statusWarning };
     case "answer": return item.waiting ? { name: item.waiting === "in-chat" ? "MessageSquareText" : "Copy", color: colors.statusWarning } : { name: "TriangleAlert", color: colors.statusWarning };
-    case "send": return { name: item.finish ? "ListChecks" : "Send", color: colors.statusWarning };
+    case "send": return { name: "Send", color: colors.statusWarning };
     case "merge": return { name: "GitMerge", color: colors.statusSuccess };
     case "reviewers": return { name: "UserPlus", color: colors.foregroundMuted };
   }
@@ -59,6 +60,14 @@ export type NeedActions = {
   openQuestion?: (questionId: string) => void;
   after?: () => void;
 };
+
+/** What a Send did, in one toast: delivery can be deferred or unconfirmed without an error. */
+export function toastSent(toast: ReturnType<typeof useToast>, b: { state: string; result: string } | undefined): void {
+  if (!b || ["sent", "sending", "completed"].includes(b.state)) toast.show("Sent to the main agent", { variant: "success" });
+  else if (b.state === "uncertain") toast.show("Delivery wasn't confirmed. Check the agent before retrying.", { variant: "warning" });
+  else if (b.state === "pending") toast.show("Queued. It goes out when the agent is free.", { variant: "info" });
+  else toast.error(b.result || "The message couldn't be sent.");
+}
 
 /** The developer's queue: one row per decision, each with its single action inline. `rows`: the block's rows (no questions); default every item. */
 export function NeedsYouList({ workspace: w, theme, compact, actions, now = Date.now(), flush = false, rows, untitled }: { workspace: Workspace; theme: Theme; compact: boolean; actions: NeedActions; now?: number; flush?: boolean; rows?: readonly NeedItem[]; /** say-it-once: rows whose title the headline above already says; they keep their controls. */ untitled?: ReadonlySet<string> }) {
@@ -72,14 +81,8 @@ export function NeedsYouList({ workspace: w, theme, compact, actions, now = Date
   const resume = useMutation({ mutationFn: () => control({ workspaceId: w.id, clearHold: true }), onSuccess: () => { toast.show("Follow-up resumed", { variant: "success" }); refresh(); actions.after?.(); }, onError: fail });
   const retry = useMutation({ mutationFn: (batchId: string) => control({ workspaceId: w.id, retryBatchId: batchId }), onSuccess: () => { toast.show("Queued again"); refresh(); actions.after?.(); }, onError: fail });
   const retryTask = useMutation({ mutationFn: (taskKey: string) => control({ workspaceId: w.id, retryTask: taskKey }), onSuccess: () => { toast.show("Queued for the next message"); refresh(); actions.after?.(); }, onError: fail });
-  // Say what actually happened to the batch: delivery can be deferred or unconfirmed without an error.
   const deliver = useMutation({ mutationFn: (batchId: string) => send({ workspaceId: w.id, batchId }), onSuccess: (result, batchId) => {
-    const b = result.batches.find(x => x.id === batchId);
-    if (!b || ["sent", "sending", "completed"].includes(b.state)) toast.show("Sent to the main agent", { variant: "success" });
-    else if (b.state === "uncertain") toast.show("Delivery wasn't confirmed. Check the agent before retrying.", { variant: "warning" });
-    else if (b.state === "pending") toast.show("Queued. It goes out when the agent is free.", { variant: "info" });
-    else toast.error(b.result || "The message couldn't be sent.");
-    refresh(); actions.after?.();
+    toastSent(toast, repliedBatch(result, batchId)); refresh(); actions.after?.();
   }, onError: fail });
   // A waiting answer (copied or put in the agent's chat) is already decided: Send delivers the recorded pick and note
   // in one click, then reads like any other Send (sent, queued for the agent, or unconfirmed).
@@ -117,13 +120,16 @@ export function NeedsYouList({ workspace: w, theme, compact, actions, now = Date
   if (!items.length) return null;
   const busy = resume.isPending || retry.isPending || retryTask.isPending || deliver.isPending || sendAnswer.isPending || resendAnswer.isPending || queueAct.isPending || inspect.isPending;
   const openMain = actions.openAgent ? () => actions.openAgent!(w.mainAgentId) : undefined;
+  const blockedCheck = (batchId: string) => w.batches.some(b => b.id === batchId && completionCheck(b) && b.state === "blocked");
   const action = (item: NeedItem) => {
     switch (item.kind) {
       case "hold": return <Button theme={theme} compact={compact} kind="primary" icon="Play" title="Resume follow-up" loading={resume.isPending} disabled={busy} onPress={() => resume.mutate()} />;
       case "retry": return item.exhausted
         ? openMain && <Button theme={theme} compact={compact} icon="MessageSquare" title="Open main agent" onPress={openMain} />
         : <>
-          <Button theme={theme} compact={compact} icon="RotateCcw" title="Retry" accessibilityLabel="Queue the message again" loading={retry.isPending} disabled={busy} onPress={() => retry.mutate(item.batchId)} />
+          {/* A Done check the agent answered blocked never goes out on its own, so asking again sends it. */}
+          {blockedCheck(item.batchId) ? <Button theme={theme} compact={compact} icon="RotateCcw" title="Ask again" accessibilityLabel={`Ask again: ${FINISH_ASK}`} loading={deliver.isPending} disabled={busy} onPress={() => deliver.mutate(item.batchId)} />
+            : <Button theme={theme} compact={compact} icon="RotateCcw" title="Retry" accessibilityLabel="Queue the message again" loading={retry.isPending} disabled={busy} onPress={() => retry.mutate(item.batchId)} />}
           {openMain && <Button theme={theme} compact={compact} kind="ghost" icon="MessageSquare" title="Open agent" accessibilityLabel="Open main agent" onPress={openMain} />}
         </>;
       case "capped": return <>
@@ -157,7 +163,7 @@ export function NeedsYouList({ workspace: w, theme, compact, actions, now = Date
           <Button theme={theme} compact={compact} kind="primary" icon="RotateCcw" title="Retry" accessibilityLabel={`Send your ${item.questionId} answer again`} loading={resendAnswer.isPending} disabled={busy} onPress={() => resendAnswer.mutate(item.questionId)} />
           {actions.openAgent && <Button theme={theme} compact={compact} kind="ghost" icon="MessageSquare" title="Open agent" accessibilityLabel={`Open the agent's chat to check for your ${item.questionId} answer`} onPress={() => { const q = allQuestions(w).find(x => x.id === item.questionId); actions.openAgent!(q?.askedBy ?? w.mainAgentId); }} />}
         </>;
-      case "send": return <Button theme={theme} compact={compact} kind="primary" icon="Send" title={item.finish ? "Ask to finish" : sendButton(item.what)} accessibilityLabel={item.finish ? `Ask to finish: ${FINISH_ASK}` : `Send ${item.what} to ${agentName(w)}`} accessibilityHint={item.blocker ?? undefined} loading={deliver.isPending} disabled={busy || !!item.blocker} onPress={() => deliver.mutate(item.batchId)} />;
+      case "send": return <Button theme={theme} compact={compact} kind="primary" icon="Send" title={sendButton(item.what)} accessibilityLabel={`Send ${item.what} to ${agentName(w)}`} accessibilityHint={item.blocker ?? undefined} loading={deliver.isPending} disabled={busy || !!item.blocker} onPress={() => deliver.mutate(item.batchId)} />;
       // One click merges what the button names (a-click-on-merge-merges); the sheet's confirm only when the scope can't be known.
       case "merge": return mergeControl(item.prKey, { theme, compact, fallback: actions.openPr ? () => actions.openPr!(item.prKey, "merge") : undefined }).button;
       // One click asks the people the row names (a-click-on-add-reviewers-asks); the sheet's picker only when nobody is set.

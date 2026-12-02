@@ -7,6 +7,8 @@ import { shortRefs } from "./attention";
 import { isGithubFlow, prRefs } from "./pr-actions";
 import { answerLabel, answerStatus, closedLine } from "./questions";
 import { runActivity } from "./outside-run";
+import { settledWithoutDone } from "./model";
+import { NOT_DECLARED } from "./status";
 
 export type ActivityTone = "merged" | "success" | "warning" | "danger" | "muted";
 export type Activity = { key: string; at: string; icon: string; tone: ActivityTone; text: string; detail: string | null; took: string | null };
@@ -52,6 +54,8 @@ export function activity(w: Workspace): Activity[] {
     // The detail is the agent's own words; Follow-up's own reason would only repeat the title (gone keeps it: it names
     // what ended, "#270 merged").
     else if (b.movedOn) rows.push({ key: `stopped:${b.id}`, at: b.settledAt ?? b.movedOn.at, icon: b.movedOn.why === "gone" ? "CircleSlash" : "RefreshCw", tone: "muted", text: b.movedOn.why === "changed" ? `${changedOnGithub(b, w)} · ${sentAgain(b, w) ? "sent again with what's new" : "the next message says what's new"}` : b.movedOn.why === "gone" ? `${n} no longer needed` : `${n} sent again`, detail: b.result && (b.movedOn.why === "gone" || b.result !== b.movedOn.reason) ? b.result : null, took: b.settledAt ? duration(b.sentAt, b.settledAt) : null });
+    // A Done check settled without Done isn't finished work (a-settled-done-check-is-not-asked-again).
+    else if (b.settledAt && settledWithoutDone(b)) rows.push({ key: `done:${b.id}`, at: b.settledAt, icon: "ListChecks", tone: "muted", text: NOT_DECLARED, detail: b.reply || b.result || null, took: null });
     else if (b.settledAt && b.state === "completed") rows.push({ key: `done:${b.id}`, at: b.settledAt, icon: "Wrench", tone: "success", text: `Main agent finished ${n}`, detail: b.result || null, took: duration(b.sentAt, b.settledAt) });
     else if (b.settledAt && ["blocked", "cancelled"].includes(b.state)) rows.push({ key: `stopped:${b.id}`, at: b.settledAt, icon: "OctagonAlert", tone: b.state === "blocked" ? "danger" : "muted", text: b.state === "blocked" ? `${n} didn't finish` : `${n} cancelled`, detail: b.result || null, took: duration(b.sentAt, b.settledAt) });
   }

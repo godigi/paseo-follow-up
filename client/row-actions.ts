@@ -15,6 +15,7 @@ import { confirmRemoval, dropRemoval, hideNow } from "./pending-removals";
 import { cardRemoval } from "../shared/optimistic-removals";
 import type { HomeSources } from "./home-data";
 import { textNow } from "./i18n";
+import { repliedBatch } from "../shared/status";
 
 /** What the surface showing the menu does for the moves that leave the list (open, answer, ask). */
 export type RowMenuHost = {
@@ -89,7 +90,7 @@ export function useRowMenu(host: RowMenuHost) {
         case "answer": return runAction({ label: "Answer", run: async () => openQuestion(s, arg), success: null });
         case "send_repairs": return runAction({ label: "Send repairs", run: async () => { const r = await send({ workspaceId, batchId: arg }); after(); return r; },
           success: r => {
-            const b = r.batches.find(x => x.id === arg);
+            const b = repliedBatch(r, arg);
             if (!b || ["sent", "sending", "completed"].includes(b.state)) return "Sent to the main agent";
             if (b.state === "pending") return "Queued. It goes out when the agent is free.";
             if (b.state === "uncertain") return "Delivery wasn't confirmed. Check the agent before retrying.";

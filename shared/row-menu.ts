@@ -1,6 +1,9 @@
 import type { NeedItem } from "./attention";
 import type { Workstream } from "./home";
 import type { ListWorkspace as Workspace } from "./list";
+import { askBlocker } from "./attention";
+import { completionCheck } from "./model";
+import { finishCheck } from "./status";
 import { english, type TextKey, type Tr } from "./i18n";
 
 /**
@@ -138,7 +141,7 @@ export type RowMenuInput = {
   /** The clock, for the Later choices (default now). */
   now?: Date;
   /** The tracked workspace, when Follow-up follows it. */
-  w?: Pick<Workspace, "id" | "mainAgentId" | "enable_tracking" | "prs"> | null;
+  w?: Workspace | null;
   /** needsYou(w): what Answer, Send, Retry and Resume read. */
   needs?: readonly NeedItem[];
   /** Paseo's current branch for the workspace. */
@@ -204,12 +207,19 @@ export function rowMenu(input: RowMenuInput): RowMenuSection[] {
 
   // 3. What Follow-up itself is stuck on, only when it applies.
   const send = needs.find(i => i.kind === "send" && !i.blocker);
-  const retry = needs.find(i => i.kind === "retry" && !i.exhausted);
+  // Finished work without a Done asks from here and the workspace view (a-done-check-never-demands-a-click); a Done
+  // check the agent answered blocked is asked again by sending it, like one it left undeclared.
+  const stuck = needs.find(i => i.kind === "retry" && !i.exhausted);
+  const done = w ? finishCheck(w, now.getTime()) : null;
+  const blockedCheck = w && stuck?.kind === "retry" ? w.batches.find(b => b.id === stuck.batchId && completionCheck(b) && b.state === "blocked") : undefined;
+  const ask = blockedCheck?.id ?? (done && !(done.state === "not-declared" && done.exhausted) && !askBlocker(w!, done.batchId) ? done.batchId : undefined);
+  const retry = blockedCheck ? undefined : stuck;
   const hold = needs.some(i => i.kind === "hold");
   add("fix", w ? [
     hold && { key: "clear_hold", action: "clear_hold", label: "Resume follow-up", icon: "Play" },
     send?.kind === "send" && { key: `send_repairs:${send.batchId}`, action: "send_repairs", label: `Send ${send.what}`, icon: "Send", arg: send.batchId },
     retry?.kind === "retry" && { key: `retry_batch:${retry.batchId}`, action: "retry_batch", label: "Retry", icon: "RotateCcw", arg: retry.batchId },
+    !!ask && { key: `send_repairs:${ask}`, action: "send_repairs", label: blockedCheck || done?.state === "not-declared" ? "Ask again to finish" : "Ask to finish", icon: "ListChecks", arg: ask },
   ] : []);
 
   // 4. Go somewhere.

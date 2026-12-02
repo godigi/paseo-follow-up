@@ -49,8 +49,7 @@ async function blockedBy(f: Awaited<ReturnType<typeof fixture>>, result = STALE,
   f.advance(1_000);
   return sent.id;
 }
-/** Needs you without the Done check, which rightly appears once every PR has merged. */
-const kinds = (w: Workspace, now: number) => needsYou(w, now).filter(i => !(i.kind === "send" && i.finish)).map(i => i.kind);
+const kinds = (w: Workspace, now: number) => needsYou(w, now).map(i => i.kind);
 
 test("a blocked review batch leaves Needs you once its PR merges (no hand edit)", async t => {
   const f = await fixture(t, reviewed());

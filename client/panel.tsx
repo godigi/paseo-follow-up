@@ -32,7 +32,7 @@ import { recentMainChange } from "../shared/home";
 import { followUpObligations, recoveryBatch } from "../shared/follow-up";
 import { settledForDisplay } from "../shared/presentation";
 import { ago, needsYou } from "../shared/attention";
-import { unconfirmedNote } from "../shared/status";
+import { unconfirmedNote, finishCheck } from "../shared/status";
 import { Button, Card, CardRow, FoldRow, IconButton, errorText, text, useNow, type Theme } from "./kit";
 import { VersionMark } from "./updates";
 import { Reveal, Skeleton } from "./motion";
@@ -48,6 +48,7 @@ import type { LiveStore } from "./live";
 import { StacksCard } from "./stacks";
 import { TasksCard } from "./tasks";
 import { MessagesCard } from "./messages";
+import { FinishNotice } from "./finish-notice";
 import { PrSheet } from "./pr-sheet";
 import { ActivityCard, QuestionSheet } from "./questions";
 import type { Question } from "../shared/questions";
@@ -533,6 +534,8 @@ function WorkspaceViewBody({ theme, layout, workspace: w, navigation, loadError,
   // one-card-never-takes-the-view-down (invariant 189): a card that throws while drawing becomes one line; the rest stays.
   const guard = (name: string, node: ReactNode): ReactNode => node ? <CardBoundary key={name} theme={theme} compact={compact} name={name} resetKey={w.updatedAt}>{node}</CardBoundary> : node;
   const shipped = guard("shipped", <ShippedCard workspace={w} theme={theme} compact={compact} now={now} />);
+  // Finished work without a Done: a quiet notice under Needs you, never in it (a-done-check-never-demands-a-click).
+  const finish = finishCheck(w, now) ? guard("finish", <FinishNotice workspace={w} theme={theme} compact={compact} now={now} openAgent={openAgent} />) : null;
   // The agent card: every agent's line, the Chat section and the reply box (the side panel draws none; a phone's Home docks it).
   const agentCard = guard("agent", <AgentCard workspace={w} inbox={inbox} theme={theme} compact={compact} steps={lay.steps} now={now} place={place} openAgent={openAgent} onSent={onSent} reply={place !== "panel" && !dock} />);
   const needs = guard("needs", <NeedsYouBlock workspace={w} theme={theme} compact={compact} now={now} brief={ask?.brief ?? null} briefCard={ask?.card ?? null} permissions={permissions} actions={{ openAgent, openPr: (key, intent) => setSheet({ key, intent }), openQuestion: setQuestion }} fold />);
@@ -575,14 +578,14 @@ function WorkspaceViewBody({ theme, layout, workspace: w, navigation, loadError,
   const agentCol = waiting ? 1 : 0;
   const cards: PanelCard[] = [
     { key: "shipped", node: shipped, column: 0 }, ...(waiting ? [{ key: "needs", node: needs, column: 0 }, { key: "pointed", node: pointedCards, column: 0 }] : []),
-    { key: "agent", node: agentCard, column: agentCol }, { key: "messages", node: messages, column: agentCol }, { key: "history", node: history, column: agentCol },
+    { key: "finish", node: finish, column: agentCol }, { key: "agent", node: agentCard, column: agentCol }, { key: "messages", node: messages, column: agentCol }, { key: "history", node: history, column: agentCol },
     ...(waiting ? [] : [{ key: "needs", node: needs, column: right }, { key: "pointed", node: pointedCards, column: right }]), { key: "questions", node: questions, column: right }, { key: "stacks", node: stacks, column: right },
     { key: "tasks", node: tasks, column: right },
     // Each card its own slot in the pool (the shorter column); in one column they read together after Your questions.
     ...(multi ? shown.others.map(x => ({ key: `card:${x.id}`, node: guard(`card:${x.id}`, x.node) })) : [{ key: "shown", node: shownCards }]),
     { key: "log", node: log }, { key: "extras", node: extras },
   ].filter(x => !!x.node);
-  const one = <>{shipped}{needs}{pointedCards}{agentCard}{messages}{questions}{shownCards}{history}{stacks}{tasks}{log}{extras}</>;
+  const one = <>{shipped}{needs}{pointedCards}{finish}{agentCard}{messages}{questions}{shownCards}{history}{stacks}{tasks}{log}{extras}</>;
   return <View testID={`follow-up-view-${place}`} onLayout={event => setWidth(event.nativeEvent.layout.width)} style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
     {/* Agent rows peek at their agent's turn on hover (client/turn-view.tsx), where Chat section starts folded. */}
     <PeekHost where={place === "panel" ? "panel" : "main"} theme={theme} compact={compact} openAgent={openAgent} names={agentName} enabled={place === "panel"}>
