@@ -349,7 +349,7 @@ function MainChangeNotice({ workspace: w, theme, compact }: { workspace: Workspa
   const from = useAgentTitle(change?.from ?? ""); const to = useAgentTitle(change?.to ?? "");
   const control = useRpc(controlRpc); const cache = useQueryClient(); const toast = useToast();
   const undo = useMutation({
-    mutationFn: () => control({ workspaceId: w.id, mainAgentId: change!.from }),
+    mutationFn: () => control({ workspaceId: w.id, mainAgentId: change!.from, mainGeneration: w.mainGeneration ?? 0 }),
     onSuccess: () => { void cache.invalidateQueries({ queryKey: workspaceKey(w.id) }); void cache.invalidateQueries({ queryKey: overviewKey }); toast.show(`${from} is the main agent again`, { variant: "success" }); },
     onError: (e: Error) => toast.error(errorText(e)),
   });

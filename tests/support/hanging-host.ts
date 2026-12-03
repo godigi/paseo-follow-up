@@ -20,7 +20,9 @@ import { harnessEnv } from "../../scripts/harness-env.mjs";
  * the worker closed on the black hole, hung CLIs that are gone), so a reply that only came because one fired can be
  * told apart from one that never waited (tests/support/ack-ratchet.ts).
  *
- * Call `hangingHost()` before anything imports index.server.ts or server/daemon.ts: both read PASEO_HOME at import.
+ * Call `hangingHost()` before anything imports index.server.ts or server/daemon.ts: both read PASEO_HOME at import. A
+ * test file that imported one first (a static import is enough) would run the real worker on the host's real Paseo
+ * home, so hangingHost refuses before any worker can start (`a-test-worker-never-runs-on-the-real-home`).
  */
 export const HUNG_TOOLS = ["gh", "gt", "mcpproxy", "claude", "codex", "paseo", "npm", "npx"];
 export type Registered = { name: string; input: { parseAsync(value: unknown): Promise<unknown> }; run: (input: unknown, context: { paseo: unknown }) => unknown };
@@ -72,6 +74,9 @@ export async function hangingHost(): Promise<HangingHost> {
   // every daemon call would fail at once instead of hanging on the socket.
   (globalThis as { require?: NodeJS.Require }).require ??= createRequire(import.meta.url);
   const paseo = env.PASEO_HOME;
+  // server/daemon.ts fixed its home when it was first imported: that must be this one.
+  const { paseoHome } = await import("../../server/daemon");
+  if (paseoHome !== paseo) { blackhole.close(); throw new Error(`hangingHost: server/daemon was imported before the test host existed, so its worker would use ${paseoHome}. Import server modules dynamically, after hangingHost().`); }
   await mkdir(join(paseo, "plugin-data", "follow-up"), { recursive: true, mode: 0o700 });
   await writeFile(join(paseo, "config.json"), JSON.stringify({ daemon: { listen: `127.0.0.1:${port}` } }));
   return {

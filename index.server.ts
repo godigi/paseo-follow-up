@@ -67,6 +67,9 @@ import { mcpSource } from "./server/mcp-source";
 import * as agentText from "./shared/agent-text.mjs";
 import { excludeStack } from "./server/exclusions";
 import { applyDiscovery, mainWorkDue, markMainWork } from "./server/discovery";
+import { MainHandoff } from "./server/handoff";
+import { handoffTools } from "./server/handoff-tools";
+import { pendingCandidate } from "./shared/handoff";
 import { lifecycleOnly, recoveryBatch } from "./shared/follow-up";
 import { Deployments } from "./server/deployments";
 import { AgentHooks } from "./server/agent-hooks";
@@ -221,6 +224,8 @@ export default function contribute(server: PluginServerContext) {
     await store.mutate(state => { markMainWork(state, agentId); });
   };
   const store = new Store(directory, 1_000);
+  // Hand off main (server/handoff.ts), built below once the queue and the facts it reads exist.
+  let handoff: MainHandoff | null = null;
   const onboarding = new OnboardingStore(directory);
   // PR workflow (Graphite or plain GitHub) per repository; scopes.json carries each agent's so its instructions match.
   const prWorkflow = new PrWorkflowStore(directory);
@@ -234,7 +239,7 @@ export default function contribute(server: PluginServerContext) {
   // path writes here, so one check covers them all; tests/stale-brief.test.ts).
   // Not awaited: onChanged runs inside the store's write queue, and resolving a brief can write the store again
   // (settled), which would wait on this very queue forever (harness 2026-11-11: follow.answer-question timed out).
-  store.onChanged = async state => { await writeScopes(state); void inbox.questionsChanged(state.workspaces).catch(() => undefined); feeds.workspaces(); };
+  store.onChanged = async state => { await writeScopes(state); void inbox.questionsChanged(state.workspaces).catch(() => undefined); void handoff?.observe(state).catch(() => undefined); feeds.workspaces(); };
   const agentHooks = new AgentHooks(directory, clientEntry());
   // Whether Codex runs Follow-up's hooks (it skips one the developer hasn't reviewed in its /hooks): asked when a Codex
   // agent's turn starts, never at start-up (a-hook-codex-doesnt-run-falls-back).
@@ -437,11 +442,30 @@ export default function contribute(server: PluginServerContext) {
   // Pasted images (every-agent-field-takes-images): files under images/, refs on the queue item and the dispatch record.
   const imageStore = new ImageStore(directory);
   trustHarnessImageProviders(directory);
-  const queue = new MessageQueue(directory, { deliverTo: (target, text, messageId, by, images) => gateway.deliverTo(target, text, messageId, by, images), arrived: (agentId, messageId, since, marker) => gateway.arrivedMessage(agentId, messageId, since, marker), probe: () => gateway.probe() }, { health: writeHealth, images: imageStore });
+  const queue = new MessageQueue(directory, { deliverTo: (target, text, messageId, by, images, queued) => gateway.deliverTo(target, text, messageId, by, images, queued), arrived: (agentId, messageId, since, marker) => gateway.arrivedMessage(agentId, messageId, since, marker), probe: () => gateway.probe() }, { health: writeHealth, images: imageStore });
   engine.attachQueue(queue);
   checkWatches.attachQueue(queue);
   scheduledTasks.attachQueue(queue);
   inbox.attachQueue(queue);
+  // Hand off main (docs/hand-off-main.md): off unless the developer's handoff.json allows it. Its role changes and
+  // holds apply to every send on the queue.
+  const mainHandoff = new MainHandoff({
+    directory, paseoHome, store, host: gateway.handoffHost(),
+    facts: {
+      watches: async agentId => (await checkWatches.list(agentId)).length,
+      asked: async agentId => (await contextRequests.list()).filter(r => r.state === "asking" && r.askedOf === agentId).length,
+      inboxAsk: agentId => inbox.openAsk(agentId),
+      runningJobs: agentId => wait.jobs.running(agentId),
+    },
+    overseerAgentId: async () => overseer ? (await overseer.state()).agentId ?? null : null,
+    promoted: async (workspaceId, from) => {
+      await inbox.handedOn(from);
+      feeds.workspaces(); feeds.inbox();
+      void engine.nudge(workspaceId);
+    },
+  });
+  handoff = mainHandoff;
+  mainHandoff.attach(queue);
   // Overseer forwards and reports handed to an agent: no record of their own, so the queue item is their status
   // (follow_queue_list). Archived agents cancel, with the reason on the item.
   queue.register("message", {
@@ -696,6 +720,8 @@ export default function contribute(server: PluginServerContext) {
     // The message queue: answers recorded before a reload (or before the upgrade from 2.0's per-answer senders) join it,
     // a send a reload cut off is read back from the agent's chat before it goes again, and everything due goes now.
     await queue.load();
+    // An unmoved handoff stops (nothing watched the old lead meanwhile); a briefing the queue lost is checked and re-sent.
+    await mainHandoff.recover().catch(error => console.warn(`[follow-up] couldn't recover a handoff: ${error instanceof Error ? error.message : String(error)}`));
     await engine.adoptAnswers().catch(error => console.warn(`[follow-up] couldn't move answers onto the queue: ${error instanceof Error ? error.message : String(error)}`));
     await engine.adoptBatches().catch(error => console.warn(`[follow-up] couldn't move batches onto the queue: ${error instanceof Error ? error.message : String(error)}`));
     await inbox.adoptOutbox().catch(error => console.warn(`[follow-up] couldn't move the answer outbox onto the queue: ${error instanceof Error ? error.message : String(error)}`));
@@ -738,7 +764,7 @@ export default function contribute(server: PluginServerContext) {
   };
   // Set once promptDeps exists (below); tools call it only after the worker started.
   let changedLead: ((agentId: string) => Promise<string | null>) | undefined;
-  const withTools = async <R extends Parameters<typeof withSessionMcp>[0]>(request: R, recovery: boolean, brief: string | null, root: boolean, overseer = false): Promise<R> => {
+  const withTools = async <R extends Parameters<typeof withSessionMcp>[0] & { workspaceId?: string | null }>(request: R, recovery: boolean, brief: string | null, root: boolean, overseer = false): Promise<R> => {
     // FOLLOW_UP_TOOL_PROVIDERS / FOLLOW_UP_FORCE_STDIO exist for the isolated harness (scripts/check-native-tools.mjs).
     // Every provider gets the tools (an-agent-on-any-provider-gets-follow-up): Paseo serves them through its agent MCP to
     // any provider that takes MCP servers. FOLLOW_UP_TOOL_PROVIDERS narrows it for the isolated harness only.
@@ -749,7 +775,9 @@ export default function contribute(server: PluginServerContext) {
       const flags = { recovery, brief: !!brief && !recovery, root: root && !recovery, overseer: overseer && !recovery, off: agentText.featuresOff(await inboxSettings()) };
       const env = { ...request.env, FOLLOW_UP_TOOLS: "native", FOLLOW_UP_PROVIDER: request.provider, ...(flags.root ? { FOLLOW_UP_ROOT: "1" } : {}), ...(flags.overseer ? { FOLLOW_UP_OVERSEER: "1" } : {}) };
       if (/^[\w-]+$/.test(request.agentId)) await writeFile(join(directory, "hook-state", `native-${request.agentId}.json`), JSON.stringify({ instance: toolsInstance }), { mode: 0o600 }).catch(() => undefined);
-      return { ...request, env, tools: [...request.tools, ...nativeTools(flags, live, invoke, workflowSummary([...knownRepos(await store.snapshot())].map(r => prWorkflow.cachedWorkflow(r))), agentId => changedLead?.(agentId) ?? Promise.resolve(null))] };
+      // Hand off main: native only (the caller's id comes from the daemon), for root agents of an allowed workspace.
+      const handing = flags.root && !flags.overseer && handoff && await handoff.offered(request.provider, request.workspaceId ?? null, request.agentId) ? handoffTools(handoff) : [];
+      return { ...request, env, tools: [...request.tools, ...nativeTools(flags, live, invoke, workflowSummary([...knownRepos(await store.snapshot())].map(r => prWorkflow.cachedWorkflow(r))), agentId => changedLead?.(agentId) ?? Promise.resolve(null)), ...handing] };
     }
     return withSessionMcp({ ...request, env: { ...request.env, FOLLOW_UP_TOOLS: "stdio", FOLLOW_UP_PROVIDER: request.provider } }, directory, clientEntry(), paseoHome, recovery, process.env, brief, root, overseer, providers) as R;
   };
@@ -2194,6 +2222,7 @@ export default function contribute(server: PluginServerContext) {
   // Retry or Cancel one item: the card's buttons, Needs you's message row and follow_queue_action run this.
   handle(rpc.queueActionRpc, async ({ itemId, action }) => {
     await requireReady();
+    if (action === "cancel" && queue.get(itemId)?.kind === "handoff") throw new Error("A handoff's briefing can't be cancelled. To end the handoff, use Undo under Main agent changed.");
     const item = action === "retry" ? await queue.retry(itemId) : await queue.cancel(itemId, "Cancelled; it won't be sent.");
     return { item: queueView(item) };
   });
@@ -2525,6 +2554,9 @@ export default function contribute(server: PluginServerContext) {
       for (const id of new Set([...lifted, ...(woken ? [woken] : []), ...(reopened ? [reopened] : [])])) void engine.nudge(id);
     }),
     server.on("agent.turn_ended", async (event, { paseo }) => { seen(paseo); inboxHook(() => inbox.turnEnded(event.agent, event.outcome, event.turnId)); }),
+    // Hand off main: the role moves only after the turn that asked ends and the old lead stays idle.
+    server.on("agent.turn_started", async event => { await ready; if (!stopped && !loadError) await mainHandoff.turnStarted(event.agent.id, event.turnId ?? null); }),
+    server.on("agent.turn_ended", async event => { await ready; if (!stopped && !loadError) await mainHandoff.turnEnded(event.agent.id, event.outcome.kind, event.turnId ?? null); }),
     server.on("agent.permission_requested", async (event, { paseo }) => { seen(paseo); inboxHook(async () => { await inbox.permissionRequested(event.agent, event.request); await writeBriefState(); }); }),
     server.on("agent.permission_resolved", async (event, { paseo }) => { seen(paseo); inboxHook(async () => { await inbox.permissionResolved(event.agent, event.requestId); await writeBriefState(); }); }),
     server.on("agent.closed", async event => inboxHook(() => inbox.closed(event.agent))),
@@ -2535,6 +2567,8 @@ export default function contribute(server: PluginServerContext) {
     server.on("workspace.archived", async event => inboxHook(() => inbox.workspaceArchived(event.workspace.id))),
     // Follow-up's own tools first, then Wait's on top (every interactive Claude session, tracked or not).
     server.before("agent.session_open", withWait(async ({ request }, { paseo }) => {
+      // Hand off main copies this exactly, so it is noted as Paseo gave it, before Follow-up adds anything. Memory only.
+      if (request.purpose === "interactive") handoff?.attest(request.agentId, request.env);
       await ready;
       if (loadError || stopped || request.purpose !== "interactive") return request;
       // A background agent gets no Follow-up treatment, except Follow-up's own recovery agent: exempt by Follow-up's
@@ -2575,7 +2609,8 @@ export default function contribute(server: PluginServerContext) {
         return withTools({ ...request, env: { ...request.env, ...(brief ? { FOLLOW_UP_BRIEF: brief } : {}) } }, false, brief, true);
       }
       const recovery = w.mainAgentId !== request.agentId && !w.contributorAgentIds?.includes(request.agentId);
-      const main = !recovery && w.mainAgentId === request.agentId ? brief : null;
+      // A handoff's successor is opened before it leads: it gets needs_you now, since its role moves without a reopen.
+      const main = !recovery && (w.mainAgentId === request.agentId || pendingCandidate(w) === request.agentId) ? brief : null;
       return withTools({ ...request, env: { ...request.env, FOLLOW_UP_CLI: bridge, FOLLOW_UP_CLIENT_ENTRY: clientEntry(), ...(recovery ? { FOLLOW_UP_RECOVERY: "1" } : {}), ...(main ? { FOLLOW_UP_BRIEF: main } : {}) } }, recovery, main, root && !recovery);
     })),
     server.on("agent.turn_ended", async (event, { paseo, signal }) => {
@@ -2629,6 +2664,7 @@ export default function contribute(server: PluginServerContext) {
     // One deadline for every wait (worker-stop-never-waits-on-a-stuck-pass, server/teardown.ts): start-up and the work
     // in flight may be stuck on a daemon or CLI that never answers. Work that ends inside the deadline is saved; what
     // outlives it can't write, because the store closes before the lock is released.
+    mainHandoff.close();
     await stopWorker({ files: [contextRequests, checkWatches, reviewerStore, agentSettings, prWorkflow, queue, prStats], ready, hooks: hooksStarted ? () => agentHooks.stop() : undefined, actions, closeConnections, engine, store, inbox: inbox.store, unlock });
   })();
   return stop;

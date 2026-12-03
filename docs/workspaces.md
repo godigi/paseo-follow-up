@@ -70,8 +70,8 @@
 
 ## Changing the main agent
 
-All changes go through `setMainAgent` (`server/discovery.ts`) and are recorded in `mainHistory`. There are four
-kinds:
+All changes go through `setMainAgent` (`server/discovery.ts`), bump the workspace's `mainGeneration` and are recorded
+in `mainHistory`. There are six kinds:
 
 | Kind | When |
 | --- | --- |
@@ -79,9 +79,11 @@ kinds:
 | `handBack` | The original main reads live again before the successor did any main-agent work (`handBackMainAgent`). Main-agent work is any `MAIN_WORK` call (`markMainWork`). |
 | `developer` | "Make main agent" in the panel (`follow.control` with `mainAgentId`). |
 | `claim` | The `make_main_agent` tool (planned: the agent confirms its own dry run). It passes `requested: developer` when the developer asked, which is refused only while the main is mid-turn, and `requested: self` otherwise. `checkMainClaim` (`server/discovery.ts`) applies the rules: refused while the main is mid-turn; a self-claim also needs the main archived, gone or closed 30 min, or every open PR registered by the claimant and the main idle 24 h; a 30 min cooldown after any change; no reclaim within 2 h. |
+| `handoff` | A main agent handed its role to a fresh copy of itself ([hand-off-main.md](hand-off-main.md); off by default). The old lead is superseded: never picked, handed back to or claimed back. |
+| `rollback` | A handoff whose successor can't take the briefing gives the role back, if nobody changed the main since. |
 
 A demoted agent is told once, on its next turn, through the hook (`demotedNotice` in `server/agent-hook.mjs`).
-Tests: `tests/main-claim.test.ts`, `tests/main-handover.test.ts`.
+Tests: `tests/main-claim.test.ts`, `tests/main-handover.test.ts`, `tests/handoff.test.ts`.
 
 ## Repairs: batches
 

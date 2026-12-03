@@ -46,12 +46,23 @@ export interface Channel {
    */
   companions?(key: string, target: Target): Promise<NewQueueItem[]>;
 }
+/**
+ * Main-role rules applied to every fresh send (Hand off main, server/handoff.ts). `token` is the workspace's main-role
+ * generation: one that changed between resolving an item and sending it resolves again. `route` redirects a lead that
+ * handed its role on to the current main, or holds the item while a new main hasn't accepted.
+ */
+export interface QueueGuard {
+  token(key: string): Promise<string>;
+  /** `behindTurn`: this send waits behind the recipient's running turn instead of steering it. */
+  route(item: QueueItem, target: Target): Promise<{ target: Target; behindTurn?: boolean } | { hold: string }>;
+}
+export const MAIN_CHANGED_REASON = "the main agent changed; checking who it goes to";
 /** A send that left: who got it, and Paseo's receipt (0.17.2+; null before). */
 export type Delivered = { to: string; receipt: DeliveryReceipt | null };
 /** How messages reach Paseo. PaseoGateway in the worker; fakes in tests. */
 export interface Courier {
-  /** Sends to the first available recipient and returns it. DeliveryDeferred: nothing was sent. */
-  deliverTo(target: Target, text: string, messageId: string, by?: string, images?: { data: string; mimeType: string }[]): Promise<string | Delivered>;
+  /** Sends to the first available recipient and returns it. DeliveryDeferred: nothing was sent. `queued`: wait behind a running turn, never steer it. */
+  deliverTo(target: Target, text: string, messageId: string, by?: string, images?: { data: string; mimeType: string }[], queued?: boolean): Promise<string | Delivered>;
   /** Whether `messageId` is in the agent's chat since `since` (`marker`: the text to look for where ids aren't kept). Null: unknown. */
   arrived(agentId: string, messageId: string, since: string, marker: string): Promise<boolean | null>;
   /** Connect-only: whether Paseo answers, on the worker's one connection, without reading or waking any agent. */
@@ -111,6 +122,9 @@ export class MessageQueue {
   private stopped = false;
   private loaded = false;
   readonly writer: WriteBehind<QueueFile>;
+  guard: QueueGuard | null = null;
+  /** Each resolved item's workspace token, compared again right before its envelope goes. */
+  private tokens = new Map<string, string>();
   /** Sends that went out (tests and the harness count them). */
   sends = 0;
   private images: QueueImages | null;
@@ -161,6 +175,16 @@ export class MessageQueue {
     for (const item of this.items.values()) if (item.state === "queued" && item.attempts > 0) item.nextAt = now;
     for (const key of this.keys()) this.arm(key);
   }
+
+  /** What held items waits for may be over: those holding for `reason` (or a changed main) are tried now. */
+  release(reason: string): void {
+    const now = this.iso();
+    const keys = new Set<string>();
+    for (const item of this.items.values()) if ((item.state === "queued" || item.state === "uncertain") && (item.reason === reason || item.reason === MAIN_CHANGED_REASON)) { item.nextAt = now; keys.add(item.key); }
+    for (const key of keys) this.drainSoon(key);
+  }
+  /** Saves now (a caller about to rely on the item surviving a crash). */
+  async persist(): Promise<void> { await this.saveNow(); }
 
   /** Saves a new message (coalesced write) and arms its workspace's quiet window. An existing id is returned as it is. */
   enqueue(input: NewQueueItem): QueueItem {
@@ -262,18 +286,28 @@ export class MessageQueue {
     const ready: { item: QueueItem; target: Target }[] = [];
     for (const item of due) {
       if (this.stopped) return;
-      const target = await this.prepare(item);
+      const token = this.guard ? await this.guard.token(item.key) : "";
+      let target = await this.prepare(item);
+      if (target && this.guard) {
+        const routed = await this.guard.route(item, target);
+        // Held for a new main agent or redirected to it: it never steers that agent's running turn.
+        if ("hold" in routed) { item.behindTurn = true; await this.neverLeft(item, routed.hold); continue; }
+        if (routed.behindTurn) item.behindTurn = true;
+        target = routed.target;
+        this.tokens.set(item.id, token);
+      }
       if (target) ready.push({ item, target });
     }
     const groups = new Map<string, { items: QueueItem[]; target: Target }>();
     for (const { item, target } of ready) {
-      const id = target.recipients.join(",");
+      // A handoff briefing is its own envelope: nothing shares it.
+      const id = item.kind === "handoff" ? `handoff:${item.id}` : target.recipients.join(",");
       const group = groups.get(id) ?? { items: [], target };
       group.items.push(item); groups.set(id, group);
     }
     for (const group of groups.values()) {
       if (this.stopped) return;
-      if (group.items.some(i => i.priority === "now")) for (const [kind, channel] of this.channels) {
+      if (group.items.some(i => i.priority === "now" && i.kind !== "handoff")) for (const [kind, channel] of this.channels) {
         if (!channel.companions) continue;
         for (const extra of await channel.companions(key, group.target).catch(() => [])) {
           if (group.items.some(i => i.id === extra.id)) continue;
@@ -336,6 +370,7 @@ export class MessageQueue {
     const generation = Math.max(...items.map(i => i.generation));
     const messageId = generation ? stableMessageId(`${base}:${generation}`) : base;
     const at = this.iso();
+    const before = items.map(i => ({ envelope: i.envelope, sentIds: i.sentIds }));
     for (const item of items) Object.assign(item, { state: "sending", envelope: { messageId, to: null, at }, nextAt: null, sentIds: item.sentIds.includes(messageId) ? item.sentIds : [...item.sentIds, messageId].slice(-50) });
     await this.saveNow();
     for (const item of items) await this.project(item);
@@ -344,9 +379,27 @@ export class MessageQueue {
     // Every part's pasted images ride the envelope, read from their files for this send (a resend reads them again).
     const refs = items.flatMap(i => i.images);
     const images = refs.length && this.images ? await this.images.read(refs) : [];
+    // The main agent changed since these were resolved: nothing is sent, and they resolve again.
+    if (this.guard) for (const item of items) {
+      const token = this.tokens.get(item.id);
+      if (token === undefined || token === await this.guard.token(item.key)) continue;
+      for (const [i, moved] of items.entries()) {
+        this.tokens.delete(moved.id);
+        Object.assign(moved, before[i]);
+        await this.neverLeft(moved, MAIN_CHANGED_REASON);
+        moved.nextAt = this.iso();
+      }
+      this.save();
+      return;
+    }
+    for (const item of items) this.tokens.delete(item.id);
     try {
       this.sends++;
-      const sent = await withDeadline(this.courier.deliverTo(target, envelopeText(items.map(i => i.text)), messageId, by, ...(images.length ? [images] as const : [])), this.attemptMs * this.scale, "Paseo didn't confirm the message in time", this.timers);
+      const queued = items.some(i => i.kind === "handoff" || i.behindTurn);
+      const text = envelopeText(items.map(i => i.text));
+      const delivery = queued ? this.courier.deliverTo(target, text, messageId, by, images.length ? images : undefined, true)
+        : this.courier.deliverTo(target, text, messageId, by, ...(images.length ? [images] as const : []));
+      const sent = await withDeadline(delivery, this.attemptMs * this.scale, "Paseo didn't confirm the message in time", this.timers);
       // A stopped worker writes nothing: the next one owns queue.json and reads this send back as uncertain.
       if (this.stopped) return;
       const { to, receipt: real } = typeof sent === "string" ? { to: sent, receipt: null } : sent;

@@ -5,14 +5,20 @@ import type { Agent } from "./daemon";
 
 type Config = Partial<PluginBeforeRequests["agent.create"]["config"]>;
 
-export async function recoveryConfig(home: string, main: Agent): Promise<Config> {
-  if (!/^[\w-]+$/.test(main.id)) throw new Error("Main agent has an unsupported storage identity");
-  const { root } = win32.parse(main.cwd);
-  const withoutRoot = main.cwd.slice(root.length).replace(/[\\/]+$/, "");
+/** Where Paseo saves an agent's record: an undocumented layout (also read by Hand off main, server/handoff-files.ts). */
+export function agentRecordPath(home: string, agent: Pick<Agent, "id" | "cwd">): string {
+  if (!/^[\w-]+$/.test(agent.id)) throw new Error("Main agent has an unsupported storage identity");
+  const { root } = win32.parse(agent.cwd);
+  const withoutRoot = agent.cwd.slice(root.length).replace(/[\\/]+$/, "");
   const sanitizedRoot = root.replace(/[:\\/]+/g, "-").replace(/^-+|-+$/g, "");
   const directory = withoutRoot ? (sanitizedRoot ? `${sanitizedRoot}-` : "") + withoutRoot.replace(/[\\/]+/g, "-") : sanitizedRoot || "root";
+  return join(home, "agents", directory, `${agent.id}.json`);
+}
+
+export async function recoveryConfig(home: string, main: Agent): Promise<Config> {
+  const path = agentRecordPath(home, main);
   let record;
-  try { record = JSON.parse(await readFile(join(home, "agents", directory, `${main.id}.json`), "utf8")); }
+  try { record = JSON.parse(await readFile(path, "utf8")); }
   catch { throw new Error("Could not read the main agent's saved configuration; recovery was not launched with defaults"); }
   if (record.id !== main.id || record.workspaceId !== main.workspaceId || record.cwd !== main.cwd || record.provider !== main.provider)
     throw new Error("Main agent configuration no longer matches its workspace identity");

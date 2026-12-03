@@ -42,6 +42,7 @@
     "i18n:export": "tsx scripts/i18n-export.ts",
     "release:version": "node scripts/release-notes.mjs --next-version",
     "release:notes": "node scripts/release-notes.mjs",
+    "test:handoff": "node scripts/check-handoff.mjs",
     "test:feeds": "node scripts/screenshots.mjs --only feeds --out .feeds-check",
     "test:wait": "node scripts/check-wait.mjs",
     "test:wait-checks": "node scripts/check-wait-for-checks.mjs",

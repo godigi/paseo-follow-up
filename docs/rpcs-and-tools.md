@@ -111,7 +111,7 @@ the developer's; it never clears a Needs-you flag and never passes the Overseer'
 | `send_repairs` | `follow.send` | write |
 | `set_auto_send`, `clear_hold`, `retry_batch` | `follow.control` | write. `set_auto_send` with `task` is the task sheet's Auto-send switch (`taskAuto`); `retry_batch` with `task` is a capped task's Retry (`retryTask`). |
 | `snooze_workspace` | `follow.control` (`snooze`) | planned; Later and Bring back now on a workspace-only Needs-you row |
-| `make_main_agent` | `follow.control` (`mainAgentId`) | planned; claim rules in `checkMainClaim` |
+| `make_main_agent` | `follow.control` (`mainAgentId`, and Undo's `mainGeneration`) | planned; claim rules in `checkMainClaim` |
 | `track` | `follow.activate` (`engine.activate`): follow a workspace again after an opt-out | write |
 | `refresh` | `follow.refresh` | write (cheap) |
 | `run_recovery` | `follow.recover` | planned |
@@ -179,6 +179,14 @@ Exempt in `PARITY`, with the reason recorded there:
 - `follow.check-pr-action`: the PR sheet's progress poll.
 - `follow.whats-new-seen`: a person closing What's new.
 - `follow.dismiss-update-notice`: a person hiding Home's update line.
+
+### Hand off main (native only)
+
+`follow_hand_off_main` and `follow_accept_handoff` ([hand-off-main.md](hand-off-main.md), `server/handoff-tools.ts`)
+are attached at session open only to root agents on Claude in a workspace the developer's `handoff.json` allows (and
+to a successor that still owes its accept). Their
+caller is the daemon's `context.agent.id`; inputs are strict, so an agent id in them is refused. They are in no tool
+list the stdio bridge, the CLI, `run_action` or `follow.agent-act` reads, and mirror no button.
 
 ### Bounded answers
 

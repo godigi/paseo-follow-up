@@ -12,8 +12,8 @@ export async function testQueue(directory: string, o: { deliver?: Courier["deliv
   const start = o.start ?? Date.parse("2026-11-16T09:00:00.000Z");
   const delivered: Delivery[] = [];
   const courier: Courier = {
-    deliverTo: async (target, text, messageId, by) => {
-      const sent = o.deliver ? await o.deliver(target, text, messageId, by) : target.recipients[0]!;
+    deliverTo: async (target, text, messageId, by, images, queued) => {
+      const sent = o.deliver ? await o.deliver(target, text, messageId, by, images, queued) : target.recipients[0]!;
       delivered.push({ target, text, messageId, by, to: typeof sent === "string" ? sent : sent.to });
       return sent;
     },

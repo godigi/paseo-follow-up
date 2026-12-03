@@ -6,9 +6,10 @@ import { autoSendsByDefault, followsByDefault, turnAutoSendOn } from "../shared/
 import { developerWords, messageSender } from "../shared/message-sender";
 import { interruptionHold } from "../shared/status";
 import { backgroundCount, isLive } from "../shared/agent-load";
+import { isSuperseded, onMainRoleChange, pendingCandidate } from "../shared/handoff";
 
 export type History = { candidates: string[]; goal: string | null; complete: boolean; error: string | null };
-export type DiscoveredWorkspace = { id: string; title: string; mainAgentId: string; /** Set when mainAgentId is a live successor to this closed or gone main agent. */ replacesMainAgentId?: string; /** The replacement is the original main agent taking the workspace back (Workspace.handover). */ handBack?: boolean; /** The recorded main agent reads "closed" right now. */ mainClosed?: boolean; messageAt: string | null; repo?: string | null; projectId?: string | null; enable_default_tracking?: boolean; history?: History; contributorAgentIds?: string[]; submissions?: Submission[]; artifacts?: Artifact[]; /** In the active scope (see workspaceActive). Undefined means unknown, treated as active. */ active?: boolean };
+export type DiscoveredWorkspace = { id: string; title: string; mainAgentId: string; /** The main-role generation discovery read (Workspace.mainGeneration). */ mainGeneration?: number; /** Set when mainAgentId is a live successor to this closed or gone main agent. */ replacesMainAgentId?: string; /** The replacement is the original main agent taking the workspace back (Workspace.handover). */ handBack?: boolean; /** The recorded main agent reads "closed" right now. */ mainClosed?: boolean; messageAt: string | null; repo?: string | null; projectId?: string | null; enable_default_tracking?: boolean; history?: History; contributorAgentIds?: string[]; submissions?: Submission[]; artifacts?: Artifact[]; /** In the active scope (see workspaceActive). Undefined means unknown, treated as active. */ active?: boolean };
 
 export { interruptionHold };
 
@@ -34,12 +35,13 @@ export const inMainCooldown = (w: Pick<Workspace, "mainHistory">, now: number) =
  * or an agent's claim (make_main_agent). Recorded in mainHistory. A stop hold raised by another agent's turn
  * doesn't carry over (a hold from before 1.4.0-beta.16 names no agent, so only the developer's choice clears it).
  */
-export function setMainAgent(w: Workspace, to: string, kind: "handover" | "handBack" | "developer" | "claim", now: number, meta: { by?: string; reason?: string | null } = {}): void {
+export function setMainAgent(w: Workspace, to: string, kind: "handover" | "handBack" | "developer" | "claim" | "handoff" | "rollback", now: number, meta: { by?: string; reason?: string | null } = {}): void {
   const from = w.mainAgentId;
   if (from === to) return;
   const by = meta.by ?? (kind === "developer" ? "developer" : "auto");
   const reason = meta.reason ?? (kind === "handover" ? "The main agent was closed for 30 minutes" : kind === "handBack" ? "The original main agent is back" : null);
   w.mainHistory = [...(w.mainHistory ?? []), { from, to, by, reason, at: new Date(now).toISOString() }].slice(-20);
+  onMainRoleChange(w, { from, to, kind, at: new Date(now).toISOString() });
   delete w.mainWorkAt;
   w.mainAgentId = to; w.runtimeReason = null; delete w.mainClosedSince;
   w.contributorAgentIds = [...new Set([...(w.contributorAgentIds ?? []).filter(id => id !== to), from])];
@@ -82,6 +84,10 @@ export function checkMainClaim(w: Workspace, target: string, requested: "develop
   const blockers: string[] = [];
   if (target === w.mainAgentId) return { blockers: ["Already the main agent."], rule: null };
   if (!(w.contributorAgentIds ?? []).includes(target)) return { blockers: ["Not one of this workspace's root agents."], rule: null };
+  // Hand off main: an agent's claim, even one it says the developer asked for, never restores a lead that handed the
+  // role on, or picks a successor nothing verified and accepted. The developer's Make main agent does both.
+  if (isSuperseded(w, target)) return { blockers: ["That agent handed the main role on. Only the developer can make it main again, from the workspace panel."], rule: null };
+  if (pendingCandidate(w) === target) return { blockers: ["That agent is an unfinished handoff's successor. Only the developer can make it main, from the workspace panel."], rule: null };
   if (main && !main.archivedAt && (isLive(main) || !!main.activeTurn || !!main.pendingPermissions?.length)) blockers.push(backgroundCount(main) > 0 && !main.activeTurn ? "The main agent has background work running. Try again after it finishes." : "The main agent is mid-turn. Try again after its turn ends.");
   if (requested === "developer") return { blockers, rule: blockers.length ? null : "asked by the developer" };
   if (inMainCooldown(w, now)) blockers.push("The main agent changed less than 30 minutes ago. Ask the developer if it should change again.");
@@ -150,7 +156,8 @@ export function applyDiscovery(state: State, discovered: DiscoveredWorkspace[], 
     // A long-closed, archived or gone main agent hands the workspace to its live successor, and an unused handover
     // goes back to the original main once it's live (discovery decides; see successorMainAgent, handBackMainAgent).
     // Any other mismatch keeps the recorded owner.
-    if (row.replacesMainAgentId && row.replacesMainAgentId === w.mainAgentId && !w.archived) setMainAgent(w, row.mainAgentId, row.handBack ? "handBack" : "handover", now);
+    // A row read before another main-role change (generation) never moves the role back.
+    if (row.replacesMainAgentId && row.replacesMainAgentId === w.mainAgentId && (row.mainGeneration ?? 0) === (w.mainGeneration ?? 0) && !w.archived) setMainAgent(w, row.mainAgentId, row.handBack ? "handBack" : "handover", now);
     // How long the recorded main has read closed without a break: a reopen resets it.
     if (row.mainAgentId === w.mainAgentId && !row.replacesMainAgentId && row.mainClosed !== undefined) {
       if (!row.mainClosed) delete w.mainClosedSince; else w.mainClosedSince ??= new Date(now).toISOString();

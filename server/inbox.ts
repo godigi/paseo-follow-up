@@ -1082,6 +1082,28 @@ export class Inbox {
     return { name: "the agent's ask" };
   }
 
+  /**
+   * Hand off main: the ask the agent's row holds (a permission prompt, or an open brief that asks something, snoozed
+   * ones too), read from the inbox's own record: the list's cached agent directory may not have the agent yet, and an
+   * inbox that is off lists nothing.
+   */
+  async openAsk(agentId: string): Promise<string | null> {
+    if (this.pending.has(agentId)) return "a permission prompt";
+    const entry = (await this.store.snapshot()).entries[agentId];
+    return entry && briefAsks(entry.brief, entry) ? entry.brief.ask : null;
+  }
+
+  /**
+   * Hand off main: the old lead's finished flag asks for nothing once its role moved on, so it goes without a click. A
+   * flag with any other reason stays; no sign-off is counted or recorded as anyone's.
+   */
+  async handedOn(agentId: string): Promise<void> {
+    await this.store.mutate(state => {
+      const entry = state.entries[agentId];
+      if (entry?.needs?.reasons.every(r => r.reason === "finished")) { entry.needs = null; entry.snooze = null; }
+    });
+  }
+
   /** The ask the developer dismissed on this agent's row, if it still stands (cleared by their next message or Undo). */
   async dismissedAsk(agentId: string): Promise<{ ask: string; kind: string; at: string } | null> {
     return (await this.store.snapshot()).entries[agentId]?.dismissedAsk ?? null;

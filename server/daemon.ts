@@ -25,6 +25,8 @@ import { receiptTitles } from "./local-titles";
 import { publishedArtifacts } from "./spec";
 import type { Artifact } from "../shared/spec";
 import { extractHistory, inMainCooldown, type History, type DiscoveredWorkspace } from "./discovery";
+import { briefingOutstanding, neverPicked } from "../shared/handoff";
+import type { HandoffHost } from "./handoff";
 import type { PluginBeforeRequests } from "@getpaseo/plugin/server";
 import { isWorkspaceRoot, type WorkspaceAgent } from "./workspace-agent";
 import { SessionGuard } from "./session-guard";
@@ -42,7 +44,7 @@ import type { TurnTimeline } from "./turn-timeline";
 import { PASEO_UNREACHABLE, deliveryReceipt } from "../shared/queue";
 import type { Delivered } from "./message-queue";
 import { paseoShowsLive } from "../shared/reopen";
-type RecoveryAgentOptions = Partial<PluginBeforeRequests["agent.create"]["config"]> & { workspaceId: string; labels: Record<string, string>; idempotencyKey: string; env: Record<string, string>; /** Paseo 0.16 (features.backgroundAgents): no tab, no notification, no sidebar row. */ background?: boolean };
+type RecoveryAgentOptions = Partial<PluginBeforeRequests["agent.create"]["config"]> & { workspaceId: string; labels: Record<string, string>; idempotencyKey: string; env: Record<string, string>; /** A chosen id (Hand off main, on a host with features.creationLifecycle). */ agentId?: string; /** Paseo 0.16 (features.backgroundAgents): no tab, no notification, no sidebar row. */ background?: boolean };
 
 /**
  * Plan #8: on a host that advertises features.backgroundAgents (Paseo 0.16) the recovery agent is created
@@ -101,13 +103,15 @@ export interface Daemon {
   fetchWorkspaces(options?: unknown): Promise<{ entries: WorkspaceRow[]; pageInfo: { hasMore: boolean; nextCursor: string | null } }>;
   fetchAgentTimeline(id: string, options: unknown): Promise<{ entries: { item: unknown; seqStart: number; timestamp?: string }[]; startCursor: { epoch: string; seq: number } | null; endCursor?: { epoch: string; seq: number } | null; epoch?: string; reset?: boolean; hasOlder: boolean; hasNewer?: boolean; error: string | null; gap: boolean; staleCursor: boolean }>;
   listProviderSubagents(id: string): Promise<{ subagents: { status: string }[]; error?: string | null }>;
-  sendMessage(id: string, text: string, options: { messageId: string; activeTurnBehavior: "steer" }): Promise<void>;
+  sendMessage(id: string, text: string, options: { messageId: string; activeTurnBehavior: "steer" | "queue" }): Promise<void>;
   setWorkspaceLabel(input: { workspaceId: string; label: { name: string; color: "emerald" }; assigned: boolean }): Promise<unknown>;
   invokePluginRpc(id: string, method: string, input: unknown): Promise<unknown>;
   listPlugins?(): Promise<{ id: string; path: string; status?: string; error?: string; source?: string; installation?: { identity: { kind: string; registry?: unknown }; currentRevision?: string } }[]>;
   updateAgent(id: string, updates: { labels: Record<string, string> }): Promise<void>;
   clearAgentAttention?(agentId: string | string[]): Promise<void>;
   createAgent(options: RecoveryAgentOptions): Promise<Agent>;
+  /** Every schedule on the host, heartbeats included. */
+  scheduleList?(): Promise<unknown>;
   /** Loads an unloaded agent to answer: call only for a loaded one (server/agent-commands.ts). */
   listCommands?(options: { agentId: string }): Promise<{ commands?: unknown; error?: string | null }>;
 }
@@ -450,13 +454,17 @@ export class PaseoGateway implements Gateway {
       const roots: Agent[] = [];
       for (const agent of candidates) if (await isWorkspaceRoot(agent, findParent)) roots.push(agent);
       const recorded = existing ? roots.find(a => a.id === existing.mainAgentId) : undefined;
-      const handBack = existing ? handBackMainAgent(roots, existing) : undefined;
+      // A lead that handed the role on, or an unverified handoff successor, is never picked (shared/handoff.ts).
+      const never = existing ? neverPicked(existing) : null;
+      const pickable = never?.size ? roots.filter(a => !never.has(a.id)) : roots;
+      const handBack = existing ? handBackMainAgent(pickable, existing) : undefined;
       // Rule 4: no automatic handover within 30 minutes of a change, unless the main is gone (hand-back is exempt).
-      const successor = handBack ?? (existing && recorded && inMainCooldown(existing, now) ? undefined : successorMainAgent(roots, existing?.mainAgentId, existing?.mainClosedSince, now));
+      const waits = !!existing && (briefingOutstanding(existing) || !!recorded && inMainCooldown(existing, now));
+      const successor = handBack ?? (waits ? undefined : successorMainAgent(pickable, existing?.mainAgentId, existing?.mainClosedSince, now));
       const main = successor ?? chooseMainAgent(roots, existing?.mainAgentId);
       if (!main && !existing) continue;
       const owner = successor?.id ?? existing?.mainAgentId ?? main!.id;
-      const row: DiscoveredWorkspace = { id: workspace.id, title: workspace.name || main?.title || existing!.title, mainAgentId: owner, ...(successor ? { replacesMainAgentId: existing!.mainAgentId, ...(handBack ? { handBack: true } : {}) } : {}), mainClosed: !!recorded && recorded.status === "closed", projectId: workspace.projectId, messageAt: main?.lastUserMessageAt ?? null, enable_default_tracking: defaults.has(workspace.projectId ?? "") && !optedOut(state, workspace.id), contributorAgentIds: roots.filter(a => a.id !== owner).map(a => a.id) };
+      const row: DiscoveredWorkspace = { id: workspace.id, title: workspace.name || main?.title || existing!.title, mainAgentId: owner, ...(existing?.mainGeneration ? { mainGeneration: existing.mainGeneration } : {}), ...(successor ? { replacesMainAgentId: existing!.mainAgentId, ...(handBack ? { handBack: true } : {}) } : {}), mainClosed: !!recorded && recorded.status === "closed", projectId: workspace.projectId, messageAt: main?.lastUserMessageAt ?? null, enable_default_tracking: defaults.has(workspace.projectId ?? "") && !optedOut(state, workspace.id), contributorAgentIds: roots.filter(a => a.id !== owner).map(a => a.id) };
       // Preserve the designated owner even when it is no longer indexed. Other root
       // sessions can still contribute their PRs without acquiring completion authority.
       const project = projects.find(p => p.projectId === workspace.projectId);
@@ -688,7 +696,7 @@ export class PaseoGateway implements Gateway {
    * active turn). Session Guard pauses and pending permission prompts defer it; an unavailable agent falls back to the
    * next. DeliveryDeferred means nothing was sent (safe to retry); any other error came after the message went out.
    */
-  async deliverTo(target: { workspaceId: string | null; recipients: string[] }, text: string, messageId: string, by?: string, images?: { data: string; mimeType: string }[]): Promise<Delivered> {
+  async deliverTo(target: { workspaceId: string | null; recipients: string[] }, text: string, messageId: string, by?: string, images?: { data: string; mimeType: string }[], queued?: boolean): Promise<Delivered> {
     let attempted = false;
     return this.connect(async client => {
       for (const id of target.recipients) {
@@ -708,7 +716,8 @@ export class PaseoGateway implements Gateway {
         // A recipient that can't take images gets the words and a line saying so, never a send that fails on every try.
         const support = images?.length ? imageSupport(a as { provider?: string | null }) : null;
         const words = support && !support.ok ? text + imagesLeftOff(images!.length, support) : text;
-        try { receipt = await client.sendMessage(id, words, { messageId, activeTurnBehavior: "steer", ...(images?.length && support?.ok ? { images } : {}) }); }
+        // A handoff briefing waits behind a running turn (nonAgentMessageQueue, required before a handoff), never steers it.
+        try { receipt = await client.sendMessage(id, words, { messageId, activeTurnBehavior: queued ? "queue" : "steer", ...(images?.length && support?.ok ? { images } : {}) }); }
         catch (error) { if (conversationGone(error)) throw new ConversationGone(id, error instanceof Error ? error.message : String(error)); throw error; }
         return { to: id, receipt: deliveryReceipt(receipt) };
       }
@@ -816,6 +825,28 @@ export class PaseoGateway implements Gateway {
       }, background));
       return { agentId: agent.id, contextPath };
     });
+  }
+  /**
+   * Hand off main's reads and its one create (server/handoff.ts): fresh each time, on the worker's connection. The
+   * successor is a root (no caller agent), gets no prompt and no labels, and takes the id chosen before the call.
+   */
+  handoffHost(): HandoffHost {
+    return {
+      serverInfo: () => this.connect(async client => (client as { getLastServerInfoMessage?(): { version?: unknown; features?: unknown } | null }).getLastServerInfoMessage?.()),
+      agent: id => this.connect(async client => (await client.fetchAgent(id))?.agent ?? null),
+      agents: () => this.connect(async client => (await pages(cursor => client.fetchAgents({ page: { limit: 100, ...(cursor ? { cursor } : {}) } }))).map(e => e.agent)),
+      subagents: id => this.connect(async client => {
+        const children = await client.listProviderSubagents(id);
+        if (children.error) throw new Error("Paseo couldn't list the subagents");
+        return children.subagents;
+      }),
+      schedules: () => this.connect(async client => {
+        if (!client.scheduleList) throw new Error("This Paseo client can't list schedules");
+        return client.scheduleList();
+      }),
+      create: options => this.connect(client => client.createAgent({ ...options, labels: {} })),
+      paused: async agentId => !!this.guard.waiting(await this.guard.read(), { agentIds: [agentId] }) || this.compacting(agentId),
+    };
   }
   /** The Done label, sent only when it changes (once per workspace after a restart). */
   async label(w: Workspace, assigned: boolean): Promise<void> {

@@ -10,7 +10,8 @@ import { imageRefSchema, MAX_IMAGES } from "./images";
  * runs the prompt (agent-manager recordSubmittedPrompt). So a send that left without a confirmation is never resent
  * blind: the agent's chat is read for it first.
  */
-export const QUEUE_KINDS = ["answer", "brief", "repair", "recovery", "message", "checks", "scheduled"] as const;
+/** `handoff`: Hand off main's briefing to the new main agent. Its own envelope, queued behind a turn, never steered. */
+export const QUEUE_KINDS = ["answer", "brief", "repair", "recovery", "message", "checks", "scheduled", "handoff"] as const;
 export type QueueKind = typeof QUEUE_KINDS[number];
 
 /**
@@ -62,6 +63,8 @@ export const queueItemSchema = z.object({
   /** Ledger sender for this part: "developer" or "agent:<id>"; absent is Follow-up's own. */
   by: z.string().max(100).optional(),
   priority: z.enum(["now", "idle"]).default("now"),
+  /** Set once Hand off main held or redirected it (server/handoff.ts): it goes out behind a running turn, never steering it. */
+  behindTurn: z.boolean().optional(),
   state: z.enum(QUEUE_STATES),
   /** Tries that never left (unreachable, no agent): they never end in failed. */
   attempts: z.number().int().min(0).default(0),
@@ -107,7 +110,7 @@ export type QueueFile = z.infer<typeof queueFileSchema>;
  */
 export const ENVELOPE_SEPARATOR = "\n\n---\n\n";
 /** The headers a part starts with, any version's spelling (shared/legacy.ts keeps 1.x's). */
-export const PART_HEADERS: readonly string[] = ["Follow-up answer ", ...BATCH_PREFIXES.map(p => `${p} `), ...RECOVERY_TITLES.map(t => `${t} `), "From the developer via Overseer:"];
+export const PART_HEADERS: readonly string[] = ["Follow-up answer ", "Follow-up handoff ", ...BATCH_PREFIXES.map(p => `${p} `), ...RECOVERY_TITLES.map(t => `${t} `), "From the developer via Overseer:"];
 export const envelopeText = (parts: readonly string[]) => parts.join(ENVELOPE_SEPARATOR);
 /** A message's parts: split only where `---` is followed by a part header, so a part's own `---` stays in it. */
 export function envelopeParts(text: string): string[] {

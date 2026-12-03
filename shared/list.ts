@@ -24,7 +24,8 @@ const PR_DETAIL = { discoveredFromSubmission: true } as const;
 const OBLIGATION_DETAIL = { evidence: true, previousTitles: true, createdBy: true } as const;
 const BATCH_DETAIL = { contextPath: true, recoveryHandoffs: true, acknowledgmentError: true } as const;
 const QUESTION_DETAIL = { background: true, links: true } as const;
-const WORKSPACE_DETAIL = { inventory: true, excludedStacks: true, nextMessage: true } as const;
+// handoff and supersededLeads are the worker's (shared/handoff.ts); no list draws them, and a handoff holds a briefing.
+const WORKSPACE_DETAIL = { inventory: true, excludedStacks: true, nextMessage: true, handoff: true, supersededLeads: true } as const;
 
 /**
  * What only an open PR's line reads. A merged PR is terminal: its list form keeps identity, title, url, when it merged

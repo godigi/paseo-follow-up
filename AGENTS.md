@@ -85,6 +85,7 @@ Paseo app (web, desktop, phone)          Paseo daemon (host)                    
 | Batches, repairs, tasks, questions, spec, Done, status invariants | `server/engine.ts`, `shared/status.ts`, `shared/send-decision.ts`, `shared/task-rows.ts`, `shared/send-words.ts`, `shared/task-status.ts`, `shared/status-invariants.ts`, `shared/spin.ts`, `server/status-check.ts`, `server/tasks.ts`, `server/obligations.ts`, `server/batch-archive.ts`, `server/questions.ts`, `server/spec.ts`, `server/delivery.ts`, `server/message-queue.ts`, `shared/queue.ts`, `server/session-guard.ts`, `shared/follow-up.ts`, `shared/model.ts`, `shared/questions.ts`, `shared/put-in-chat.ts`, `shared/spec.ts`, `shared/task-trigger.ts`, `server/scheduled-tasks.ts`, `shared/task-due.ts`, `shared/task-view.ts`, `shared/task-dup.ts`, `shared/communication.ts`, `shared/activity.ts` | [workspaces](docs/workspaces.md) |
 | What each agent is working on now (the agent line on the panel and Home rows; sync_workspace `milestone`, `workspace_now`); what a PR's checks are doing (`checksState`) | `shared/now.ts`, `shared/pr-status.ts`, `client/now-lines.tsx` | [workspaces](docs/workspaces.md#what-each-agent-is-working-on) |
 | Agent peek: an agent's current turn on hover (panel lines, Home rows) or a phone sheet; `TurnView` rows, "timeline already on screen" | `shared/turn.ts`, `shared/peek.ts`, `client/turn-view.tsx`, `client/on-screen.tsx`, `server/transcript.ts` | [client](docs/client.md#agent-peek) |
+| Hand off main (a main agent hands its role to a copy of itself; off unless the developer's `handoff.json` allows it): who may, what refuses, the successor, promotion, accept, rollback, and the two native tools | `shared/handoff.ts`, `shared/handoff-record.ts`, `server/handoff.ts`, `server/handoff-files.ts`, `server/handoff-tools.ts`, `scripts/check-handoff.mjs`, `scripts/fake-claude-handoff.mjs` | [hand-off-main](docs/hand-off-main.md) |
 | Needs-you inbox, brief, Home | `server/inbox.ts`, `server/brief-timeline.ts`, `server/inbox-classifier.ts`, `shared/message-sender.ts`, `server/inbox-directory.ts`, `server/turn-timeline.ts`, `shared/inbox.ts`, `shared/brief.ts`, `shared/headline.ts`, `shared/optimistic-answers.ts`, `shared/optimistic-removals.ts`, `client/pending-removals.ts`, `shared/home.ts`, `shared/home-arrange.ts`, `shared/sending.ts`, `shared/needs-block.ts`, `shared/search.ts`, `shared/sort.ts`, `shared/attention.ts`, `server/dismiss.ts`, `client/dismiss.tsx`, `shared/catch-up.ts`, `client/catch-up.tsx`, `client/more-context.tsx`, `client/question-context.tsx`, `shared/question-draft.ts`, `client/question-draft.ts`, `shared/dictation.ts`, `client/dictation.tsx`, `server/context-requests.ts`, `shared/your-questions.ts`, `client/chat-seen.tsx` | [needs-you](docs/needs-you.md) |
 | Summary (internal id `about`), Rename title with AI | `server/about.ts`, `server/transcript.ts`, `shared/about.ts`, `server/rename.ts`, `shared/rename.ts` | [ai-roles](docs/ai-roles.md) |
 | Dispatch (New before 2.4): start work from an issue, PR, link or words | `shared/dispatch.ts`, `shared/issue-workspace.ts`, `shared/linear-issues.ts`, `shared/new-view.ts`, `server/dispatch.ts`, `server/linear-issues.ts`, `client/new.tsx`, `client/action-row.tsx`, `client/new-entry.tsx`, `shared/new-name.ts`, `shared/new-settings.ts`, `client/new-settings.tsx` | [dispatch](docs/dispatch.md) |
@@ -2608,6 +2609,18 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    developer: Needs you showed "#N is ready to merge" with a Merge button for PRs on a registry repository only its bot
    and maintainers can merge. Guarded by `tests/who-merges.test.ts`, `tests/pr-workflow.test.ts` and `INVARIANTS`
    ([docs/prs.md](docs/prs.md#who-merges)).
+209. **A handoff never gains permission and never moves what is in flight**
+   (`a-handoff-never-gains-and-never-moves-what-is-in-flight`). Hand off main is off unless the developer's
+   `handoff.json` names the workspace and lead profile; no RPC or tool writes that file. Its two tools are native only
+   and take the caller from `context.agent.id`: never in `AGENT_TOOLS`, `handlers` or the bridge's lists. The successor
+   copies the caller's saved config and launch environment (seen by the session_open hook, memory only, never written or
+   logged; only variables `env_keys` names, none built in), and is read back after every create hook; anything unknown, unreadable or different refuses, before create
+   whenever the caller's own restrictions can't be established. Anything of the caller's in flight refuses, and so does a
+   source that can't be read; nothing is migrated. The role moves only after the caller's turn ends and it stays idle for
+   `HANDOFF_QUIET_MS`, with every check run again inside one write. A superseded lead is never picked, handed back to or
+   claimed back; the developer's change wins; a missing receipt is never failure; nothing is archived, cancelled or
+   interrupted, and a message held for or redirected to the successor waits behind its running turn. Guarded by `tests/handoff.test.ts`, `tests/handoff-worker.test.ts`, `INVARIANTS`
+   (`supersededLeadViolations`) and `scripts/check-handoff.mjs` ([docs/hand-off-main.md](docs/hand-off-main.md)).
 
 ## Bugs
 

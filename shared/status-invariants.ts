@@ -1,3 +1,4 @@
+import { supersededLeadViolations } from "./handoff";
 import { boundHistory } from "./history";
 import { finishedBatch, finishedPrAction } from "./finished";
 import { recoveryBatch } from "./follow-up";
@@ -49,6 +50,11 @@ const inFlight = (w: Workspace) => w.batches.some(b => ["sending", "sent"].inclu
 const lines = (w: Workspace, now: number) => [liveLine(w, now).text, agentCard(w, now)?.line ?? "", batchView(w, now)?.line ?? "", ...needsYou(w, now).flatMap(i => [i.title, "blocker" in i ? i.blocker ?? "" : ""])];
 
 export const INVARIANTS: Invariant[] = [
+  {
+    id: "a-handoff-never-gains-and-never-moves-what-is-in-flight",
+    why: "2026-12-02, Hand off main: a lead that handed its role on, or a successor nothing verified, must never end up leading by itself, and a promoted handoff always means its successor leads (shared/handoff.ts, supersededLeadViolations).",
+    check: w => supersededLeadViolations(w),
+  },
   {
     id: "spinners-turn-in-step",
     why: "2026-12-02, the developer: the \"working\" spinners are \"at different times for each workspace\": each web spinner's CSS spin started when its row mounted. Every spinner runs from one origin (shared/spin.ts), so two spinners mounted at different times show the same angle at the same moment (scripts/screenshots.mjs --only spinner-phase).",

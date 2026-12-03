@@ -26,7 +26,7 @@ export type MessageSender =
    * its provider hook's feedback (the Stop-hook bookkeeping continuation and the other hook texts). A hook message's
    * `text` is the hook's words, unwrapped.
    */
-  | { kind: "follow-up"; what: "batch" | "recovery" | "answer" | "hook"; text: string }
+  | { kind: "follow-up"; what: "batch" | "recovery" | "answer" | "hook" | "handoff"; text: string }
   /** The developer's words routed by the Overseer. `text` has the "From … via Overseer:" prefix stripped. */
   | { kind: "overseer-forward"; text: string }
   /** Paseo's own injected prompts (schedule fires, unknown kinds) and the provider harness's wrappers. */
@@ -39,7 +39,9 @@ export type MessageSender =
 export const FORWARD_PREFIXES = ["From the developer via Overseer:", "From Tom via Overseer:"] as const;
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** Follow-up's own message prefixes, any version's spelling (shared/legacy.ts keeps 1.x's). */
-const FOLLOW_UP: { prefix: RegExp; what: "batch" | "recovery" | "answer" }[] = [
+const FOLLOW_UP: { prefix: RegExp; what: "batch" | "recovery" | "answer" | "handoff" }[] = [
+  // Hand off main's briefing (shared/handoff.ts HANDOFF_PREFIX): the old lead's words, never the developer's.
+  { prefix: /^Follow-up handoff\b/, what: "handoff" },
   { prefix: new RegExp(`^(?:${BATCH_PREFIXES.map(escapeRe).join("|")})\\b`), what: "batch" },
   { prefix: new RegExp(`^(?:${RECOVERY_TITLES.map(escapeRe).join("|")})\\b`), what: "recovery" },
   { prefix: /^Follow-up answer\b/, what: "answer" },
@@ -150,7 +152,7 @@ export function senderLabel(s: MessageSender): string | null {
       const who = s.title ?? "another agent";
       return s.event === "message" ? `From ${who}` : `${s.title ?? "A child agent"} ${{ finished: "finished", errored: "errored", "permission-required": "needs permission", closed: "closed" }[s.event]}`;
     }
-    case "follow-up": return s.what === "batch" ? "Follow-up batch" : s.what === "recovery" ? "Follow-up recovery" : s.what === "answer" ? (onBehalfOf(s.text) ? `Answer from ${onBehalfOf(s.text)!.title}` : "Follow-up answer") : null;
+    case "follow-up": return s.what === "batch" ? "Follow-up batch" : s.what === "recovery" ? "Follow-up recovery" : s.what === "answer" ? (onBehalfOf(s.text) ? `Answer from ${onBehalfOf(s.text)!.title}` : "Follow-up answer") : s.what === "handoff" ? "Follow-up handoff" : null;
     case "overseer-forward": return "You, via Overseer";
     case "system": return null;
   }

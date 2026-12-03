@@ -2,6 +2,7 @@ import { finishedPr, finishedTask } from "./finished";
 import { sendItems } from "./send-words";
 import { GITHUB_OFF } from "./github-setup";
 import { z } from "zod";
+import { handoffSchema, supersededSchema } from "./handoff-record";
 import { OUTSIDE_ASKS_MAX, outsideAnswerSchema, outsideRunSchema } from "./outside-run";
 import { deliveryReceiptSchema } from "./queue";
 import { OBSERVATION_FRESH_MS } from "./poll";
@@ -205,6 +206,12 @@ export const workspaceSchema = z.object({
   mainHistory: z.array(z.object({ from: idSchema, to: idSchema, by: z.string(), reason: z.string().nullable(), at: z.string() })).optional(),
   /** When the main agent last made a main-agent call (sync, tasks, questions, needs_you, Done), hourly at most. */
   mainWorkAt: z.string().optional(),
+  /** Bumped by every main-role change (setMainAgent). Handoff accept, rollback, Undo and queue sends check it. */
+  mainGeneration: z.number().int().nonnegative().optional(),
+  /** Leads that handed the role on (or a successor set aside): never picked or handed back to until the developer restores them. */
+  supersededLeads: z.array(supersededSchema).optional(),
+  /** The newest Hand off main here (shared/handoff.ts, docs/hand-off-main.md). Absent: none ever. */
+  handoff: handoffSchema.nullable().optional(),
   enable_tracking: z.boolean().default(false), enable_auto_sends: z.boolean().default(false), hold: z.string().nullable(), archived: z.boolean(),
   /**
    * Later on a workspace-only Needs-you row (no inbox flag to snooze): `until` an ISO time or "next-event", over the

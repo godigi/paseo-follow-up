@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, writeFile, rename, lstat } from "node:fs/promises";
+import { mkdir, readFile, writeFile, rename, lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { runnerSource } from "./wait-runner-source";
@@ -94,6 +94,28 @@ export class WaitJobs {
     if (await lstat(join(path, "job.json")).then(() => true, () => false)) return path;
     const legacy = this.path(owner, jobId, this.legacyDirectory);
     return await lstat(join(legacy, "job.json")).then(() => legacy, () => path);
+  }
+
+  /**
+   * How many of the agent's jobs may still be running: started, no exit receipt, and inside their time limit (a runner
+   * killed outright never writes one). Hand off main refuses while any is (shared/handoff.ts). Throws when unreadable.
+   */
+  async running(agentId: string, now = Date.now()): Promise<number> {
+    if (!/^[a-z0-9_-]{1,128}$/i.test(agentId)) throw new Error("Invalid agent identity");
+    let count = 0;
+    for (const root of [this.directory, ...(this.legacyDirectory ? [this.legacyDirectory] : [])]) {
+      const mine = join(root, "jobs", agentId);
+      const ids = await readdir(mine).catch(error => { if (missing(error)) return [] as string[]; throw error; });
+      for (const id of ids) {
+        const path = join(mine, id);
+        if (await lstat(join(path, "result.json")).then(() => true, error => { if (missing(error)) return false; throw error; })) continue;
+        const started = await lstat(join(path, "started")).catch(error => { if (missing(error)) return null; throw error; });
+        if (!started) continue;
+        const limit = Number(await readFile(join(path, "timeout"), "utf8").catch(() => "")) || MAX_JOB_TIMEOUT_SECONDS;
+        if (now - started.mtimeMs < (limit + 600) * 1000) count++;
+      }
+    }
+    return count;
   }
 
   /** Writes the job record and returns the exact command to run. Runs nothing. */

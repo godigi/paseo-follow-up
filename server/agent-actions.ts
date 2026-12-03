@@ -20,6 +20,7 @@ import type { Pr, State, Workspace } from "../shared/model";
 import { configuredReviewers, reviewerLoginSchema, noReviewers, resolveReviewers, reviewerConfig, reviewerLabel, withoutAuthor, type ReviewerEntry } from "../shared/reviewers";
 import { findWorkspace } from "./engine";
 import { checkMainClaim, lastMainChange, setMainAgent, type MainAgentInfo } from "./discovery";
+import { neverPicked } from "../shared/handoff";
 import type { InboxAction } from "./inbox";
 import { priorityInputSchema, type Priority } from "../shared/priorities";
 import type { AboutView } from "../shared/about";
@@ -80,9 +81,11 @@ void DISPLAY_TOOLS;
 
 /** The developer's control panel switches (Auto-send, Resume, Retry). The button and the agent tool share it. */
 /** `timeZone`: where a snooze's "tonight"/"tomorrow" are (the developer's, from their client; the host's without one). */
-export function controlWorkspace(state: State, input: { workspaceId: string; enable_auto_sends?: boolean; clearHold?: boolean; retryBatchId?: string; retryTask?: string; taskAuto?: { key: string; auto: boolean }; mainAgentId?: string; snooze?: { until: string } | null }, now = Date.now(), timeZone?: string | null): Workspace {
+export function controlWorkspace(state: State, input: { workspaceId: string; enable_auto_sends?: boolean; clearHold?: boolean; retryBatchId?: string; retryTask?: string; taskAuto?: { key: string; auto: boolean }; mainAgentId?: string; mainGeneration?: number; snooze?: { until: string } | null }, now = Date.now(), timeZone?: string | null): Workspace {
   const w = findWorkspace(state, input.workspaceId);
   if (!w.enable_tracking || w.archived) throw new Error("Activate this workspace before changing follow-up controls.");
+  // Undo names the main-role generation it was drawn for: a role that moved again since is never put back blindly.
+  if (input.mainGeneration !== undefined && input.mainGeneration !== (w.mainGeneration ?? 0)) throw new Error("The main agent changed again since you saw this. Check who is main, then choose.");
   if (input.mainAgentId && input.mainAgentId !== w.mainAgentId) {
     if (!w.contributorAgentIds?.includes(input.mainAgentId)) throw new Error("That agent isn't one of this workspace's root agents. Refresh and pick another.");
     setMainAgent(w, input.mainAgentId, "developer", now);
@@ -374,7 +377,7 @@ export class AgentActions {
       if (!fresh || fresh.id !== w.id || fresh.mainAgentId !== from) throw new Error("The main agent changed since the dry run. Run make_main_agent again.");
       const again = await check(fresh);
       if (again.blockers.length) throw new Error(again.blockers.join(" "));
-      await this.d.store.mutate(state => { const current = findWorkspace(state, w.id); if (current.mainAgentId !== from) throw new Error("The main agent changed since the dry run."); setMainAgent(current, target, "claim", this.now(), { by: `agent:${caller}`, reason }); });
+      await this.d.store.mutate(state => { const current = findWorkspace(state, w.id); if (current.mainAgentId !== from) throw new Error("The main agent changed since the dry run."); if (neverPicked(current).has(target)) throw new Error("Only the developer can make that agent the main one."); setMainAgent(current, target, "claim", this.now(), { by: `agent:${caller}`, reason }); });
       await this.note(caller, from, "make_main_agent");
       return { workspaceId: w.id, mainAgentId: target, previous: from, reason, undo: "The developer can undo it from the workspace panel; the previous main can't take it back on its own for 2 hours." };
     }, 2 * 60_000);

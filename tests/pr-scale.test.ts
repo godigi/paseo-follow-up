@@ -206,6 +206,10 @@ test("pr-scale: prRefs and browserBatches", () => {
  * until someone decides which it is (invariant pr-scale-lists-batch-not-throw).
  */
 const FIXED_CAPS: Record<string, string> = {
+  "shared/handoff-record.ts:envKeys:20": "the names of a handoff's launch environment: only ones handoff.json allows, itself capped at HANDOFF_ENV_KEYS_MAX",
+  "shared/handoff.ts:env_keys:HANDOFF_ENV_KEYS_MAX": "the developer's own handoff.json, written by hand; over it reads as off",
+  "shared/handoff.ts:workspaces:100": "the developer's own handoff.json, written by hand; over it reads as off",
+  "shared/handoff.ts:profiles:HANDOFF_PROFILES.length": "at most one of each profile a handoff allows",
   "shared/usage-record.ts:refused:20": "a usage row's refused tool names: refusedCalls keeps at most 20 per job, never grows with a workspace",
   "shared/home-arrange.ts:projects:200": "Display filter the developer picks by hand (home_view); bounds a bad set_display, never grows with a workspace",
   "shared/home-arrange.ts:labels:100": "Display filter the developer picks by hand (home_view); bounds a bad set_display, never grows with a workspace",
