@@ -603,7 +603,7 @@ function PermissionCard({ s, theme, compact, onDone }: { s: DeckCard["s"]; theme
 function BriefAsk({ s, w, theme, compact, deps, onDismissed }: { s: DeckCard["s"]; w: ListWorkspace | undefined; theme: Theme; compact: boolean; deps: CatchUpDeps; onDismissed?: () => void }) {
   const read = useRpc(inboxBriefRpc);
   const brief = useQuery({ queryKey: ["follow-up", "home-brief", s.agentId, "catch-up"], queryFn: () => read({ agentId: s.agentId! }), enabled: !!s.agentId });
-  const b = briefBesideLater(liveBrief(brief.data?.brief), w as Workspace | undefined, Date.now());
+  const b = briefBesideLater(liveBrief(brief.data?.brief), w, Date.now());
   if (!b) return <Text style={text(theme.colors, compact).ask}>{s.line}</Text>;
   return <BriefCard {...({ embedded: true, item: { data: b }, theme, layout: { compact }, agentId: s.agentId, deps: deps.briefDeps, onDismissed } as unknown as Parameters<typeof BriefCard>[0])} />;
 }

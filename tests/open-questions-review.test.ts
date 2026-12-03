@@ -390,3 +390,98 @@ test("re-timing a Later row that holds two deadlines, then Undo, gives each ques
     assert.deepEqual(await each(), [["question:Q1", first], ["question:Q2", second]]);
   } finally { await probe.unmount(); }
 });
+
+// ---------- the redesign's screens ----------
+
+const { pendingAnswers, pendingKey, subscribePendingAnswers, clearPendingAnswer } = await import("../client/pending-answers");
+const { hosts, toastsNow, dismissToast } = await import("../client/toast-store");
+const { withPendingAnswers } = await import("../shared/optimistic-answers");
+
+/** Sources whose live store reads the developer's answers in flight, as the real one does (client/live.tsx). */
+function answeringSources(rows: InboxRow[], w: ListWorkspace, moves: Moves = []) {
+  const base = sourcesFor(rows, [w], moves) as unknown as Record<string, any>;
+  let version = 1, drawn: ListWorkspace[] | null = null;
+  const listeners = new Set<() => void>();
+  const off = subscribePendingAnswers(() => { version++; drawn = null; for (const l of listeners) l(); });
+  const all = () => drawn ??= [withPendingAnswers(w, pendingAnswers(), pendingKey)];
+  const live = { subscribe: (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; }, version: () => version, get: (id: string) => all().find(x => x.id === id), all, archived: () => [], refresh: () => {} };
+  return { sources: { ...base, live } as never, stop: off };
+}
+
+test("one open deck: an accepted answer stays done, a refused one comes back next though the deck moved on", async t => {
+  agents([]);
+  const w = acme({ questions: [question("Q1"), question("Q2"), question("Q3")] });
+  const replies = new Map<string, { accept: () => void; refuse: () => void }>();
+  forgetKept?.();
+  native.rpc.reply = (name, input) => name !== "follow.answer-question" ? reply(w)(name) : new Promise((resolve, reject) => {
+    replies.set(input.questionId, { accept: () => resolve({ question: { answer: { delivery: { state: "sent" } } } }), refuse: () => reject(new Error("Follow-up is restarting.")) });
+  });
+  const { sources, stop } = answeringSources([running(MAIN)], listEntry(w) as ListWorkspace);
+  t.after(() => { stop(); for (const id of ["Q1", "Q2", "Q3"]) clearPendingAnswer(W, id); });
+  const deck = await mount(catchUp(sources), { hangs: true });
+  try {
+    const answer = async (id: string) => {
+      assert.match(deck.texts(), new RegExp(`${id} · Decide ${id}`));
+      await deck.press(/^A\. Now/);
+      await deck.press(/^Send to agent$/);
+      await until(() => replies.has(id), `${id}'s answer to be sent`);
+    };
+    await answer("Q1");
+    await answer("Q2");
+    assert.match(deck.texts(), /Q3 · Decide Q3/);
+    await quietly(() => act(async () => { replies.get("Q1")!.accept(); }));
+    await quietly(() => act(async () => { replies.get("Q2")!.refuse(); }));
+    await deck.settle();
+    assert.match(deck.texts(), /Q3 · Decide Q3/, "the card on screen stays");
+    await deck.press(/^Skip this question/);
+    assert.match(deck.texts(), /Q2 · Decide Q2/, "the refused one is next");
+    assert.match(deck.texts(), /Not sent/);
+    // Its Retry on the card goes out and is accepted: the deck goes on to what is left, never back to Q1.
+    replies.delete("Q2");
+    await deck.press(/^Retry sending your Q2 answer/);
+    await until(() => replies.has("Q2"), "the Retry to be sent");
+    await quietly(() => act(async () => { replies.get("Q2")!.accept(); }));
+    await deck.settle();
+    assert.doesNotMatch(deck.texts(), /Q1 · Decide Q1/);
+  } finally { await deck.unmount(); }
+});
+
+test("a refused workspace Later that the toast's Retry then saves moves the deck on", async t => {
+  agents([]);
+  const w = acme({ questions: [question("Q1"), question("Q2")] });
+  let refuse = true;
+  forgetKept?.(); native.rpcCalls.length = 0;
+  native.rpc.reply = name => { if (name !== "follow.control") return reply(w)(name); if (refuse) throw new Error("Follow-up is restarting."); return w; };
+  hosts.push(-1);
+  t.after(() => { hosts.splice(hosts.indexOf(-1), 1); for (const x of [...toastsNow()]) dismissToast(x.id); });
+  const deck = await mount(catchUp(sourcesFor([running(MAIN)], [listEntry(w) as ListWorkspace])));
+  try {
+    await deck.press(/^Later$/);
+    assert.deepEqual(deck.names(/^Next event/), [], "a question card offers times only");
+    await deck.press(/^Tomorrow/);
+    await until(() => toastsNow().some(x => x.tone === "error"), "the refusal's toast");
+    assert.match(deck.texts(), /Q1 · Decide Q1/);
+    refuse = false;
+    await quietly(() => act(async () => { toastsNow().find(x => x.tone === "error")!.actions.find(a => a.label === "Retry")!.onPress(); }));
+    await deck.settle();
+    assert.match(deck.texts(), /Q2 · Decide Q2/, "saved by Retry, so the deck moved on");
+    const sent = native.rpcCalls.filter(c => c.name === "follow.control").map(c => c.input.asks);
+    assert.equal(sent.length, 2);
+    assert.deepEqual(sent[1], sent[0], "Retry repeats the click: the same asks, time and stamp");
+  } finally { await deck.unmount(); }
+});
+
+test("Home's pane offers a question's row times only, and a row without one keeps next event", async () => {
+  for (const [name, rows, item, offers] of [
+    ["the main agent's flag with the question", [row(MAIN, { needs: flag(5) })], `agent:${MAIN}`, false],
+    ["a contributor's permission", [row(HELPER, { needs: flag(5, "permission") })], `agent:${HELPER}`, true],
+  ] as const) {
+    agents([]);
+    const home = await homeAt(item, [...rows], acme());
+    try {
+      await home.press(/^Later…|^Open Later|^Later$/);
+      assert.ok(home.names(/^Tomorrow/).length || /Tomorrow/.test(home.texts()), name);
+      assert.equal(/Next event/i.test(home.texts()), offers, name);
+    } finally { await home.unmount(); }
+  }
+});

@@ -2623,19 +2623,37 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    and question (`ws:<id>|Q3`), so it holds across owner changes; a brief that links a dealt question is not a second
    card. The row menu, next-item (`nextNeeds`, `nextAgent`), the pill, the badge and the Overseer digest read the same
    selection, and `inbox_list` adds a `workspace_questions` entry (no agentId, not flagged) beside the agent rows.
-   **Only the developer's own Later puts a question off**, recorded per need with who set it (`Workspace.askLater`,
-   `shared/ask-later.ts`): from the main agent's row (it governs that row too) or the workspace's own rows. A covered
-   question stays in Later while a new one shows; a legacy snooze with no actor and an agent's snooze hide none (an
-   agent-row snooze still governs that row). **A move covers only what was on screen**: the click carries the keys
-   (`askKeys`, `snoozeKeys`) and the worker never recomputes them; Bring back now, re-timing and Undo act on exactly
-   what the row shows, each need keeping its own end. "Next event" ends on a new need, and one set from an agent's row
-   also on that row's next flag. **Coverage that ended stays ended** (`endLater`, run on every committed workspace),
-   for the workspace's own Later too, and the set "next event" is judged against is stored once (`askLaterSeen`). **An answer to another question never clears a flag or its Later** while the open brief links
-   a question that is open or missing (`withSettledBrief`). 2026-12-02: three open questions, one holding a release,
-   were out of Needs you while any root agent ran, and an answer delivered after a flag rose cleared it under a brief
-   naming four unanswered ones. Guarded by `tests/open-questions-needs-you.test.ts`,
-   `tests/open-questions-background.test.ts`, `tests/open-questions-worker.test.ts`,
-   `tests/open-questions-clicks.test.ts`, `tests/open-questions-review.test.ts` and `INVARIANTS` ([docs/needs-you.md](docs/needs-you.md#open-questions-stay-in-needs-you)).
+   **Only the developer's own Later puts a question off** (`Workspace.askLater`, `shared/ask-later.ts`), and only as
+   invariant 210 says. A legacy snooze, a generic one and an agent's snooze hide none (an agent-row snooze still governs
+   that row). **An answer to another question never clears a flag or its Later** while the open brief links a question
+   that is open or missing (`withSettledBrief`). 2026-12-02: three open questions, one holding a release, were out of
+   Needs you while any root agent ran, and an answer delivered after a flag rose cleared it under a brief naming four
+   unanswered ones. Guarded by `tests/open-questions-needs-you.test.ts`, `tests/open-questions-background.test.ts`,
+   `tests/open-questions-worker.test.ts`, `tests/open-questions-clicks.test.ts`, `tests/open-questions-review.test.ts`
+   and `INVARIANTS` ([docs/needs-you.md](docs/needs-you.md#open-questions-stay-in-needs-you)).
+
+210. **A question's Later ends only by time** (`a-question-s-later-ends-only-by-time`). A Later covers exactly the ask
+   occurrences the clicked row showed, each until a fixed time. An occurrence (`NeedItem.occurrence`) is the item, when
+   it was asked, for another plugin's ask what it says, and for an unsent or failed answer the answer and its delivery
+   attempt, so a re-asked question, its answer and a new attempt that needs the developer are each new. Every menu
+   writes it with one call, `follow.control` `asks`, naming the row, the occurrences and the click's stamp; the worker
+   takes the actor from the caller (developer only), refuses anything but a time ("next event" included, whether it
+   comes as `asks` or as a `snooze` naming a question), and never fills in or widens the list. A row that shows an ask
+   offers only times; a row that shows none keeps "next event". Only the clock, Bring back now or Undo changes what is
+   covered: no new need, flag, setting, merge or restart ends or revives it. Undo gives each ask the Later that click
+   replaced, leaves a newer move alone, and a repeated request changes nothing. Every `follow.control` reply is
+   strictly newer than any cached copy, on a tied clock too. The agent row's own snooze is unchanged and moves only
+   the agent's flag. **A brief never brings a covered question back** (`a-brief-never-brings-a-covered-question-back`,
+   `rowBesideLater`, `briefBesideLater`): its linked ids are read against open and covered asks; it asks only for the
+   rest, and with nothing left it says nothing and the finish it came with no longer flags, while a permission, a
+   failure or any other flag stays. **An answer is done once accepted** (`an-answer-is-done-once-accepted`): Catch up
+   keys a question's card by occurrence; a submission in flight is "sending", not over; refused, that card opens again
+   and is next even if the deck moved on; accepted, it is done, whether from the card, its Retry or the toast's. A
+   Later the toast's Retry saves moves the deck as the first try would. 2026-12-02, two reviews: Later that could end
+   on an event came back after it had ended (twice, by different routes), covered a question that arrived just before
+   the click, and let a re-asked outside question inherit an old one; a refused answer counted as done. Guarded by
+   `tests/open-questions-redesign.test.ts`, `tests/open-questions-review.test.ts`,
+   `tests/open-questions-worker.test.ts` and `INVARIANTS` ([docs/needs-you.md](docs/needs-you.md#later-on-a-question)).
 
 ## Bugs
 

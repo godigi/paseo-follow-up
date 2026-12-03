@@ -281,3 +281,11 @@ test("fixture (2026-12-02, hidden questions): a running root agent never takes a
   assert.deepEqual(askOwnerViolations(buildHome({ rows: [running], tracked: [w], paseo: [], now: clock }), [{ key: "question:Q1" }], w.id), []);
   assert.deepEqual(violations(w, clock), []);
 });
+
+test("fixture (2026-12-02, in review): a Later on a question ends only by time, and a brief never brings a covered one back", async () => {
+  const asked = questionSchema.parse({ id: "Q1", title: "Retry window", question: "How long?", options: opts("An hour", "A day"), recommend: "A", askedBy: "main-agent", askedAt: new Date(clock).toISOString(), mode: "work-around" });
+  const record = (until: string) => ({ key: "question:Q1@0000000000000000", by: "developer" as const, until, at: new Date(clock).toISOString() });
+  const found = (until: string) => violations(workspace({ questions: [asked], prs: [], askLater: [record(until)] }), clock).map(v => v.id);
+  assert.deepEqual(found("next-event"), ["a-question-s-later-ends-only-by-time"]);
+  assert.deepEqual(found(new Date(clock + 3_600_000).toISOString()), []);
+});

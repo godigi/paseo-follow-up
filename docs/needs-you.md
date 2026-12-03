@@ -134,14 +134,14 @@
 - **Workspace Later.** A workspace-only Needs-you row (a hold, repairs to send, a question with no agent flag) has no
   inbox flag to snooze. Its Later (row menu, Catch up, `snooze_workspace`, `follow.control` `snooze` with `snoozeKeys`,
   the items the row shows) sets `Workspace.snooze` over the needs there when it was set (`needKey`), with who set it
-  (`by`). It keeps everything but questions and answers in Later until the time passes or a new need appears, and one
-  that ended stays ended (the new need going away puts nothing back). An item that turned up just before the click, so
-  the row didn't show it, stays in Needs you (`except`). Bring back now clears it; Undo (`undoSnooze`) puts back the
-  Later it replaced. Questions and unsent or failed answers go to Later only on the developer's own move, one record per
-  need (`Workspace.askLater`; [below](#open-questions-stay-in-needs-you)): `snooze_workspace` on a workspace with
-  nothing but those is refused. Every count (the header dot, the pill, Home) goes through `activeNeeds()`
-  (`needsInLater`, `shared/attention.ts`), so none counts what is in Later; the panel's card stays, reading "Later until
-  …" when all of it is. The Undo bar undoes it like an agent's Later. Invariant `snooze-can-wake`.
+  (`by`). It keeps everything but questions and answers in Later while its time lies ahead (or "next event") and every
+  need there was there when it was set. An item that turned up just before the click, so the row didn't show it, stays
+  in Needs you (`except`). Bring back now clears it; Undo (`undoSnooze`) puts back the Later it replaced. Questions and
+  unsent or failed answers go to Later only on the developer's own move, [below](#later-on-a-question):
+  `snooze_workspace` on a workspace with nothing but those is refused. Every count (the header dot, the pill, Home) goes
+  through `activeNeeds()` (`needsInLater`, `shared/attention.ts`), so none counts what is in Later; the panel's card
+  stays, reading "Later until …" when all of it is. The Undo bar undoes it like an agent's Later. Invariant
+  `snooze-can-wake`.
 - **A workspace Later under an agent flag.** If the main agent raises a flag while the workspace's own items are in
   Later, the agent's row shows and the workspace Later stays: it covers the workspace's items, which the flag doesn't
   change, and the developer chose its time. The agent's pane lists it under the agent's own Later, one row each
@@ -300,19 +300,9 @@ delivery included).
   open a workspace's questions in Home's place for them. The pill, the header dot and the Overseer digest (the line of
   the row that owns the asks) read it too. `inbox_list` adds an entry per workspace with asks
   (`entry: "workspace_questions"`, `agentId: null`, `flagged: false`, `questions`).
-- **Later is the developer's** (`Workspace.askLater`, `shared/ask-later.ts`): a record per need with `by`, its time,
-  and the agent row it was set from. A Later or Bring back now covers only the asks the clicked row showed, which the
-  click carries (`askKeys` on `follow.inbox-act`, `snoozeKeys` on `follow.control`); the worker never works them out,
-  so a question that arrived just before the click isn't put off unseen. Later on the main agent's row (pill, row menu,
-  Home, Catch up, ⌘K, which takes what the row holds at the key press) records them; Bring back now takes back
-  whichever row put them off, and they move with the row on the click (`client/pending-later.ts`). Undo gives each ask
-  the Later it replaced, with that one's own end. Later on a workspace's row covers what the row shows. A covered question stays in Later while a new one shows; when
-  another row is in Needs you for the workspace, the covered ones keep a Later row of their own (`ws:<id>:later`).
-  "Next event" ends when a need turns up that it wasn't set over, and one set from an agent's row also when that row
-  flags again. Coverage that ended stays ended: the store drops it as the workspace is committed (`endLater`), so what
-  ended it going away again puts nothing back. The needs "next event" was set over are kept once per workspace
-  (`askLaterSeen`). A snooze saved before records named an actor, and any snooze an agent set, hides no question; an
-  agent-row snooze still governs its own row.
+- **Later is the developer's**, and works as [Later on a question](#later-on-a-question) says. A snooze saved before
+  records named an actor, a generic one and any snooze an agent set hide no question; an agent-row snooze still governs
+  its own row.
 - **Every surface acts on that selection.** A Home row's pane (its Needs you, its More menu, the head's count) shows
   the items the row owns (`rowNeeds`, `viewRow`). The pane of the row added for asks shows no agent permission, and a
   reply typed there goes to the main agent and leaves the questions asking. The side panel and the tab have no row:
@@ -322,6 +312,33 @@ delivery included).
 - **A flag isn't cleared from under open questions** (`withSettledBrief`): while the open brief links a question that
   is open (or missing from the copy), an answer to another question clears neither the flag nor its Later. Visibility
   doesn't depend on the flag: a message from the developer may clear it, and the questions stay on a row.
+
+## Later on a question
+
+Invariant `a-question-s-later-ends-only-by-time`. It is time-only.
+
+- **What is covered.** One record per ask occurrence on the workspace (`Workspace.askLater`, `shared/ask-later.ts`),
+  each until a fixed time. An occurrence (`NeedItem.occurrence`, `shared/attention.ts`) is the item's key and a mark
+  of: when the question was asked; for another plugin's ask, what it says too; for an unsent or failed answer, the
+  answer and its delivery attempt. So an ask made again, the answer to a covered question failing, and a new attempt
+  failing are each new, and show.
+- **One call.** The row menu, Home's pane and phone dock, the side panel and tab's More, the pill, Catch up and ⌘K all
+  write it with `follow.control` `asks`: `later` (the row, the occurrences it shows, the time, the click's stamp),
+  `back` (the row and occurrences) or `undo` (the click's stamp). The worker records only the developer's moves, only
+  until a time, and only over named occurrences that are still there. A row that shows an ask offers only times; a row
+  that shows none (a contributor's permission, say) keeps "next event".
+- **The main agent's row** is two things: its flag, snoozed through the inbox as before, and its asks, moved with the
+  call above. The questions go first; if either is refused the click puts nothing off.
+- **What changes it.** The clock, Bring back now and Undo. No new need, flag, setting, merge or restart does. Undo
+  gives each ask the Later that click replaced and leaves one moved since alone; a request sent again changes nothing.
+  Every reply is strictly newer than any copy a client holds.
+- **Briefs** (`a-brief-never-brings-a-covered-question-back`). A brief's linked questions are read against open and
+  covered ones: it asks only for the rest, in the open question's words when one is left. With nothing left it draws
+  nowhere in Needs you, and the finish it came with no longer flags; a permission, a failure or another flag stays.
+  The chat's own card is the transcript and is unchanged.
+- **Catch up** (`an-answer-is-done-once-accepted`). A question's card is keyed by occurrence. An answer (or Remove)
+  in flight leaves the card "sending": the deck moves on, and the end screen counts it as still sending. Refused, it
+  opens again as the very next card; accepted, it is done.
 
 ## Catch up
 

@@ -459,7 +459,7 @@ export function buildHome(input: { rows: InboxRow[]; tracked: Workspace[]; paseo
   for (const raw of rows) {
     const ws = raw.workspaceId ? tracked.get(raw.workspaceId) : undefined;
     const settled = withSettledBrief(raw, ws);
-    const row = rowBesideLater(settled, ws as Parameters<typeof rowBesideLater>[1], now);
+    const row = rowBesideLater(settled, ws, now);
     if (row.workspaceId && !anyAgent.has(row.workspaceId)) anyAgent.set(row.workspaceId, row.agentId);
     const section = sectionOf(row, now);
     // briefs-from-closed-agents: a flag nobody can act on leaves the list; a closed agent's old ask folds into Older.

@@ -520,7 +520,7 @@ export function DetailPane({ s, model, theme, compact, deps, openFull, signOffNe
   const listed = useSyncExternalStore(live.subscribe, () => s.workspaceId ? live.get(s.workspaceId) : undefined, () => undefined);
   const w: ListWorkspace | undefined = openRowCopy<ListWorkspace>(listed, full);
   // As Home read the row: a brief never brings back a question in the developer's Later (rowBesideLater).
-  const row = stored && rowBesideLater(stored, w as Workspace | undefined, Date.now());
+  const row = stored && rowBesideLater(stored, w, Date.now());
   const agent = useAgentLive(flagAgent);
   // This pane draws the agent's Chat section, so its row doesn't peek (shared/peek.ts timelineOnScreen).
   useMarkTimelineOnScreen(s.agentId);
@@ -538,7 +538,7 @@ export function DetailPane({ s, model, theme, compact, deps, openFull, signOffNe
   const [laterOpen, setLaterOpen] = useKept(`home:${s.key}:later`, false);
   const [busy, setBusy] = useState<string | null>(null);
   const live$ = flagAgent ? liveBrief(brief.data?.brief) : null;
-  const b = stored?.snooze ? live$ : briefBesideLater(live$, w as Workspace | undefined, Date.now());
+  const b = stored?.snooze ? live$ : briefBesideLater(live$, w, Date.now());
   // The pane shows what its row owns, never the rest of the workspace's items (rowNeeds).
   const workspaceNeeds = w ? needsYou(w) : [];
   const asks = rowNeeds(workspaceNeeds, s);

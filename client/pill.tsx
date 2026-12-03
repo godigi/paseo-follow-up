@@ -37,7 +37,7 @@ const UNDO_TITLE: Record<string, TextKey> = { sign_off: "moves.signedOff", later
 type Deps = { inbox: InboxStore; live: LiveStore; openPanel: (workspaceId: string) => void; openNext: (from: string) => void };
 type Target = { agentId: string; workspaceId: string; row: InboxRow | null; workspace: ListWorkspace | null; items: NeedItem[] };
 /** The row as Home reads it: a brief never brings back a question in the developer's Later. */
-const besideLater = (row: InboxRow | null, w: ListWorkspace | undefined, now: number): InboxRow | null => row && rowBesideLater(row, w as Parameters<typeof rowBesideLater>[1], now);
+const besideLater = (row: InboxRow | null, w: ListWorkspace | undefined, now: number): InboxRow | null => row && rowBesideLater(row, w, now);
 
 /** Every agent that may carry the pill: inbox rows with a workspace, plus each tracked workspace's main agent. */
 export function targets(rows: InboxRow[], workspaces: ListWorkspace[], now: number): Map<string, Target> {

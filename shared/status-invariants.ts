@@ -11,7 +11,8 @@ import { briefAnswer, briefAnswers, briefAsks, briefStep, reviewersBriefPr, shou
 import { workspaceHeadline, sayNew, repeatsRow, flagHeadline, HEADLINE_WORD, FYI_KEYS, isAsk } from "./headline";
 import { finishOutlived, flagFate, newEntry, prEndEvent, REASONS, reduce, type InboxRow } from "./inbox";
 import { blockedOnDeveloper, completionCheck, liveWorkingTask, summary } from "./model";
-import { activeNeeds, isDeveloperAsk, liveLine, needsYou, reviewersAskStands, type NeedItem } from "./attention";
+import { activeNeeds, isDeveloperAsk, liveLine, needKey, needsYou, occurrencesOf, reviewersAskStands, type NeedItem } from "./attention";
+import { rowBesideLater } from "./ask-later";
 import { buildHome, HOME_GROUPS, homeCounts, prChip, trackedGroup, type HomeModel } from "./home";
 import { freshPriorities, type Priority } from "./priorities";
 import { agentCard, automaticHold, batchView, holdSuperseded } from "./status";
@@ -766,6 +767,38 @@ export const INVARIANTS: Invariant[] = [
         if (v) return `${name}: ${v.detail}`;
       }
       return null;
+    },
+  },
+  {
+    id: "a-question-s-later-ends-only-by-time",
+    why: "2026-12-02, in review: Later on a question that could end on an event had to agree across worker commits, a separate settings store and cached copies, and an ended one came back twice, by different routes. A question or an unsent or failed answer is in Later only under the developer's record of that occurrence, each until a time; no workspace snooze, generic or from an agent, hides one.",
+    check(w, now) {
+      if (!w.enable_tracking || w.archived) return null;
+      for (const r of w.askLater ?? []) for (const until of [r.until, r.was?.until]) if (until !== undefined && !/^\d{4}-\d{2}-\d{2}T/.test(until)) return `${r.key} is in Later until "${until}", not a time`;
+      if (!w.questions?.length && !w.outsideRun) return null;
+      const bare = { ...w, prs: [], askLater: [] };
+      const asks = needsYou(bare, now).filter(isDeveloperAsk);
+      const snoozed = { ...bare, snooze: { until: "next-event", at: new Date(now).toISOString(), keys: needsYou(bare, now).map(needKey), by: "developer" } };
+      const left = activeNeeds(snoozed, now).filter(isDeveloperAsk);
+      return left.length === asks.length ? null : `a workspace snooze hid ${asks.length - left.length} of ${asks.length} asks`;
+    },
+  },
+  {
+    id: "a-brief-never-brings-a-covered-question-back",
+    why: "2026-12-02, in review: a question put in Later came back through the agent brief that linked it, as the row's headline and its own card. With every question a brief links in Later, the finish it came with flags nothing; a permission stays.",
+    check(w, now) {
+      if (!w.enable_tracking || w.archived || !w.questions?.length) return null;
+      const bare = { ...w, prs: [], askLater: [] };
+      const asks = needsYou(bare, now).filter(isDeveloperAsk);
+      const ids = asks.flatMap(i => "questionId" in i ? [i.questionId] : []);
+      if (!ids.length) return null;
+      const put = { ...bare, askLater: occurrencesOf(asks).map(key => ({ key, by: "developer" as const, until: new Date(now + 86_400_000).toISOString(), at: new Date(now).toISOString() })) };
+      const at = new Date(now).toISOString();
+      const reason = (name: "finished" | "permission") => ({ reason: name, at, detail: name, dedupeKey: name });
+      const flagged = { needs: { reasons: [reason("finished"), reason("permission")], since: at }, snooze: null, brief: { kind: "decision" as const, source: "agent" as const, state: "open" as const, ask: "Decide", questionIds: ids, at } };
+      const read = rowBesideLater(flagged, put, now);
+      if (read.brief) return `a brief over ${ids.length} covered questions still speaks`;
+      return read.needs?.reasons.map(r => r.reason).join() === "permission" ? null : "beside covered questions the permission didn't stay, alone";
     },
   },
 ];

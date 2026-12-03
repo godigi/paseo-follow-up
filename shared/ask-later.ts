@@ -12,7 +12,8 @@
 import { needsInLater, needsYou, occurrenceOf, type NeedItem } from "./attention";
 import type { Brief } from "./brief";
 import type { InboxRow } from "./inbox";
-import type { AskLater, Workspace } from "./model";
+import type { ListWorkspace as Workspace } from "./list";
+import type { AskLater } from "./model";
 import { foldedAsk } from "./needs-block";
 import { allQuestions } from "./outside-run";
 

@@ -110,7 +110,7 @@ the developer's; it never clears a Needs-you flag and never passes the Overseer'
 | `merge`, `enable_merge_when_ready`, `disable_merge_when_ready` | `follow.prepare-pr-action`, `follow.confirm-pr-action` | planned |
 | `send_repairs` | `follow.send` | write |
 | `set_auto_send`, `clear_hold`, `retry_batch` | `follow.control` | write. `set_auto_send` with `task` is the task sheet's Auto-send switch (`taskAuto`); `retry_batch` with `task` is a capped task's Retry (`retryTask`). |
-| `snooze_workspace` | `follow.control` (`snooze`) | planned; Later and Bring back now on a workspace-only Needs-you row. The app also sends `snoozeKeys`, the items the row shows. Questions and unsent or failed answers move only on the developer's own Later: an agent's leaves them, and is refused when there is nothing else The app's Undo is `undoSnooze` (the `at` its Later sent); agents have no Undo, they bring back. |
+| `snooze_workspace` | `follow.control` (`snooze`) | planned; Later and Bring back now on a workspace-only Needs-you row. The app also sends `snoozeKeys`, the items the row shows. Questions and unsent or failed answers move only through the developer's `asks` (the app's call, which agents can't make): an agent's snooze leaves them, and is refused when there is nothing else. The app's Undo is `undoSnooze` (the `at` its Later sent); agents have no Undo, they bring back. |
 | `make_main_agent` | `follow.control` (`mainAgentId`) | planned; claim rules in `checkMainClaim` |
 | `track` | `follow.activate` (`engine.activate`): follow a workspace again after an opt-out | write |
 | `refresh` | `follow.refresh` | write (cheap) |
@@ -130,7 +130,7 @@ the developer's; it never clears a Needs-you flag and never passes the Overseer'
 | `usage` | `follow.usage` | read |
 | `overseer_status`, `overseer_start`, `overseer_restart`, `overseer_ask` | `follow.overseer-status`, `follow.overseer-start`, `follow.overseer-restart`, `follow.overseer-ask` | read / planned |
 | `inbox_list`, `inbox_brief` | `follow.inbox-list`, `follow.inbox-brief` | read (`inbox_list` rows carry `prs`: each PR the row is about, with its url; each workspace with open questions or unsent or failed answers also has an entry with `entry: "workspace_questions"`, `agentId: null`, `flagged: false` and `questions`) |
-| `sign_off`, `snooze`, `set_finish_flags`, `inbox_act` | `follow.inbox-act` | planned; other agents only. The app's Later and Bring back now also send `askKeys`, the questions and answers each main agent's row showed; an agent's move covers none |
+| `sign_off`, `snooze`, `set_finish_flags`, `inbox_act` | `follow.inbox-act` | planned; other agents only. It moves the agent's flag, never a question |
 | `brief_action` | `follow.brief-action` | planned; never your own brief |
 | `queue_list` | `follow.queue-list` | read: the message queue per workspace or agent (state, why it waits, next try), plus the newest sent |
 | `queue_action` | `follow.queue-action` | planned: retry a queued or failed message now, or cancel it (a card's Retry, Needs you's message row) |
