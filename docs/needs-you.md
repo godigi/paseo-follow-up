@@ -134,8 +134,10 @@
 - **Workspace Later.** A workspace-only Needs-you row (a hold, repairs to send, a question with no agent flag) has no
   inbox flag to snooze. Its Later (row menu, Catch up, `snooze_workspace`, `follow.control` `snooze` with `snoozeKeys`,
   the items the row shows) sets `Workspace.snooze` over the needs there when it was set (`needKey`), with who set it
-  (`by`). It keeps everything but questions and answers in Later until the time passes or a new need appears; Bring back
-  now clears it. Questions and unsent or failed answers go to Later only on the developer's own move, one record per
+  (`by`). It keeps everything but questions and answers in Later until the time passes or a new need appears, and one
+  that ended stays ended (the new need going away puts nothing back). An item that turned up just before the click, so
+  the row didn't show it, stays in Needs you (`except`). Bring back now clears it; Undo (`undoSnooze`) puts back the
+  Later it replaced. Questions and unsent or failed answers go to Later only on the developer's own move, one record per
   need (`Workspace.askLater`; [below](#open-questions-stay-in-needs-you)): `snooze_workspace` on a workspace with
   nothing but those is refused. Every count (the header dot, the pill, Home) goes through `activeNeeds()`
   (`needsInLater`, `shared/attention.ts`), so none counts what is in Later; the panel's card stays, reading "Later until
@@ -299,13 +301,24 @@ delivery included).
   the row that owns the asks) read it too. `inbox_list` adds an entry per workspace with asks
   (`entry: "workspace_questions"`, `agentId: null`, `flagged: false`, `questions`).
 - **Later is the developer's** (`Workspace.askLater`, `shared/ask-later.ts`): a record per need with `by`, its time,
-  and the agent row it was set from. Later on the main agent's row (pill, row menu, Home, Catch up, ⌘K) records the
-  asks that row shows; Bring back now and Undo take them back with it, on the click (`client/pending-later.ts`). Later
-  on a workspace's row covers what the row shows. A covered question stays in Later while a new one shows; when
+  and the agent row it was set from. A Later or Bring back now covers only the asks the clicked row showed, which the
+  click carries (`askKeys` on `follow.inbox-act`, `snoozeKeys` on `follow.control`); the worker never works them out,
+  so a question that arrived just before the click isn't put off unseen. Later on the main agent's row (pill, row menu,
+  Home, Catch up, ⌘K, which takes what the row holds at the key press) records them; Bring back now takes back
+  whichever row put them off, and they move with the row on the click (`client/pending-later.ts`). Undo gives each ask
+  the Later it replaced, with that one's own end. Later on a workspace's row covers what the row shows. A covered question stays in Later while a new one shows; when
   another row is in Needs you for the workspace, the covered ones keep a Later row of their own (`ws:<id>:later`).
   "Next event" ends when a need turns up that it wasn't set over, and one set from an agent's row also when that row
-  flags again. A snooze saved before records named an actor, and any snooze an agent set, hides no question; an
+  flags again. Coverage that ended stays ended: the store drops it as the workspace is committed (`endLater`), so what
+  ended it going away again puts nothing back. The needs "next event" was set over are kept once per workspace
+  (`askLaterSeen`). A snooze saved before records named an actor, and any snooze an agent set, hides no question; an
   agent-row snooze still governs its own row.
+- **Every surface acts on that selection.** A Home row's pane (its Needs you, its More menu, the head's count) shows
+  the items the row owns (`rowNeeds`, `viewRow`). The pane of the row added for asks shows no agent permission, and a
+  reply typed there goes to the main agent and leaves the questions asking. The side panel and the tab have no row:
+  what is in Later is listed under its own "Later" line in Needs you, uncounted. The pill's label, popover and Later
+  count nothing that is in Later. Catch up never offers Sign off for a card still waiting for its workspace, and a
+  workspace Later moves the deck on only once it is saved.
 - **A flag isn't cleared from under open questions** (`withSettledBrief`): while the open brief links a question that
   is open (or missing from the copy), an answer to another question clears neither the flag nor its Later. Visibility
   doesn't depend on the flag: a message from the developer may clear it, and the questions stay on a row.

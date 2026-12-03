@@ -2616,20 +2616,26 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    agent's Needs-you row, else the workspace's own Needs-you row, else one row added for the asks alone (`purpose:
    "asks"`), which carries nothing else of the workspace and no agent's permission, brief or sign-off (`flagAgentOf`).
    Running, sending, snoozed and other agents' rows stay as they are and don't repeat them; another root agent's row
-   keeps the workspace's other items. Catch up deals only what a row owns, and a question's card is keyed by workspace
+   keeps the workspace's other items. **A row's surfaces act on what it owns** (`rowNeeds`, `viewRow`): its pane's
+   Needs you, More menu and count never recompute from the whole workspace, an added row's pane brings no permission and
+   its reply goes to the main agent, and what is in Later is never put back (the panel lists it under its own Later
+   line; the pill counts none of it). Catch up deals only what a row owns, and a question's card is keyed by workspace
    and question (`ws:<id>|Q3`), so it holds across owner changes; a brief that links a dealt question is not a second
    card. The row menu, next-item (`nextNeeds`, `nextAgent`), the pill, the badge and the Overseer digest read the same
    selection, and `inbox_list` adds a `workspace_questions` entry (no agentId, not flagged) beside the agent rows.
    **Only the developer's own Later puts a question off**, recorded per need with who set it (`Workspace.askLater`,
    `shared/ask-later.ts`): from the main agent's row (it governs that row too) or the workspace's own rows. A covered
    question stays in Later while a new one shows; a legacy snooze with no actor and an agent's snooze hide none (an
-   agent-row snooze still governs that row). "Next event" ends on a new need, and one set from an agent's row also on
-   that row's next flag. **An answer to another question never clears a flag or its Later** while the open brief links
+   agent-row snooze still governs that row). **A move covers only what was on screen**: the click carries the keys
+   (`askKeys`, `snoozeKeys`) and the worker never recomputes them; Bring back now, re-timing and Undo act on exactly
+   what the row shows, each need keeping its own end. "Next event" ends on a new need, and one set from an agent's row
+   also on that row's next flag. **Coverage that ended stays ended** (`endLater`, run on every committed workspace),
+   for the workspace's own Later too, and the set "next event" is judged against is stored once (`askLaterSeen`). **An answer to another question never clears a flag or its Later** while the open brief links
    a question that is open or missing (`withSettledBrief`). 2026-12-02: three open questions, one holding a release,
    were out of Needs you while any root agent ran, and an answer delivered after a flag rose cleared it under a brief
    naming four unanswered ones. Guarded by `tests/open-questions-needs-you.test.ts`,
    `tests/open-questions-background.test.ts`, `tests/open-questions-worker.test.ts`,
-   `tests/open-questions-clicks.test.ts` and `INVARIANTS` ([docs/needs-you.md](docs/needs-you.md#open-questions-stay-in-needs-you)).
+   `tests/open-questions-clicks.test.ts`, `tests/open-questions-review.test.ts` and `INVARIANTS` ([docs/needs-you.md](docs/needs-you.md#open-questions-stay-in-needs-you)).
 
 ## Bugs
 

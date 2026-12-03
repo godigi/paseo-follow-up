@@ -1,2 +1,3 @@
 - A workspace with an open question now stays in Needs you whatever its agents are doing, with its own row if needed, and an answer to one question no longer clears the others.
 - Only your own Later puts a question off: a new question still shows, and an agent's snooze hides none.
+- A question you put in Later before this update can come back once. Put it in Later again and it stays there.
