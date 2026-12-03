@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 import { createElement as ce } from "react";
 import { testQueryClient } from "./support/query-client";
+import { until } from "./support/until";
 import { activeNeeds, needsYou } from "../shared/attention";
 import { buildHome, homeCounts } from "../shared/home";
 import { DEFAULT_HOME_VIEW } from "../shared/home-arrange";
@@ -97,10 +98,14 @@ async function quietly<T>(work: () => Promise<T>): Promise<T> {
   const error = console.error, warn = console.warn; console.error = () => {}; console.warn = () => {};
   try { return await work(); } finally { console.error = error; console.warn = warn; }
 }
-async function mount(el: unknown) {
+/** `hangs`: a read in this screen never answers, so there is none to wait for. */
+async function mount(el: unknown, { hangs = false } = {}) {
   let r!: Rendered;
-  await quietly(() => act(async () => { r = create(createElement(QueryClientProvider, { client: testQueryClient() }, el)); }));
-  const settle = () => quietly(() => act(async () => { await new Promise(res => setTimeout(res, 20)); }));
+  const client = testQueryClient({ defaultOptions: { queries: { retry: false } } });
+  await quietly(() => act(async () => { r = create(createElement(QueryClientProvider, { client }, el)); }));
+  const turn = () => quietly(() => act(async () => { await new Promise(res => setImmediate(res)); }));
+  /** What the last act started has answered: no read or write in flight, and its renders are drawn. */
+  const settle = async () => { await turn(); if (!hangs) await until(async () => { await turn(); return !client.isFetching() && !client.isMutating(); }, "the screen's reads"); };
   await settle();
   const all = (f: (n: Node) => boolean) => r.root.findAll(n => typeof n.type !== "string" && f(n));
   const texts = () => r.root.findAll(n => n.type === "Text").flatMap(n => (n.children ?? []).filter(c => typeof c === "string")).join(" ");
@@ -158,8 +163,8 @@ test("selecting the added row on Home and sending its phone reply reaches the ma
     const field = home.all(x => typeof x.props.onChangeText === "function" && x.props.placeholder === "Reply to the agent")[0];
     assert.ok(field, "the phone's reply box");
     await quietly(() => act(() => { field.props.onChangeText("Go with the second one"); }));
-    await home.settle();
     await home.press(/^Send( to .*)?$/);
+    await until(() => sent.length > 0, "the reply to reach an agent");
     assert.deepEqual(sent, [{ agentId: MAIN, text: "Go with the second one" }]);
     assert.equal(home.all(x => /Sending clears Needs you/.test(String(x.props.accessibilityHint ?? ""))).length, 0, "a reply here leaves the questions asking");
   } finally { await home.unmount(); }
@@ -223,9 +228,9 @@ test("Catch up never offers Sign off for a copied or failed answer while the wor
   agents([]);
   for (const state of ["copied", "failed"]) {
     const w = acme({ questions: [question("Q1", { answer: { choice: "A", at: at(60), by: "developer", delivery: { state, to: MAIN, messageId: null, at: at(60), reason: state === "failed" ? "The agent is gone." : null } } })] });
-    for (const read of [() => new Promise(() => {}), () => { throw new Error("offline"); }]) {
+    for (const [hangs, read] of [[true, () => new Promise(() => {})], [false, () => { throw new Error("offline"); }]] as const) {
       forgetKept?.(); native.rpc.reply = read;
-      const deck = await mount(catchUp(sourcesFor([running(MAIN)], [listEntry(w) as ListWorkspace])));
+      const deck = await mount(catchUp(sourcesFor([running(MAIN)], [listEntry(w) as ListWorkspace])), { hangs });
       try {
         assert.match(deck.texts(), /Your Q1 answer/);
         assert.deepEqual(deck.names(/^Sign off/), [], `${state}: no Sign off stands in for the card`);
@@ -245,6 +250,8 @@ test("Catch up's workspace Later moves on only once it is saved", async () => {
     assert.match(deck.texts(), /Q1 · Decide Q1/);
     await deck.press(/^Later$/);
     await deck.press(/^Tomorrow/);
+    await until(() => native.rpcCalls.some(c => c.name === "follow.control"), "the Later to be sent");
+    await deck.settle();
     assert.equal(native.rpcCalls.filter(c => c.name === "follow.control").length, 1);
     assert.match(deck.texts(), /Q1 · Decide Q1/, "the refused card stays on screen");
     assert.doesNotMatch(deck.texts(), /Q2 · Decide Q2 for the export[^]*Which way for Q2\?/);
@@ -279,8 +286,7 @@ async function clientInbox(t: TestContext, f: Worker, held: () => ListWorkspace)
   const store = createInboxStore({ rpc, paseo: { agents: { subscribe: () => () => undefined } } } as never);
   t.after(() => store.stop());
   store.settleWith(() => held(), () => () => {});
-  for (let i = 0; i < 100 && !store.rows().length; i++) await new Promise(r => setTimeout(r, 10));
-  assert.ok(store.rows().length, "the client has its rows");
+  await until(() => store.rows().length > 0, "the client's rows");
   return { store, sent };
 }
 
