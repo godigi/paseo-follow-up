@@ -61,7 +61,7 @@ import { repoKey } from "./shared/reviewers";
 import { Graphite } from "./server/graphite";
 import { BrowserBridge } from "./server/browser-bridge";
 import { PrActions } from "./server/pr-actions";
-import { AgentActions, AGENT_TOOLS, controlWorkspace, rowLaterWriter, type AgentTool } from "./server/agent-actions";
+import { AgentActions, AGENT_TOOLS, controlWorkspace, type AgentTool } from "./server/agent-actions";
 import { PaseoGateway, paseoHome, clientEntry, daemonOptions, closeConnections, sessionGuardOwnsInterruption, compactionJustDelivered } from "./server/daemon";
 import { mcpSource } from "./server/mcp-source";
 import * as agentText from "./shared/agent-text.mjs";
@@ -386,7 +386,6 @@ export default function contribute(server: PluginServerContext) {
   const inbox: Inbox = new Inbox(directory, {
     writeMs: INBOX_WRITE_MS,
     enabled: inboxSettings,
-    rowLater: rowLaterWriter(store),
     overseer: async () => (await overseer?.state())?.agentId ?? null,
     briefs: {
       sink: (agentId, brief) => briefTimeline.sink(agentId, brief),

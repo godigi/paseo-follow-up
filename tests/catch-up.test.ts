@@ -6,7 +6,8 @@ import type { NeedItem } from "../shared/attention";
 import type { Workstream } from "../shared/home";
 
 const s = (key: string, patch: Partial<Workstream> = {}) => ({ key, agentId: key.replace(/^\w+:/, ""), workspaceId: `w-${key.replace(/^\w+:/, "")}`, title: key, line: "", ...patch }) as Workstream;
-const q = (id: string) => ({ kind: "question", key: `q:${id}`, questionId: id }) as unknown as NeedItem;
+const mark = "@0000000000000000";
+const q = (id: string) => ({ kind: "question", key: `question:${id}`, questionId: id, occurrence: `question:${id}${mark}` }) as unknown as NeedItem;
 const merge = { kind: "merge", key: "merge:example/app#1" } as unknown as NeedItem;
 const cards = (...keys: string[]) => keys.map(key => ({ key }));
 const none = () => false;
@@ -24,7 +25,7 @@ test("the deck deals Home's Needs-you order, one card per ask, a workstream's ca
   ] as never;
   const items = (id: string): NeedItem[] => id === "w-a" ? [q("Q1")] : id === "w-b" ? [q("Q2"), merge] : [];
   const deck = deckCards({ model, rows, items });
-  assert.deepEqual(deck.map(c => c.key), ["agent:a|permission", "ws:w-a|Q1", "ws:w-b|Q2", "agent:b|merge:example/app#1", "agent:c|brief", "agent:d|finished"]);
+  assert.deepEqual(deck.map(c => c.key), ["agent:a|permission", `ws:w-a|Q1${mark}`, `ws:w-b|Q2${mark}`, "agent:b|merge:example/app#1", "agent:c|brief", "agent:d|finished"]);
   assert.deepEqual(deck.map(c => c.kind), ["permission", "question", "question", "item", "brief", "finished"]);
   assert.ok(!deck.some(c => c.s.key === "agent:e"), "only Needs you is dealt");
 });
@@ -40,7 +41,7 @@ test("acting moves on; skipped cards come round again after the rest; done cards
   x = settle(x, "done");
   assert.equal(x.pos, x.order.length, "finished");
   assert.equal(x.order[prevPos(x)], "b|1", "Back from finished shows the last card");
-  assert.deepEqual(statsOf(x), { done: 3, skipped: 0, later: 0, gone: 0, waiting: 0 });
+  assert.deepEqual(statsOf(x), { done: 3, skipped: 0, later: 0, gone: 0, sending: 0, waiting: 0 });
 });
 
 test("skipping everything ends: one second pass for skipped cards, then All caught up with them counted", () => {
@@ -51,7 +52,7 @@ test("skipping everything ends: one second pass for skipped cards, then All caug
   assert.equal(x.order[x.pos], "b|1");
   x = settle(x, "skipped");
   assert.equal(x.pos, x.order.length, "skipped twice: finished, never round again");
-  assert.deepEqual(statsOf(x), { done: 1, skipped: 2, later: 0, gone: 0, waiting: 0 });
+  assert.deepEqual(statsOf(x), { done: 1, skipped: 2, later: 0, gone: 0, sending: 0, waiting: 0 });
 });
 
 test("Skip workspace skips every open card of the workspace, counts each, and they come back on the second pass", () => {

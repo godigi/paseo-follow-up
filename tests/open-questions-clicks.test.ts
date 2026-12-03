@@ -44,6 +44,8 @@ const sources = {
 } as never;
 
 const added = () => buildHome({ rows, tracked, paseo: [], now: clock }).byKey.get("ws:w-acme")!;
+/** What a Later sent: the call, the workspace, the row and the occurrences it showed, and no item key. */
+const sentAsks = (c: { name: string; input: Record<string, unknown> }) => { const asks = c.input.asks as { owner: string; keys: string[] } | undefined; return [c.name, c.input.workspaceId, asks?.owner, asks?.keys, c.input.snoozeKeys]; };
 const settle = () => act(async () => { await new Promise(r => setImmediate(r)); });
 
 test("the added row's menu answers its question and puts only what it shows in Later", async () => {
@@ -59,7 +61,7 @@ test("the added row's menu answers its question and puts only what it shows in L
   assert.deepEqual(opened, ["Q3"]);
   rpcCalls.length = 0; rpc.reply = () => full;
   menu.pick(s, items.find(i => i.action === "later_ws")!.children!.find(c => c.arg === "tomorrow")!); await settle();
-  assert.deepEqual(rpcCalls.map(c => [c.name, c.input.workspaceId, c.input.snoozeKeys]), [["follow.control", "w-acme", ["question:Q3"]]]);
+  assert.deepEqual(rpcCalls.map(sentAsks), [["follow.control", "w-acme", "ws:w-acme", added().askKeys, undefined]]);
   assert.deepEqual(moves, [], "the inbox is not asked to snooze an agent");
 });
 
@@ -84,7 +86,7 @@ test("Catch up deals only the question from the added row, and its Later reaches
     await press((_l, title) => title.startsWith("Tomorrow"));
     await settle();
     const sent = rpcCalls.filter(c => c.name === "follow.control");
-    assert.deepEqual(sent.map(c => [c.input.workspaceId, c.input.snoozeKeys]), [["w-acme", ["question:Q3"]]]);
+    assert.deepEqual(sent.map(sentAsks), [["follow.control", "w-acme", "ws:w-acme", added().askKeys, undefined]]);
     assert.deepEqual(moves, []);
   } finally { console.error = orig; r?.unmount(); }
 });

@@ -1,66 +1,60 @@
 /**
- * The developer's moves on a main agent row's Later that the client's copy may not show yet. The row moves on the click
- * (client/inbox-store.ts), and the questions and answers it shows move with it: every surface reads its workspaces
- * through `withPendingLater` (the live store and useWorkspace), which records the move exactly as the worker will
- * (shared/ask-later.ts), so a question never flashes into a row of its own on the way. A reply confirms it, kept until
- * the client's copy shows it (at most `CONFIRMED_KEEP_MS`); a refusal drops it. Memory only.
+ * The one call every menu writes the developer's Later over their questions and answers with (follow.control `asks`),
+ * naming exactly the occurrences the clicked row showed (shared/ask-later.ts), and the moves the client's copy doesn't
+ * show yet. A main agent row moves on the click (client/inbox-store.ts), and the questions it shows move with it: every
+ * surface reads its workspaces through `withPendingLater` (the live store and useWorkspace), which records the move
+ * exactly as the worker will, so a question never flashes into a row of its own on the way. A reply confirms it, kept
+ * until the client's copy is as new as the reply (at most `CONFIRMED_KEEP_MS`); a refusal drops it. Memory only.
  */
-import { rowLaterAsks, type RowLaterChange } from "../shared/ask-later";
-import { needKey, needsYou } from "../shared/attention";
+import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
+import { moveAskLater, type AskLaterMove } from "../shared/ask-later";
+import type { controlRpc } from "../shared/contracts";
 import type { Workspace } from "../shared/model";
 
 export const CONFIRMED_KEEP_MS = 30_000;
 
-type Move = { change: RowLaterChange; confirmed?: boolean };
-let entries: Readonly<Record<string, Move>> = {};
+type Held = { workspaceId: string; move: AskLaterMove; /** The reply's updatedAt: a copy as new as it has the move. */ confirmedAt?: string };
+let entries: Readonly<Record<string, Held>> = {};
+let next = 0;
 const listeners = new Set<() => void>();
-const commit = (next: Record<string, Move>) => { entries = next; for (const l of listeners) l(); };
-const keyOf = (workspaceId: string, agentId: string) => `${workspaceId}/${agentId}`;
-const drop = (k: string) => { if (!(k in entries)) return; const { [k]: _, ...rest } = entries; commit(rest); };
+const commit = (value: Record<string, Held>) => { entries = value; for (const l of listeners) l(); };
+const drop = (id: string) => { if (!(id in entries)) return; const { [id]: _, ...rest } = entries; commit(rest); };
 
 export const pendingLater = () => entries;
 export function subscribePendingLater(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; }
 
-/** Hold the move before its request. Does nothing when the row shows no question or answer it would move. */
-export function holdLater(w: Workspace, change: RowLaterChange, now = Date.now()): void {
-  let held = change;
-  // The needs there at the click: a "next event" Later drawn ahead ends on a newer one, as the worker's record does.
-  if (change.change === "later") held = { ...change, seen: needsYou(w, now).map(needKey) };
-  if (change.change === "undo") held = { ...change, at: (w.askLater ?? []).filter(r => r.row === change.agentId).map(r => r.at).sort().at(-1) };
-  if (!rowLaterAsks(w, held, now)) return;
-  commit({ ...entries, [keyOf(w.id, change.agentId)]: { change: held } });
+/** Draw the move before its request. Returns the id its reply confirms or drops. */
+export function holdLater(workspaceId: string, move: AskLaterMove): string {
+  const id = `${++next}`;
+  commit({ ...entries, [id]: { workspaceId, move } });
+  return id;
 }
-export function confirmLater(workspaceId: string, agentId: string): void {
-  const k = keyOf(workspaceId, agentId); const p = entries[k]; if (!p) return;
-  const next = { ...p, confirmed: true };
-  commit({ ...entries, [k]: next });
-  const t = setTimeout(() => { if (entries[k] === next) drop(k); }, CONFIRMED_KEEP_MS) as { unref?: () => void }; t.unref?.();
+export function confirmLater(id: string, updatedAt: string | undefined): void {
+  const p = entries[id]; if (!p) return;
+  const held = { ...p, confirmedAt: updatedAt ?? "" };
+  commit({ ...entries, [id]: held });
+  const t = setTimeout(() => { if (entries[id] === held) drop(id); }, CONFIRMED_KEEP_MS) as { unref?: () => void }; t.unref?.();
 }
-export const dropLater = (workspaceId: string, agentId: string) => drop(keyOf(workspaceId, agentId));
+export const dropLater = drop;
 
 /** The workspace as those moves make it; the same object when nothing applies. */
-export function withPendingLater<W extends { id: string }>(w: W, pending: Readonly<Record<string, Move>>, now = Date.now()): W {
+export function withPendingLater<W extends { id: string }>(w: W, pending: Readonly<Record<string, Held>>, now = Date.now()): W {
   let out = w;
-  for (const k in pending) {
-    if (!k.startsWith(`${w.id}/`)) continue;
-    const next = rowLaterAsks(out as unknown as Workspace, pending[k]!.change, now);
-    if (next) out = { ...out, ...next };
+  for (const id in pending) {
+    if (pending[id]!.workspaceId !== w.id) continue;
+    const askLater = moveAskLater(out as unknown as Workspace, pending[id]!.move, now);
+    if (askLater) out = { ...out, askLater };
   }
   return out;
 }
-
-/** Whether the worker's copy already reads as the move makes it. */
-function shows(w: Workspace, change: RowLaterChange): boolean {
-  const records = w.askLater ?? [];
-  const over = (k: string) => records.find(r => r.key.startsWith(`${k}|`));
-  if (change.change === "later") return (change.keys ?? []).every(k => {
-    const record = over(k);
-    return record ? record.until === change.until : !needsYou(w).some(i => i.key === k);
-  });
-  if (change.change === "back" && change.keys) return !change.keys.some(over);
-  return !records.some(r => r.row === change.agentId && (change.change !== "undo" || r.at === change.at));
+/** Drops the confirmed moves this copy already has. Read from the worker's copy, never the overlaid one. */
+export function settleLater(w: { id: string; updatedAt: string }): void {
+  for (const [id, p] of Object.entries(entries)) if (p.workspaceId === w.id && p.confirmedAt && Date.parse(w.updatedAt) >= Date.parse(p.confirmedAt)) drop(id);
 }
-/** Drops the confirmed moves this worker's copy shows. Read from the worker's copy, never the overlaid one. */
-export function settleLater(w: { id: string }): void {
-  for (const [k, p] of Object.entries(entries)) if (p.confirmed && k.startsWith(`${w.id}/`) && shows(w as Workspace, p.change)) drop(k);
+
+type Control = (input: RpcInput<typeof controlRpc>) => Promise<unknown>;
+/** Sends a move already drawn (`id`, holdLater): the reply confirms it, a refusal lets go. */
+export async function sendHeldLater(control: Control, workspaceId: string, move: AskLaterMove, id: string): Promise<void> {
+  try { const reply = await control({ workspaceId, asks: { ...move, ...("keys" in move ? { keys: [...move.keys] } : {}) } as never }) as RpcOutput<typeof controlRpc> | undefined; confirmLater(id, reply?.updatedAt); }
+  catch (error) { dropLater(id); throw error; }
 }

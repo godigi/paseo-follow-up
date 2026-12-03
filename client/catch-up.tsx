@@ -23,7 +23,7 @@ import { liveBrief } from "../shared/brief";
 import { age, snoozeUntil } from "../shared/inbox";
 import { laterChoices } from "../shared/row-menu";
 import { CATCH_UP_RAIL_DEFAULT, CATCH_UP_RAIL_MAX, CATCH_UP_RAIL_MIN } from "../shared/display";
-import { CATCH_UP_KEYS, MODE, catchUpKey, contextFor, keyLabel, deckCards, groupIn, openInWorkspace, park, prevPos, applySwipe, skipWorkspace, swipeLock, swipeOutcome, settle as settleCard, startSession, statsOf, sync, type ContextRequest, type DeckCard, type Outcome, type Session } from "../shared/catch-up";
+import { CATCH_UP_KEYS, MODE, catchUpKey, contextFor, keyLabel, deckCards, groupIn, openInWorkspace, park, prevPos, applySwipe, skipWorkspace, swipeLock, swipeOutcome, settle as settleCard, startSession, statsOf, sync, type ContextRequest, type DeckCard, type Outcome, type Session, type Submission } from "../shared/catch-up";
 import type { Workspace } from "../shared/model";
 import type { ListWorkspace } from "../shared/list";
 import { bottomInset, Button, errorText, focusSoon, IconButton, SubmitScope, text, type Theme } from "./kit";
@@ -33,6 +33,9 @@ import { runAction } from "./toast-store";
 import { Spinner } from "./motion";
 import { laterWorkspaceRow } from "./row-actions";
 import { shownAsks } from "../shared/home";
+import { pendingKey, usePendingAnswers } from "./pending-answers";
+import { pendingRemovals, removalStoreKey, subscribePendingRemovals } from "./pending-removals";
+import { briefBesideLater } from "../shared/ask-later";
 import { useInbox } from "./inbox";
 import { QuestionBody, QuestionDismissX, type SendReady } from "./questions";
 import { DismissReveal, useDismiss } from "./dismiss";
@@ -127,8 +130,21 @@ export function CatchUp({ theme, compact, deps, navigation, onExit }: { theme: T
 
   const [session, setSession] = useState<Session>(() => startSession(liveCards));
   const settled = (id: string) => { const r = context.find(x => x.id === id); return !r || r.state !== "asking"; };
-  useEffect(() => { setSession(s => s.order.length || !liveCards.length ? sync(s, liveCards, settled) : startSession(liveCards)); },
-    [liveCards, context]); // eslint-disable-line react-hooks/exhaustive-deps
+  // an-answer-is-done-once-accepted: what the client holds in flight over a card's ask (an answer or a Remove, from
+  // this card, its toast's Retry or any other surface).
+  const answering = usePendingAnswers();
+  const removing = useSyncExternalStore(subscribePendingRemovals, pendingRemovals, pendingRemovals);
+  const submission = (k: string): Submission => {
+    const x = cardOf(k);
+    const q = x?.questionId ?? (x?.item?.kind === "answer" ? x.item.questionId : null);
+    if (!x?.s.workspaceId || !q) return null;
+    const sent = answering[pendingKey(x.s.workspaceId, q)];
+    if (sent) return sent.error ? "rejected" : sent.confirmed ? "accepted" : "sending";
+    const gone = removing[removalStoreKey(x.s.workspaceId, x.item?.key ?? `question:${q}`)];
+    return gone && !gone.restore ? gone.confirmed ? "accepted" : "sending" : null;
+  };
+  useEffect(() => { setSession(s => s.order.length || !liveCards.length ? sync(s, liveCards, settled, submission) : startSession(liveCards)); },
+    [liveCards, context, answering, removing]); // eslint-disable-line react-hooks/exhaustive-deps
   // Opening and each move read the asks once: a 0.15 host (no feed) is never stale for long, and nothing polls.
   useEffect(() => { void extras.refreshContext(); }, [session.pos]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -137,7 +153,7 @@ export function CatchUp({ theme, compact, deps, navigation, onExit }: { theme: T
   const card = cardOf(key);
   const gone = !!key && session.outcomes[key] === "gone";
   const finished = session.pos >= session.order.length;
-  const settle = (outcome: Outcome) => { setMore(false); setSession(s => settleCard(s, outcome)); };
+  const settle = (outcome: Outcome, k?: string) => { setMore(false); setSession(s => settleCard(s, outcome, k ?? s.order[s.pos])); };
   const skip = () => settle("skipped");
   const skipWs = () => { setMore(false); setSession(skipWorkspace); };
   const wsLeft = openInWorkspace(session).length;
@@ -324,9 +340,9 @@ export function CatchUp({ theme, compact, deps, navigation, onExit }: { theme: T
     : <DismissReveal.Provider value="always"><CardView key={card.key} card={card} w={w} theme={theme} compact={compact} deps={deps} navigation={navigation} gone={gone} more={more} setMore={setMore}
       request={askFor(context, card)} answer={card.requestId ? context.find(r => r.id === card.requestId) ?? null : null} waiting={!!session.parked[card.s.key]} onAsk={ask}
       sameWorkspace={session.order.filter(k => cardOf(k)?.s.key === card.s.key)}
-      onDone={() => settle("done")} onSkip={skip} onSkipWorkspace={wsLeft > 1 ? skipWs : undefined} wsLeft={wsLeft} onBack={session.pos > 0 ? back : undefined}
-      // Later names its own card: it can be saved after the developer has moved on.
-      onLater={() => { setMore(false); setSession(s => settleCard(s, "later", card.key)); }} onLaterFailed={() => setSession(s => settleCard(s, "skipped", card.key))} /></DismissReveal.Provider>;
+      // Every outcome names its own card: a reply can land after the developer has moved on.
+      onDone={() => settle("done", card.key)} onSubmitted={() => settle("sending", card.key)} onSkip={skip} onSkipWorkspace={wsLeft > 1 ? skipWs : undefined} wsLeft={wsLeft} onBack={session.pos > 0 ? back : undefined}
+      onLater={() => settle("later", card.key)} onLaterFailed={() => setSession(s => settleCard(s, "skipped", card.key))} /></DismissReveal.Provider>;
 
   const rail = <ScrollView {...({ dataSet: { catchUpRail: "1" } } as object)} contentContainerStyle={{ paddingVertical: 8 }}>
     {railPage.shown.map((k, at) => {
@@ -342,7 +358,7 @@ export function CatchUp({ theme, compact, deps, navigation, onExit }: { theme: T
         <Pressable {...({ dataSet: here ? { catchUpHere: "1" } : {} } as object)} accessibilityRole="button" accessibilityState={{ selected: here }} accessibilityLabel={`${label}${o ? `, ${o === "gone" ? "handled elsewhere" : o}` : waiting ? ", getting context" : ""}`} onPress={() => jump(i)}
           style={state => ({ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 32, paddingHorizontal: 16, backgroundColor: here ? c.surface2 : (state as { hovered?: boolean }).hovered ? c.surface1 : "transparent",
             borderLeftWidth: 2, borderLeftColor: here ? c.statusWarning : "transparent" })}>
-          <Icon name={o === "done" ? "CircleCheck" : o === "skipped" ? "CornerUpRight" : o === "later" ? "AlarmClock" : o === "gone" ? "CircleCheck" : waiting ? "Hourglass" : cardIcon(x)} size={13}
+          <Icon name={o === "done" ? "CircleCheck" : o === "skipped" ? "CornerUpRight" : o === "later" ? "AlarmClock" : o === "gone" ? "CircleCheck" : o === "sending" || waiting ? "Hourglass" : cardIcon(x)} size={13}
             color={o === "done" || o === "gone" ? c.statusSuccess : o || waiting ? c.foregroundMuted : glyphColor(x.s, c, false)} />
           <Text numberOfLines={1} style={[t.meta, { flex: 1, color: o ? c.foregroundMuted : c.foreground, textDecorationLine: o === "done" ? "line-through" : "none" }]}>{label}</Text>
         </Pressable>
@@ -387,10 +403,10 @@ export function CatchUp({ theme, compact, deps, navigation, onExit }: { theme: T
 function CardView(props: Parameters<typeof CardViewBody>[0]) {
   return <LinkWorkspaceProvider workspaceId={props.card.s.workspaceId ?? props.w?.id}><CardViewBody {...props} /></LinkWorkspaceProvider>;
 }
-function CardViewBody({ card, w, theme, compact, deps, navigation, gone, more, setMore, request, answer, waiting, onAsk, sameWorkspace, onDone, onSkip, onSkipWorkspace, wsLeft, onBack, onLater, onLaterFailed }: {
+function CardViewBody({ card, w, theme, compact, deps, navigation, gone, more, setMore, request, answer, waiting, onAsk, sameWorkspace, onDone, onSubmitted, onSkip, onSkipWorkspace, wsLeft, onBack, onLater, onLaterFailed }: {
   card: DeckCard; w: ListWorkspace | undefined; theme: Theme; compact: boolean; deps: CatchUpDeps; navigation: Nav; gone: boolean; more: boolean; setMore: (v: boolean | ((v: boolean) => boolean)) => void;
   request: ContextRequest | null; /** An `answer` card's question (Your questions). */ answer: ContextRequest | null; waiting: boolean; onAsk: (words: string, images?: ImageUpload[]) => Promise<void>;
-  sameWorkspace: string[]; onDone: () => void; onSkip: () => void; onSkipWorkspace?: () => void; wsLeft: number; onBack?: () => void; onLater: () => void; onLaterFailed: () => void;
+  sameWorkspace: string[]; onDone: () => void; /** Its ask's answer or Remove went out: not over until accepted. */ onSubmitted: () => void; onSkip: () => void; onSkipWorkspace?: () => void; wsLeft: number; onBack?: () => void; onLater: () => void; onLaterFailed: () => void;
 }) {
   const tr = useText();
   const c = theme.colors; const t = text(c, compact);
@@ -469,17 +485,17 @@ function CardViewBody({ card, w, theme, compact, deps, navigation, gone, more, s
     ? <View style={{ gap: 8 }}>
       <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
         <RichText plain style={[compact ? t.ask : [t.body, { fontSize: 15, lineHeight: 21, fontWeight: "600" }], { flex: 1, minWidth: 0 }]}>{`${q.id} · ${q.title}`}</RichText>
-        <View style={{ marginTop: compact ? -4 : -1, marginRight: -5 }}><QuestionDismissX workspaceId={ws.id} questionId={q.id} theme={theme} compact={compact} onDismissed={onDone} dismiss={dismiss} /></View>
+        <View style={{ marginTop: compact ? -4 : -1, marginRight: -5 }}><QuestionDismissX workspaceId={ws.id} questionId={q.id} theme={theme} compact={compact} onDismissed={onSubmitted} dismiss={dismiss} /></View>
       </View>
       <QuestionBody key={q.id} workspace={ws} question={q} theme={theme} compact={compact} inline={false} dismissAt="host"
-        openAgent={id => navigation?.openAgent({ agentId: id })} onAnswered={onDone} onSendReady={setReady} dictate moreContext={false} />
+        openAgent={id => navigation?.openAgent({ agentId: id })} onAnswered={onSubmitted} onSendReady={setReady} dictate moreContext={false} />
     </View>
     : card.kind === "item" && card.item && ws
     ? <View style={{ borderRadius: 10, borderWidth: 1, borderColor: withAlpha(c.statusWarning, 0.45), overflow: "hidden" }}>
       <NeedsYouList workspace={ws} theme={theme} compact={compact} rows={[card.item]} flush actions={{ after: onDone, openAgent: openChat } as never} />
     </View>
     : card.kind === "permission" ? <PermissionCard s={s} theme={theme} compact={compact} onDone={onDone} />
-    : card.kind === "brief" ? <BriefAsk s={s} theme={theme} compact={compact} deps={deps} onDismissed={onDone} />
+    : card.kind === "brief" ? <BriefAsk s={s} w={ws} theme={theme} compact={compact} deps={deps} onDismissed={onDone} />
     // A question or an item still waiting for its workspace is never a finished turn: no Sign off stands in for it.
     : card.kind !== "finished" ? gone ? null : failure
       ? <View style={{ gap: 8, alignItems: "flex-start" }}>
@@ -505,23 +521,23 @@ function CardViewBody({ card, w, theme, compact, deps, navigation, gone, more, s
   const control = useRpc(controlRpc);
   const later = (until: string) => {
     setLaterOpen(false);
+    // One click, one stamp: the toast's Retry repeats it, and its success moves the deck as the first try would.
+    const at = new Date().toISOString();
     if (s.purpose !== "agent" && s.workspaceId && s.owns?.length) {
       // The deck moves on once the Later is saved: a refused one leaves the card where it is, with Retry on the toast.
-      void runAction({ label: tr("moves.later"), run: () => laterWorkspaceRow({ control, inbox: deps.sources.inbox, live: deps.sources.live }, s, until), success: null }, `later_ws:${s.key}`)
-        .then(saved => { if (saved) onLater(); });
+      void runAction({ label: tr("moves.later"), run: () => laterWorkspaceRow({ control, inbox: deps.sources.inbox, live: deps.sources.live }, s, until, at), success: null, onSuccess: onLater }, `later_ws:${s.key}`);
     } else if (s.agentId) {
       // The inbox moves the row on the click, so the deck does too; a refused Later brings the card round again.
       const id = s.agentId;
       onLater();
-      void runAction({ label: tr("moves.later"), run: () => deps.sources.inbox.snooze([id], until, shownAsks(s)), success: null }, `later:${s.key}`)
-        .then(saved => { if (!saved) onLaterFailed(); });
+      void runAction({ label: tr("moves.later"), run: () => deps.sources.inbox.snooze([id], until, shownAsks(s), at), success: null, onSuccess: onLater, onError: onLaterFailed }, `later:${s.key}`);
     }
   };
   const canLater = !!s.agentId || !!s.owns?.length;
   const laterBlock = laterOpen && <View {...({ dataSet: { catchUpLater: "1" } } as object)} accessibilityRole="menu" accessibilityLabel={tr("moves.later")} style={{ gap: 8 }}>
     <Text style={[t.small, { fontWeight: "600" }]}>{tr("moves.laterBack")}</Text>
     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-      {laterChoices(new Date(), tr).map(([k, label]) => <Button key={k} theme={theme} compact={compact} kind="ghost" icon="AlarmClock" title={label} onPress={() => later(snoozeUntil(k, new Date()))} />)}
+      {laterChoices(new Date(), tr, !!s.askKeys?.length).map(([k, label]) => <Button key={k} theme={theme} compact={compact} kind="ghost" icon="AlarmClock" title={label} onPress={() => later(snoozeUntil(k, new Date()))} />)}
     </View>
   </View>;
   const toggleMore = () => { setLaterOpen(false); setMore(v => !v); };
@@ -584,10 +600,10 @@ function PermissionCard({ s, theme, compact, onDone }: { s: DeckCard["s"]; theme
     onRespond={r => { void agent.handle?.respondToPermission({ requestId: p.id, response: r as never }); onDone(); }} />)}</View>;
 }
 
-function BriefAsk({ s, theme, compact, deps, onDismissed }: { s: DeckCard["s"]; theme: Theme; compact: boolean; deps: CatchUpDeps; onDismissed?: () => void }) {
+function BriefAsk({ s, w, theme, compact, deps, onDismissed }: { s: DeckCard["s"]; w: ListWorkspace | undefined; theme: Theme; compact: boolean; deps: CatchUpDeps; onDismissed?: () => void }) {
   const read = useRpc(inboxBriefRpc);
   const brief = useQuery({ queryKey: ["follow-up", "home-brief", s.agentId, "catch-up"], queryFn: () => read({ agentId: s.agentId! }), enabled: !!s.agentId });
-  const b = liveBrief(brief.data?.brief);
+  const b = briefBesideLater(liveBrief(brief.data?.brief), w as Workspace | undefined, Date.now());
   if (!b) return <Text style={text(theme.colors, compact).ask}>{s.line}</Text>;
   return <BriefCard {...({ embedded: true, item: { data: b }, theme, layout: { compact }, agentId: s.agentId, deps: deps.briefDeps, onDismissed } as unknown as Parameters<typeof BriefCard>[0])} />;
 }
@@ -595,10 +611,10 @@ function BriefAsk({ s, theme, compact, deps, onDismissed }: { s: DeckCard["s"]; 
 export function Finished({ theme, compact, stats, empty, onHome, onSkipped }: { theme: Theme; compact: boolean; stats: ReturnType<typeof statsOf>; empty: boolean; onHome: () => void; onSkipped: () => void }) {
   const c = theme.colors; const t = text(c, compact);
   // "All caught up" only when it is true: a skipped or waiting card means the developer is not, so the end says so.
-  const caughtUp = !stats.skipped && !stats.waiting;
-  const icon = caughtUp ? "Check" : stats.waiting ? "Hourglass" : "CornerUpRight";
-  const tone = caughtUp ? c.statusSuccess : stats.waiting ? c.statusWarning : c.foregroundMuted;
-  const line = [stats.done && `${stats.done} done`, stats.skipped && `${stats.skipped} skipped`, stats.later && `${stats.later} for later`, stats.gone && `${stats.gone} handled elsewhere`].filter(Boolean).join(" · ");
+  const caughtUp = !stats.skipped && !stats.waiting && !stats.sending;
+  const icon = caughtUp ? "Check" : stats.waiting || stats.sending ? "Hourglass" : "CornerUpRight";
+  const tone = caughtUp ? c.statusSuccess : stats.waiting || stats.sending ? c.statusWarning : c.foregroundMuted;
+  const line = [stats.done && `${stats.done} done`, stats.sending && `${stats.sending} still sending`, stats.skipped && `${stats.skipped} skipped`, stats.later && `${stats.later} for later`, stats.gone && `${stats.gone} handled elsewhere`].filter(Boolean).join(" · ");
   return <ScrollView contentContainerStyle={{ flexGrow: 1, justifyContent: "center", alignItems: "center", padding: 24, gap: 14 }}>
     <View style={{ width: 56, height: 56, borderRadius: 28, alignItems: "center", justifyContent: "center", backgroundColor: tint(tone, c) }}>
       <Icon name={icon} size={28} color={tone} />

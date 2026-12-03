@@ -182,13 +182,13 @@ type NeedItemBase =
   /** `finish`: the Done check. It never auto-sends, so it always waits on you. */
   | { kind: "send"; key: string; batchId: string; title: string; tasks: string[]; /** "2 repairs": what the message holds, in the developer's words (send-words). */ what: string; blocker: string | null; finish?: true }
   | { kind: "decision"; key: string; obligationId: string; title: string; detail: string }
-  | { kind: "question"; key: string; questionId: string; title: string; detail: string; state: QuestionState; big: string | null }
+  | { kind: "question"; key: string; questionId: string; /** Which ask of this item the developer sees (askMark): what a Later names. */ occurrence: string; title: string; detail: string; state: QuestionState; big: string | null }
   /**
    * An outside run's stuck item (shared/outside-run.ts): a ticket blocked on something that isn't another ticket, or one
    * the agent set stuck; never overdue. Open chat, never a question. `plugin` names the owner ("From Progress · …").
    */
   | { kind: "stuck"; key: string; plugin: string; title: string; detail: string }
-  | { kind: "answer"; key: string; questionId: string; title: string; detail: string; waiting?: "copied" | "in-chat" }
+  | { kind: "answer"; key: string; questionId: string; occurrence: string; title: string; detail: string; waiting?: "copied" | "in-chat" }
   | { kind: "check"; key: string; actionId: string; title: string; detail: string }
   /** A forward or report to an agent that didn't go out (Workspace.undelivered): Retry or Cancel its queue item. */
   | { kind: "message"; key: string; itemId: string; title: string; detail: string }
@@ -230,8 +230,6 @@ export function cappedTitle(t: Pick<Task, "kind" | "target" | "title">): string 
 }
 
 /** Everything waiting on the developer, most urgent first. Each item has exactly one action. */
-/** One need as a workspace snooze remembers it: its key plus what it says, so a different hold or blocker is news. */
-export const needKey = (i: NeedItem) => `${i.key}|${"detail" in i ? i.detail : i.title}`;
 
 /**
  * The developer's own asks (every-open-question-keeps-its-workspace-in-needs-you): open questions, an outside run's
@@ -241,46 +239,54 @@ export const needKey = (i: NeedItem) => `${i.key}|${"detail" in i ? i.detail : i
 export const isDeveloperAsk = (i: Pick<NeedItem, "kind">) => i.kind === "question" || i.kind === "answer";
 /** The same, from an item's key (a row's `owns`, follow.control `snoozeKeys`). */
 export const isDeveloperAskKey = (key: string) => key.startsWith("question:") || key.startsWith("answer:");
+/** Which occurrence of an ask this item is (null for anything else): a Later names these and nothing else. */
+export const occurrenceOf = (i: NeedItem): string | null => i.kind === "question" || i.kind === "answer" ? i.occurrence : null;
+export const occurrencesOf = (items: readonly NeedItem[]): string[] => items.flatMap(i => occurrenceOf(i) ?? []);
 
-type Later = Pick<Workspace, "snooze" | "askLater" | "askLaterSeen" | "prs">;
-/** Whether any of these needs (needKey) isn't among those a Later was set over. */
-export function newNeed(known: readonly string[], seen: readonly string[]): boolean {
-  const over = new Set(seen);
-  return known.some(k => !over.has(k));
+/** Sixteen hex digits over a string (two FNV-style lanes): bounded whatever it hashes, and the same on every runtime. */
+function fingerprint(text: string): string {
+  let a = 0x811c9dc5, b = 0x01000193 ^ text.length;
+  for (let i = 0; i < text.length; i++) { const c = text.charCodeAt(i); a = Math.imul(a ^ c, 0x01000193); b = Math.imul(b ^ c, 0x85ebca6b); }
+  return [a, b].map(n => (n >>> 0).toString(16).padStart(8, "0")).join("");
 }
+type Asked = { askedAt: string; title: string; question: string; outside?: unknown };
 /**
- * Whether a Later's end still lies ahead: its time hasn't come, its PR is still open, or, for "next event", no need has
- * turned up that it wasn't set over (`turnedUp`). Coverage found ended is dropped for good (shared/ask-later.ts endLater).
+ * One ask as the developer saw it: the item's key, then a bounded mark of this occurrence of it
+ * (a-question-s-later-ends-only-by-time). An open question is the question and when it was asked; another plugin's ask
+ * also what it says, since its id comes round again; a failed or unsent answer also the answer and its delivery attempt.
+ * So a re-asked question, its answer, and a new attempt that needs the developer are each a new ask.
  */
-export function laterStands(until: string, turnedUp: () => boolean, w: Pick<Workspace, "prs">, now: number): boolean {
-  if (until === "next-event") return !turnedUp();
-  if (until.startsWith("pr:")) { const state = w.prs.find(p => p.key === until.slice(3))?.snapshot?.state; return state !== "MERGED" && state !== "CLOSED"; }
-  return Date.parse(until) > now;
+function askMark(key: string, q: Asked, answer?: { at: string; delivery: { state: string; messageId: string | null; at: string } }): string {
+  return `${key}@${fingerprint(JSON.stringify([q.askedAt, ...(q.outside ? [q.title, q.question] : []),
+    ...(answer ? [answer.at, answer.delivery.state, answer.delivery.messageId, answer.delivery.at] : [])]))}`;
 }
+
+type Later = Pick<Workspace, "snooze" | "askLater">;
+/** One need as a workspace snooze remembers it: its key plus what it says, so a different hold or blocker is news. */
+export const needKey = (i: NeedItem) => `${i.key}|${"detail" in i ? i.detail : i.title}`;
 
 /**
  * Which of a workspace's needs are in Later right now, by item key, each with when it comes back. `items` is the whole
  * needsYou list.
- * - A question or an answer is in Later only under the developer's own record for that need (`askLater`): a new
- *   question shows beside a covered one, and no other snooze (an agent's, one saved before records named who set it)
- *   hides it.
- * - Anything else is under the workspace's Later while every need on the list was there when it was set: a new one ends
- *   it for all of them. One that was there but that the clicked row didn't show (`except`) was never put off.
+ * - A question or an answer is in Later only under the developer's own record for that occurrence (`askLater`), and only
+ *   until its time: nothing but the clock, Bring back now or Undo changes it. No workspace or agent snooze hides one.
+ * - Anything else is under the workspace's Later while its end lies ahead and every need on the list was there when it
+ *   was set: a new one ends it for all of them. One that was there but that the clicked row didn't show (`except`) was
+ *   never put off.
  */
 export function needsInLater(w: Later, items: readonly NeedItem[], now: number): Map<string, string> {
   const out = new Map<string, string>();
   if (!items.length || !w.snooze && !w.askLater?.length) return out;
-  const known = items.map(needKey);
-  const records = new Map((w.askLater ?? []).filter(r => r.by === "developer").map(r => [r.key, r]));
-  let fresh: boolean | undefined;
-  const turnedUp = () => fresh ??= newNeed(known, w.askLaterSeen ?? []);
+  const asks = new Map((w.askLater ?? []).filter(r => r.by === "developer" && Date.parse(r.until) > now).map(r => [r.key, r.until]));
   const z = w.snooze;
-  const standing = !!z && (z.until === "next-event" || Date.parse(z.until) > now) && !newNeed(known, z.keys);
+  const known = new Set(z?.keys);
+  const standing = !!z && (z.until === "next-event" || Date.parse(z.until) > now) && items.every(i => known.has(needKey(i)));
   const except = new Set(z?.except);
-  items.forEach((i, at) => {
-    if (isDeveloperAsk(i)) { const r = records.get(known[at]!); if (r && laterStands(r.until, turnedUp, w, now)) out.set(i.key, r.until); }
-    else if (standing && !except.has(known[at]!)) out.set(i.key, z!.until);
-  });
+  for (const i of items) {
+    const ask = occurrenceOf(i);
+    const until = ask !== null ? asks.get(ask) : standing && !except.has(needKey(i)) ? z!.until : undefined;
+    if (until !== undefined) out.set(i.key, until);
+  }
   return out;
 }
 /** When a set of needs in Later first comes back: the earliest time among them, else the first wake word. */
@@ -376,7 +382,7 @@ function computeAllNeeds(w: Workspace, now: number): NeedItem[] {
   const linkFor = (key: string) => { const pr = w.prs.find(p => p.key === key); return pr ? { pr: prLink(pr) } : {}; };
   // A question that stopped the agent outranks everything: nothing moves until it's answered.
   const open = questions.filter(questionOpen);
-  for (const q of open.filter(q => questionState(q) === "stopped")) items.push({ kind: "question", key: `question:${q.id}`, questionId: q.id, title: `${q.id} · ${q.title}`, detail: q.question, state: "stopped", big: q.big });
+  for (const q of open.filter(q => questionState(q) === "stopped")) items.push({ kind: "question", key: `question:${q.id}`, questionId: q.id, occurrence: askMark(`question:${q.id}`, q), title: `${q.id} · ${q.title}`, detail: q.question, state: "stopped", big: q.big });
   if (w.hold) items.push({ kind: "hold", key: "hold", title: "Follow-up is paused", detail: w.hold });
   // A batch whose review changed, went away or was sent again (Batch.movedOn) isn't stuck: it never shows as failing.
   for (const b of w.batches.filter(b => !recoveryBatch(b) && stuckBatch(b) && !(w.completion && completionCheck(b)))) {
@@ -411,7 +417,7 @@ function computeAllNeeds(w: Workspace, now: number): NeedItem[] {
   // it is the developer's to check and Retry. Everything else, an unknown arrival included, retries on its own
   // (a-queued-message-never-stops-short).
   for (const q of questions.filter(q => q.answer?.delivery.state === "failed"))
-    items.push({ kind: "answer", key: `answer:${q.id}`, questionId: q.id, title: `Your ${q.id} answer: Failed`, detail: deliveryStatus({ state: "failed", reason: q.answer!.delivery.reason }).detail });
+    items.push({ kind: "answer", key: `answer:${q.id}`, questionId: q.id, occurrence: askMark(`answer:${q.id}`, q, q.answer!), title: `Your ${q.id} answer: Failed`, detail: deliveryStatus({ state: "failed", reason: q.answer!.delivery.reason }).detail });
   // A message with no card of its own that didn't go out (a-message-is-saved-before-sent-and-arrives-once).
   for (const m of w.undelivered ?? [])
     items.push({ kind: "message", key: `message:${m.id}`, itemId: m.id, title: `A message to ${m.agentTitle?.trim() || "an agent"} didn't go out`,
@@ -420,14 +426,14 @@ function computeAllNeeds(w: Workspace, now: number): NeedItem[] {
   // (an-answer-leaves-needs-you-only-when-delivered, shared/questions.ts awaitingSend).
   for (const q of questions.filter(awaitingSend)) {
     const inChat = q.answer!.delivery.state === "in-chat";
-    items.push({ kind: "answer", key: `answer:${q.id}`, questionId: q.id, waiting: inChat ? "in-chat" : "copied", title: `Your ${q.id} answer isn't sent yet`,
+    items.push({ kind: "answer", key: `answer:${q.id}`, questionId: q.id, occurrence: askMark(`answer:${q.id}`, q, q.answer!), waiting: inChat ? "in-chat" : "copied", title: `Your ${q.id} answer isn't sent yet`,
       detail: inChat ? "It's in the agent's chat. Send it there, or from here." : "You copied it. Paste it into the agent's chat, or send it from here." });
   }
   // An answer delivered to the agent that its owner's file still shows open after the agent's next turn: back once for
   // that delivery, with Send again (server/outside-answers.ts comebacks).
   for (const q of outside.filter(q => q.outside.comeback && q.answer?.delivery.state === "sent" && !q.outside.answeredThere))
-    items.push({ kind: "answer", key: `answer:${q.id}`, questionId: q.id, title: `Your ${q.id} answer was sent; ${q.outside.plugin} still shows it open`, detail: "Send it again, or check the agent's chat." });
-  for (const q of open.filter(q => questionState(q) !== "stopped")) items.push({ kind: "question", key: `question:${q.id}`, questionId: q.id, title: `${q.id} · ${q.title}`, detail: q.question, state: questionState(q), big: q.big });
+    items.push({ kind: "answer", key: `answer:${q.id}`, questionId: q.id, occurrence: askMark(`answer:${q.id}`, q, q.answer!), title: `Your ${q.id} answer was sent; ${q.outside.plugin} still shows it open`, detail: "Send it again, or check the agent's chat." });
+  for (const q of open.filter(q => questionState(q) !== "stopped")) items.push({ kind: "question", key: `question:${q.id}`, questionId: q.id, occurrence: askMark(`question:${q.id}`, q), title: `${q.id} · ${q.title}`, detail: q.question, state: questionState(q), big: q.big });
   // The open run's stuck items (blocked, or set stuck by the agent; overdue stays off Needs you).
   if (runOpen(w.outsideRun)) for (const st of w.outsideRun.stuck)
     items.push({ kind: "stuck", key: `stuck:${st.id}`, plugin: w.outsideRun.plugin, title: st.ticket ? `Stuck · ${st.ticket}` : "Stuck", detail: `From ${w.outsideRun.plugin} · ${st.text}` });

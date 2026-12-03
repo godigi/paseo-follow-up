@@ -10,7 +10,9 @@ import { useQuery } from "@tanstack/react-query";
 import { useRpc, type PluginButtonContentProps, type PluginButtonIconProps, type PluginButtonRegistration, type PluginClientContext } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { browserStatusRpc } from "../shared/contracts";
-import { activeNeeds, isDeveloperAsk, type NeedItem } from "../shared/attention";
+import { activeNeeds, occurrencesOf, type NeedItem } from "../shared/attention";
+import { rowBesideLater } from "../shared/ask-later";
+import { runAction } from "./toast-store";
 import { briefQuestionIds, echoedItems, HEADLINE_ICON, todoLine, HEADLINE_TONE, pillState, todoLabel, withoutBriefQuestions, type PillState } from "../shared/headline";
 import { snoozeUntil, type InboxRow } from "../shared/inbox";
 import { laterChoices } from "../shared/row-menu";
@@ -34,11 +36,14 @@ const UNDO_TITLE: Record<string, TextKey> = { sign_off: "moves.signedOff", later
 
 type Deps = { inbox: InboxStore; live: LiveStore; openPanel: (workspaceId: string) => void; openNext: (from: string) => void };
 type Target = { agentId: string; workspaceId: string; row: InboxRow | null; workspace: ListWorkspace | null; items: NeedItem[] };
+/** The row as Home reads it: a brief never brings back a question in the developer's Later. */
+const besideLater = (row: InboxRow | null, w: ListWorkspace | undefined, now: number): InboxRow | null => row && rowBesideLater(row, w as Parameters<typeof rowBesideLater>[1], now);
 
 /** Every agent that may carry the pill: inbox rows with a workspace, plus each tracked workspace's main agent. */
 export function targets(rows: InboxRow[], workspaces: ListWorkspace[], now: number): Map<string, Target> {
   const out = new Map<string, Target>();
-  for (const row of rows) if (row.workspaceId) out.set(row.agentId, { agentId: row.agentId, workspaceId: row.workspaceId, row, workspace: null, items: [] });
+  const byId = new Map(workspaces.map(w => [w.id, w]));
+  for (const row of rows) if (row.workspaceId) out.set(row.agentId, { agentId: row.agentId, workspaceId: row.workspaceId, row: besideLater(row, byId.get(row.workspaceId), now), workspace: null, items: [] });
   for (const w of workspaces) {
     if (!w.mainAgentId) continue;
     const known = out.get(w.mainAgentId);
@@ -59,8 +64,8 @@ function useTarget(deps: Deps, agentId: string, workspaceId: string) {
   useSyncExternalStore(deps.live.subscribe, deps.live.version, deps.live.version);
   useInbox(deps.inbox, () => deps.inbox.version());
   const now = Date.now();
-  const row = deps.inbox.rows().find(r => r.agentId === agentId) ?? null;
   const w = deps.live.get(workspaceId) ?? null;
+  const row = besideLater(deps.inbox.rows().find(r => r.agentId === agentId) ?? null, w ?? undefined, now);
   const items = w && w.mainAgentId === agentId ? withoutOwnerItems(activeNeeds(w, now), w) : [];
   const target: Target = { agentId, workspaceId, row, workspace: w, items };
   return { target, state: stateFor(target, deps.inbox.recent(), now, deps.inbox.doneWindow(agentId)), now };
@@ -181,8 +186,10 @@ export function PillPopover(props: PluginButtonContentProps & { deps: Deps }) {
   const only = new Set(mine.map(i => i.key));
   const items = withoutBriefQuestions(mine, headlining);
   const asking = items.some(i => i.kind === "question");
-  // What Later here covers: the questions and answers this popover shows.
-  const shown = main && w ? { [agentId]: mine.filter(isDeveloperAsk).map(i => i.key) } : undefined;
+  // What Later here also moves: the questions and answers this popover shows. With any, it offers times only.
+  const asks = main && w ? occurrencesOf(mine) : [];
+  const shown = asks.length ? { [agentId]: { workspaceId: w!.id, owner: `agent:${agentId}`, keys: asks } } : undefined;
+  const putOff = (until: string) => { const at = new Date().toISOString(); void runAction({ label: tr("moves.later"), run: () => deps.inbox.snooze([agentId], until, shown, at), success: null }, `later:agent:${agentId}`); };
   const done = (work: () => void) => { props.close(); work(); };
   const headline = state && state.mode !== "undo" ? state.headline : null;
   // an-ask-outranks-a-pr-flag: while the workspace has something to act on, the popover leads with it and Sign off
@@ -251,7 +258,7 @@ export function PillPopover(props: PluginButtonContentProps & { deps: Deps }) {
       {/* Later's choices wrap onto a second line where they don't fit (nothing-hides-past-the-edge), phones included. */}
       <View testID={MOVE_TEST_IDS.later} style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: touch ? 8 : 6 }}>
         <Text style={[t.meta, { marginRight: 2 }]}>{tr("moves.later")}</Text>
-        {laterChoices(new Date(), tr).map(([id, title]) => <Chip key={id} testID={`${MOVE_TEST_IDS.later}-${id}`} title={touch && id === "hour" ? tr("laterChoices.hourShort") : title} laterLabel={tr("moves.later")} theme={props.theme} compact={touch} onPress={() => done(() => void deps.inbox.snooze([agentId], snoozeUntil(id, new Date()), shown))} />)}
+        {laterChoices(new Date(), tr, !!asks.length).map(([id, title]) => <Chip key={id} testID={`${MOVE_TEST_IDS.later}-${id}`} title={touch && id === "hour" ? tr("laterChoices.hourShort") : title} laterLabel={tr("moves.later")} theme={props.theme} compact={touch} onPress={() => done(() => putOff(snoozeUntil(id, new Date())))} />)}
       </View>
     </View>}
 

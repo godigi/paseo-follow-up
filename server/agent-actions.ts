@@ -16,11 +16,10 @@ import { prLink, type PrLink } from "../shared/presentation";
 import { flagHeadline, workspaceHeadline } from "../shared/headline";
 import { resolveUntil, sectionOf, type InboxRow } from "../shared/inbox";
 import { activeNeeds, isDeveloperAsk, isDeveloperAskKey, needKey, needsInLater, needsYou } from "../shared/attention";
-import { applyAskLater, bringBackAsks, laterAsks, rowLaterAsks, undoAsks, type RowLaterChange } from "../shared/ask-later";
+import { moveAskLater, rowBesideLater, strictlyAfter, type AskLaterMove } from "../shared/ask-later";
 import type { Pr, State, Workspace } from "../shared/model";
 import { configuredReviewers, reviewerLoginSchema, noReviewers, resolveReviewers, reviewerConfig, reviewerLabel, withoutAuthor, type ReviewerEntry } from "../shared/reviewers";
 import { findWorkspace } from "./engine";
-import type { Store } from "./store";
 import { checkMainClaim, lastMainChange, setMainAgent, type MainAgentInfo } from "./discovery";
 import type { InboxAction } from "./inbox";
 import { priorityInputSchema, type Priority } from "../shared/priorities";
@@ -80,65 +79,50 @@ export const SELF_PLANNED_TOOLS: readonly AgentTool[] = ["report_issue"];
 const RPC_TOOL = new Map<string, RpcTool>(RPC_TOOLS.map(t => [t.name, t]));
 void DISPLAY_TOOLS;
 
-/**
- * What the developer's moves on an agent's inbox row do to the questions and answers it shows (Inbox's `rowLater`):
- * recorded on the workspace that agent is main agent of (shared/ask-later.ts).
- */
-export function rowLaterWriter(store: Pick<Store, "snapshot" | "mutateWorkspace">, now: () => number = Date.now) {
-  return async (changes: readonly RowLaterChange[]): Promise<void> => {
-    for (const change of changes) {
-      const w = (await store.snapshot()).workspaces.find(w => w.enable_tracking && !w.archived && w.mainAgentId === change.agentId);
-      if (!w || !rowLaterAsks(w, change, now())) continue;
-      await store.mutateWorkspace(w.id, current => { const next = rowLaterAsks(current, change, now()); if (next) applyAskLater(current, next); });
-    }
-  };
-}
-
 /** One line of at most `max` characters. */
 const clip = (text: string, max: number) => text.length > max ? `${text.slice(0, max - 1)}…` : text;
 
 /** The developer's control panel switches (Auto-send, Resume, Retry). The button and the agent tool share it. */
 /** `timeZone`: where a snooze's "tonight"/"tomorrow" are (the developer's, from their client; the host's without one). */
-export function controlWorkspace(state: State, input: { workspaceId: string; enable_auto_sends?: boolean; clearHold?: boolean; retryBatchId?: string; retryTask?: string; taskAuto?: { key: string; auto: boolean }; mainAgentId?: string; snooze?: { until: string; at?: string } | null; snoozeKeys?: string[]; undoSnooze?: string }, now = Date.now(), timeZone?: string | null, actor: Actor = DEVELOPER): Workspace {
+export function controlWorkspace(state: State, input: { workspaceId: string; enable_auto_sends?: boolean; clearHold?: boolean; retryBatchId?: string; retryTask?: string; taskAuto?: { key: string; auto: boolean }; mainAgentId?: string; snooze?: { until: string; at?: string } | null; snoozeKeys?: string[]; undoSnooze?: string; asks?: AskLaterMove }, now = Date.now(), timeZone?: string | null, actor: Actor = DEVELOPER): Workspace {
   const w = findWorkspace(state, input.workspaceId);
   if (!w.enable_tracking || w.archived) throw new Error("Activate this workspace before changing follow-up controls.");
+  // The copy every client may hold: whatever this call does, the result is newer than it.
+  const before = w.updatedAt;
   if (input.mainAgentId && input.mainAgentId !== w.mainAgentId) {
     if (!w.contributorAgentIds?.includes(input.mainAgentId)) throw new Error("That agent isn't one of this workspace's root agents. Refresh and pick another.");
     setMainAgent(w, input.mainAgentId, "developer", now);
   }
   if (input.enable_auto_sends !== undefined) { if (input.enable_auto_sends) turnAutoSendOn(w, now); else w.enable_auto_sends = false; }
-  // Later on a workspace's own Needs-you row, Bring back now (null) and Undo. Questions and unsent or failed answers
-  // move only on the developer's own Later (every-open-question-keeps-its-workspace-in-needs-you), and each move takes
-  // only the items the clicked row showed (`snoozeKeys`).
   const developer = isDeveloperActor(actor);
   const picked = input.snoozeKeys;
+  const until = input.snooze && input.undoSnooze === undefined ? resolveUntil(input.snooze.until, new Date(now), timeZone) : null;
+  if (input.snooze && input.undoSnooze === undefined && (!until || until.startsWith("pr:"))) throw new Error("snooze: give until as next-event, 1h, tonight, tomorrow or an ISO time.");
+  // A click that selects a question takes a time, never "next event" (a-question-s-later-ends-only-by-time).
+  if (until === "next-event" && (input.asks?.change === "later" || picked?.some(isDeveloperAskKey))) throw new Error(ASK_NEEDS_TIME);
+  if (input.asks) moveAsks(w, input.asks, developer, now, timeZone);
+  // Later on a workspace's own Needs-you row, Bring back now (null) and Undo: everything the row shows but questions
+  // and answers (those move through `asks` alone), and nothing it didn't show (`snoozeKeys`).
   if (input.undoSnooze !== undefined) {
-    if (developer) {
-      const back = undoAsks(w, input.undoSnooze, picked ?? null);
-      if (back) applyAskLater(w, back);
-      if (w.snooze && w.snooze.at === input.undoSnooze) w.snooze = w.snooze.was ? { ...w.snooze.was } : null;
-    }
+    if (developer && w.snooze?.at === input.undoSnooze) w.snooze = w.snooze.was ? { ...w.snooze.was } : null;
   } else if (input.snooze === null) {
-    const back = developer ? bringBackAsks(w, picked ?? null) : null;
-    if (back) applyAskLater(w, back);
     if (!picked || picked.some(k => !isDeveloperAskKey(k))) w.snooze = null;
-  } else if (input.snooze) {
-    const until = resolveUntil(input.snooze.until, new Date(now), timeZone);
-    if (!until || until.startsWith("pr:")) throw new Error("snooze: give until as next-event, 1h, tonight, tomorrow or an ISO time.");
+  } else if (input.snooze && until) {
     const items = needsYou(w, now);
-    const targets = picked ? items.filter(i => picked.includes(i.key)) : items;
-    if (!targets.length) throw new Error("Nothing needs you on this workspace, so there's nothing to put off.");
-    const others = targets.some(i => !isDeveloperAsk(i));
-    const at = input.snooze.at ?? new Date(now).toISOString();
-    const inLater = needsInLater(w, items, now);
-    if (developer && targets.some(isDeveloperAsk)) { const next = laterAsks(w, targets.map(i => i.key), until, now, at); if (next) applyAskLater(w, next); }
-    else if (!developer && !others) throw new Error("Only questions and answers need the developer here, and only their own Later puts those off. Nothing was changed.");
-    if (others) {
+    const targets = (picked ? items.filter(i => picked.includes(i.key)) : items).filter(i => !isDeveloperAsk(i));
+    if (targets.length) {
+      const at = input.snooze.at ?? new Date(now).toISOString();
+      const inLater = needsInLater(w, items, now);
       // Only what the row showed goes to Later: a need that turned up just before the click stays in Needs you.
       const except = picked ? items.filter(i => !isDeveloperAsk(i) && !picked.includes(i.key) && !inLater.has(i.key)).map(needKey) : [];
-      const prior = w.snooze;
+      // A retried request keeps what the click first replaced.
+      const prior = w.snooze?.at === at ? w.snooze.was ?? null : w.snooze ?? null;
       w.snooze = { until, at, keys: items.map(needKey), by: actorBy(actor), ...(except.length ? { except } : {}),
         was: prior ? { until: prior.until, at: prior.at, keys: [...prior.keys], ...(prior.by ? { by: prior.by } : {}), ...(prior.except ? { except: [...prior.except] } : {}) } : null };
+    } else if (input.asks?.change !== "later") {
+      if (!items.some(isDeveloperAsk)) throw new Error("Nothing needs you on this workspace, so there's nothing to put off.");
+      throw new Error(developer ? "Questions and answers go to Later only from a row that shows them. Nothing was changed."
+        : "Only questions and answers need the developer here, and only their own Later puts those off. Nothing was changed.");
     }
   }
   if (input.clearHold) w.hold = null;
@@ -177,10 +161,25 @@ export function controlWorkspace(state: State, input: { workspaceId: string; ena
     const { movedOn: _movedOn, inProgress: _inProgress, ...copy } = b;
     w.batches.push({ ...copy, ...(recoveryBatch(b) ? { enable_manual_recovery: true } : {}), id: randomUUID(), messageId: randomUUID(), state: "pending", attempts: b.attempts + 1, createdAt: new Date(now).toISOString(), sentAt: null, settledAt: null, result: "", activityAt: null, acknowledgmentError: null });
   }
-  const at = new Date(now).toISOString();
-  if (input.clearHold || input.retryBatchId && !recoveryBatch(w.batches.find(b => b.id === input.retryBatchId)!)) { w.completion = null; w.declaration = null; w.updatedAt = at; }
-  else w.updatedAt = at;
+  if (input.clearHold || input.retryBatchId && !recoveryBatch(w.batches.find(b => b.id === input.retryBatchId)!)) { w.completion = null; w.declaration = null; }
+  // Strictly newer than any copy a client holds, even on a tied clock, so a move is never lost to a cached copy.
+  w.updatedAt = strictlyAfter(w.updatedAt > before ? w.updatedAt : before, now);
   return w;
+}
+
+const ASK_NEEDS_TIME = "A question can only be put off until a time. Nothing was changed.";
+/** The developer's move on the Later over their asks (shared/ask-later.ts). Only theirs, and only until a time. */
+function moveAsks(w: Workspace, move: AskLaterMove, developer: boolean, now: number, timeZone?: string | null): void {
+  if (!developer) throw new Error("Only the developer puts a question off or brings it back. Nothing was changed.");
+  let asked = move;
+  if (move.change === "later") {
+    // resolveUntil gives an ISO time or a wake word; only the time will do. (Date.parse alone reads "pr:…#12" as a date.)
+    const until = resolveUntil(move.until, new Date(now), timeZone);
+    if (!until || until === "next-event" || until.startsWith("pr:")) throw new Error(ASK_NEEDS_TIME);
+    asked = { ...move, until };
+  }
+  const next = moveAskLater(w, asked, now);
+  if (next) w.askLater = next;
 }
 
 type Result = { state: "submitted" | "failed" | "uncertain"; result: string };
@@ -198,7 +197,7 @@ export type AgentActionDeps = {
   engine: { sendPending(workspaceId: string, batchId: string): Promise<Workspace>; activate(workspaceId: string): Promise<Workspace> };
   inbox: {
     list(): Promise<{ enabled: boolean; rows: InboxRow[] }>;
-    act(input: InboxAction, actor?: Actor, options?: { noted?: boolean }): Promise<{ results: { agentId: string; ok: boolean; cameBack: boolean }[] }>;
+    act(input: InboxAction): Promise<{ results: { agentId: string; ok: boolean; cameBack: boolean }[] }>;
     noteAction(by: string, agentId: string, action: string): Promise<void>;
   };
   reviewersFor?: (repo: string) => ReviewerEntry[];
@@ -625,10 +624,12 @@ export class AgentActions {
   }
 
   private async inboxList(caller: string, args: { flagged_only?: boolean; offset?: number; limit?: number }) {
-    const { enabled, rows } = await this.d.inbox.list();
+    const { enabled, rows: all } = await this.d.inbox.list();
     const now = this.now();
     const state = await this.d.store.snapshot();
     const tracked = new Map(state.workspaces.map(w => [w.id, w]));
+    // As the developer's Needs you reads them: a brief never brings a question in Later back (rowBesideLater).
+    const rows = all.map(r => rowBesideLater(r, r.workspaceId ? tracked.get(r.workspaceId) : undefined, now));
     const held = !!this.d.autoSendsHeld?.();
     // Flagged, snoozed, running and signed-off-today rows (and your own) in full; quiet ones as the newest few and a count.
     const listed = rows.filter(r => !args.flagged_only || r.needs && !r.snooze);
@@ -672,8 +673,7 @@ export class AgentActions {
       const ids = ready.map(p => p.agentId);
       const input: InboxAction = tool === "sign_off" ? { action: "sign_off", agentIds: ids, seqs: Object.fromEntries(ready.filter(p => p.seq !== undefined).map(p => [p.agentId, p.seq!])) }
         : tool === "snooze" ? { action: "snooze", agentIds: ids, until: until! } : { action: "set_finish_flags", agentIds: ids, value: args.value ?? true };
-      // As the agent: its sign-off or Later is never the developer's (it puts no question in Later). The ledger is noted here.
-      const { results } = await this.d.inbox.act(input, agentActor(caller), { noted: true });
+      const { results } = await this.d.inbox.act(input);
       for (const r of results) if (r.ok) await this.note(caller, r.agentId, tool);
       return { results };
     }) : null;

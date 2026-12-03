@@ -5,8 +5,7 @@
 import { tempDir, testStore } from "./support/store-temp-dir";
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { activeNeeds, needsInLater, needsYou } from "../shared/attention";
-import { rowLaterAsks } from "../shared/ask-later";
+import { activeNeeds, needsInLater, needsYou, occurrencesOf } from "../shared/attention";
 import { buildHome, flagAgentOf, homeCounts, nextAgent, nextNeeds, shownAsks, type HomeModel, type Workstream } from "../shared/home";
 import { deckCards, groupIn, park, startSession, sync, type DeckCard } from "../shared/catch-up";
 import { digestLine, workstreams } from "../shared/overseer";
@@ -16,14 +15,14 @@ import { withPendingAnswers, withSettledBrief } from "../shared/optimistic-answe
 import { questionSchema, OTHER, type Question } from "../shared/questions";
 import { developerAnswer } from "../server/questions";
 import { dismissItem } from "../server/dismiss";
-import { AgentActions, controlWorkspace, rowLaterWriter, type AgentActionDeps } from "../server/agent-actions";
+import { AgentActions, controlWorkspace, type AgentActionDeps } from "../server/agent-actions";
 import { Inbox, type AgentInfo, type Directory } from "../server/inbox";
 import { Store } from "../server/store";
 import { agentActor, DEVELOPER } from "../shared/actor";
 import { newEntry, type InboxRow } from "../shared/inbox";
 import type { State, Workspace } from "../shared/model";
 import type { OutsideRun } from "../shared/outside-run";
-import { dropLater, holdLater, pendingLater, settleLater, withPendingLater } from "../client/pending-later";
+import { confirmLater, dropLater, holdLater, pendingLater, settleLater, withPendingLater } from "../client/pending-later";
 import { clock, pr, snapshot, workspace } from "./fixtures";
 
 const at = (min: number) => new Date(clock + min * 60_000).toISOString();
@@ -55,7 +54,10 @@ const askKeys = (s: Workstream) => (s.owns ?? []).filter(k => k.startsWith("ques
 const owners = (m: HomeModel) => needsRows(m).filter(s => askKeys(s).length).map(s => s.key);
 const deck = (rows: InboxRow[], w: Workspace, now = NOW): DeckCard[] => deckCards({ model: home(rows, w, now), rows, items: () => needsYou(w, now) });
 const digest = (rows: InboxRow[], w: Workspace) => workstreams({ rows, tracked: [w], paseo: [], now: NOW }).find(r => r.workspaceId === W)!;
-const questionCards = (cards: DeckCard[]) => cards.filter(c => c.kind === "question").map(c => c.key);
+/** A card key without the mark of the ask's occurrence, for reading. */
+const unmarked = (key: string) => key.replace(/@[0-9a-f]{16}$/, "");
+const cardKeys = (cards: DeckCard[]) => cards.map(c => unmarked(c.key));
+const questionCards = (cards: DeckCard[]) => cardKeys(cards.filter(c => c.kind === "question"));
 const keys = (ids: string[]) => ids.map(id => `ws:${W}|${id}`);
 const menuAnswers = (s: Workstream, w: Workspace, rows: InboxRow[]) => flatItems(rowMenu({ s, w, flagged: !!rows.find(r => r.agentId === flagAgentOf(s))?.needs,
   needs: needsYou(w, NOW).filter(i => !s.owns || s.owns.includes(i.key)) })).filter(i => i.action === "answer").map(i => i.arg);
@@ -109,7 +111,7 @@ test("main idle with only another root agent running, and main running: the work
     assert.equal(added.word, "Question");
     assert.equal(homeCounts(m).needs, 1);
     assert.equal(group(m, "running").length, rows.length, "Running rows stay as they are");
-    assert.deepEqual(deck(rows, w).map(c => c.key), keys(FOUR));
+    assert.deepEqual(cardKeys(deck(rows, w)), keys(FOUR));
     assert.equal(nextNeeds(m, null)?.key, `ws:${W}`);
     assert.equal(nextAgent(rows, needsRows(m), HELPER, NOW), MAIN, "next opens the main agent, where the questions are");
     assert.equal(nextAgent(rows, needsRows(m), MAIN, NOW), null, "never the agent just handled");
@@ -133,7 +135,7 @@ test("two flagged roots and one running: the main row owns the questions; the ot
     const m = home(rows, w);
     assert.deepEqual(owners(m), [`agent:${MAIN}`]);
     assert.equal(homeCounts(m).needs, 2, "the count stays a count of rows");
-    assert.deepEqual(deck(rows, w).map(c => c.key).sort(), [...keys(FOUR), `agent:${OTHER_ROOT}|brief`].sort());
+    assert.deepEqual(cardKeys(deck(rows, w)).sort(), [...keys(FOUR), `agent:${OTHER_ROOT}|brief`].sort());
   }
 });
 
@@ -143,21 +145,21 @@ test("a genuine contributor flag with the main idle: its row, plus one row for t
   const m = home([contributor], w);
   assert.deepEqual(needsRows(m).map(s => s.key).sort(), [`agent:${HELPER}`, `ws:${W}`]);
   assert.deepEqual(owners(m), [`ws:${W}`]);
-  assert.deepEqual(deck([contributor], w).map(c => c.key).sort(), [...keys(FOUR), `agent:${HELPER}|brief`].sort());
+  assert.deepEqual(cardKeys(deck([contributor], w)).sort(), [...keys(FOUR), `agent:${HELPER}|brief`].sort());
   assert.match(digestLine(digest([contributor], w)), /asks: Question: /, "the digest line is the row that owns the questions");
   // A contributor brief that links a question the added row deals is not a second card, nor a "Finished" one.
   const linking = row(HELPER, { needs: flag(5), brief: brief(["Q3"]) });
-  assert.deepEqual(deck([linking], w).map(c => c.key), keys(FOUR));
+  assert.deepEqual(cardKeys(deck([linking], w)), keys(FOUR));
 });
 
 test("a permission plus a question, on the main agent or a contributor", () => {
   const w = ops({ questions: [question("Q3")] });
   const main = row(MAIN, { needs: flag(5, "permission") });
-  assert.deepEqual(deck([main], w).map(c => c.key), [`agent:${MAIN}|permission`, ...keys(["Q3"])]);
+  assert.deepEqual(cardKeys(deck([main], w)), [`agent:${MAIN}|permission`, ...keys(["Q3"])]);
   assert.equal(homeCounts(home([main], w)).needs, 1);
   const helper = row(HELPER, { needs: flag(5, "permission") });
   const cards = deck([helper], w);
-  assert.deepEqual(cards.map(c => c.key).sort(), [`agent:${HELPER}|permission`, ...keys(["Q3"])]);
+  assert.deepEqual(cardKeys(cards).sort(), [`agent:${HELPER}|permission`, ...keys(["Q3"])]);
   assert.equal(cards.find(c => c.kind === "question")!.s.key, `ws:${W}`, "the question never rides the contributor's row");
 });
 
@@ -169,7 +171,7 @@ test("a question card keeps its key when its owning row changes, and stays waiti
   let s = startSession(before);
   s = park(s, "ctx-1");
   s = sync(s, after, () => false);
-  assert.equal(groupIn(s, `ws:${W}|Q3`), `agent:${MAIN}`);
+  assert.equal(groupIn(s, before[0]!.key), `agent:${MAIN}`);
   assert.equal(s.parked[`agent:${MAIN}`], "ctx-1");
   assert.deepEqual(s.outcomes, {}, "not gone, not new");
 });
@@ -194,7 +196,7 @@ test("an unrelated queued answer; copied, in-chat, and both ways a send fails", 
     const w = ops({ questions: [answered("Q3", state)] });
     const rows = [running()];
     assert.deepEqual(home(rows, w).byKey.get(`ws:${W}`)!.owns, ["answer:Q3"], state);
-    assert.deepEqual(deck(rows, w).map(c => [c.key, c.kind]), [[`ws:${W}|answer:Q3`, "item"]]);
+    assert.deepEqual(deck(rows, w).map(c => [unmarked(c.key), c.kind]), [[`ws:${W}|answer:Q3`, "item"]]);
   }
   // Rejected before it was recorded: the optimistic overlay lets go and the question is open again.
   const open = ops({ questions: [question("Q3")] });
@@ -208,7 +210,7 @@ test("an unrelated queued answer; copied, in-chat, and both ways a send fails", 
   const m = home([mainFlagged({ brief: brief(["Q3"]) }), running()], failed);
   assert.deepEqual(m.byKey.get(`ws:${W}`)!.owns, ["answer:Q3"]);
   assert.equal(m.byKey.get(`ws:${W}`)!.word, "Blocked");
-  assert.deepEqual(deck([running()], failed).map(c => c.key), [`ws:${W}|answer:Q3`]);
+  assert.deepEqual(cardKeys(deck([running()], failed)), [`ws:${W}|answer:Q3`]);
 });
 
 test("an outside run's asks are the developer's asks too", () => {
@@ -218,7 +220,7 @@ test("an outside run's asks are the developer's asks too", () => {
   const id = needsYou(w, NOW).find(i => i.kind === "question")!;
   const added = home([running(MAIN)], w).byKey.get(`ws:${W}`)!;
   assert.deepEqual(added.owns, [id.key]);
-  assert.equal(deck([running(MAIN)], w)[0]!.key, `ws:${W}|${"questionId" in id ? id.questionId : ""}`);
+  assert.equal(unmarked(deck([running(MAIN)], w)[0]!.key), `ws:${W}|${"questionId" in id ? id.questionId : ""}`);
 });
 
 test("a pending Done check keeps Messages and Send now; a dismissed repair stays dismissed; nothing else leaks", () => {
@@ -243,7 +245,7 @@ test("a pending Done check keeps Messages and Send now; a dismissed repair stays
   // Add reviewers and Merge never ride the added row, a brief over the question or not.
   const mergeable = ops({ questions: [question("Q3")], prs: [pr({ snapshot: snapshot({ reviewDecision: "APPROVED", graphiteMergeStatus: "MERGEABLE_PENDING_CI" }) })] });
   const helper = row(HELPER, { status: "running", turnStartedAt: at(150) });
-  assert.deepEqual(deck([helper, running(MAIN)], mergeable).map(c => c.key), keys(["Q3"]));
+  assert.deepEqual(cardKeys(deck([helper, running(MAIN)], mergeable)), keys(["Q3"]));
   assert.deepEqual(home([running(MAIN)], mergeable).byKey.get(`ws:${W}`)!.badges, []);
 
   // A saved busy state can't keep a question hidden.
@@ -251,24 +253,34 @@ test("a pending Done check keeps Messages and Send now; a dismissed repair stays
   for (const rows of [[], [row(MAIN)], [running(MAIN)]]) assert.equal(homeCounts(home(rows, busy)).needs, 1);
 });
 
-// ---------- Later: only the developer's own puts a question off ----------
+// ---------- Later: only the developer's own puts a question off, and only until a time ----------
 
 const state = (w: Workspace): State => ({ version: 1, workspaces: [w] } as State);
 const one = () => ops({ questions: [question("Q3")] });
 const withQ2 = (w: Workspace): Workspace => ({ ...w, questions: [...w.questions, question("Q4")] });
+/** What the developer's click on a row sends (client/row-actions.ts laterWorkspaceRow): exactly what it shows. */
+const putOff = (s: Workstream, until: string, stamp = at(180)) => {
+  const items = (s.owns ?? []).filter(k => !k.startsWith("question:") && !k.startsWith("answer:"));
+  return { workspaceId: s.workspaceId!, ...(items.length ? { snooze: { until, at: stamp }, snoozeKeys: items } : {}), ...(s.askKeys?.length ? { asks: { change: "later" as const, owner: s.key, keys: s.askKeys, until, at: stamp } } : {}) };
+};
+const covered = (w: Workspace) => (w.askLater ?? []).map(r => [r.key.split("@")[0], r.by, r.until, r.owner ?? null]);
 
-test("a legacy snooze and an agent's snooze hide no question; an agent-row snooze governs only its row", () => {
+test("a legacy snooze, a generic one and an agent's hide no question; an agent-row snooze governs only its row", () => {
   const legacy = { ...one(), snooze: { until: at(600), at: at(1), keys: needsYou(one(), NOW).map(i => `${i.key}|${"detail" in i ? i.detail : i.title}`) } };
   assert.equal(homeCounts(home([], legacy)).needs, 1, "no actor evidence: it doesn't hide questions");
   assert.throws(() => controlWorkspace(state(one()), { workspaceId: W, snooze: { until: at(600) } }, NOW, null, agentActor("orchestrator")), /only their own Later/);
+  assert.throws(() => controlWorkspace(state(one()), { workspaceId: W, snooze: { until: at(600) } }, NOW), /only from a row that shows them/, "a click that names no ask is never widened to one");
   const mixed = ops({ questions: [question("Q3")], hold: "Paused after 3 failed sends" });
-  const agent = controlWorkspace(state(mixed), { workspaceId: W, snooze: { until: at(600) } }, NOW, null, agentActor("orchestrator"));
-  assert.equal(agent.snooze?.by, "agent:orchestrator");
-  assert.equal(agent.askLater, undefined);
-  assert.deepEqual(activeNeeds(agent, NOW).map(i => i.key), ["question:Q3"], "the hold is put off, the question isn't");
-  const m = home([], agent);
-  assert.deepEqual(m.byKey.get(`ws:${W}`)!.owns, ["question:Q3"]);
-  assert.deepEqual(m.byKey.get(`ws:${W}:later`)!.owns, ["hold"]);
+  for (const actor of [agentActor("orchestrator"), DEVELOPER]) {
+    const after = controlWorkspace(state(structuredClone(mixed)), { workspaceId: W, snooze: { until: at(600) } }, NOW, null, actor);
+    assert.equal(after.askLater, undefined);
+    assert.deepEqual(activeNeeds(after, NOW).map(i => i.key), ["question:Q3"], "the hold is put off, the question isn't");
+    const m = home([], after);
+    assert.deepEqual(m.byKey.get(`ws:${W}`)!.owns, ["question:Q3"]);
+    assert.deepEqual(m.byKey.get(`ws:${W}:later`)!.owns, ["hold"]);
+  }
+  const asks = home([], one()).byKey.get(`ws:${W}`)!;
+  assert.throws(() => controlWorkspace(state(one()), putOff(asks, at(600)), NOW, null, agentActor("orchestrator")), /Only the developer/);
   const snoozedHelper = row(HELPER, { needs: flag(5), snooze: { until: at(600), at: at(6) } });
   const later = home([snoozedHelper], one());
   assert.equal(later.byKey.get(`agent:${HELPER}`)!.group, "later", "a snoozed contributor stays in Later");
@@ -281,34 +293,50 @@ test("the developer's Later from a workspace row, either form: a covered questio
   for (const rows of [[running()], []]) {
     const w = one();
     const shown = home(rows, w).byKey.get(`ws:${W}`)!;
-    const later = controlWorkspace(state(w), { workspaceId: W, snooze: { until: at(600) }, snoozeKeys: shown.owns }, NOW);
-    assert.deepEqual(later.askLater!.map(r => [r.key.split("|")[0], r.by, r.until]), [["question:Q3", "developer", at(600)]], "the actor and the covered need");
+    const later = controlWorkspace(state(w), putOff(shown, at(600)), NOW);
+    assert.deepEqual(covered(later), [["question:Q3", "developer", at(600), `ws:${W}`]], "the actor, the occurrence and the row");
+    assert.equal(later.snooze ?? null, null, "a row of questions alone sets no workspace snooze");
     const m = home(rows, later);
     assert.equal(homeCounts(m).needs, 0);
     assert.deepEqual(activeNeeds(later, NOW), []);
-    const covered = group(m, "later")[0]!;
-    assert.deepEqual(covered.owns, ["question:Q3"]);
-    assert.equal(covered.wakeAt, at(600));
+    const put = group(m, "later")[0]!;
+    assert.deepEqual(put.owns, ["question:Q3"]);
+    assert.equal(put.wakeAt, at(600));
     const next = home(rows, withQ2(later));
     assert.deepEqual(next.byKey.get(`ws:${W}`)!.owns, ["question:Q4"], "only the new one is in Needs you");
     assert.deepEqual(group(next, "later").map(s => s.owns), [["question:Q3"]]);
-    assert.deepEqual(deck(rows, withQ2(later)).map(c => c.key), keys(["Q4"]));
+    assert.deepEqual(questionCards(deck(rows, withQ2(later))), keys(["Q4"]));
     // Bring back now on the Later row.
-    const back = controlWorkspace(state(structuredClone(withQ2(later))), { workspaceId: W, snooze: null, snoozeKeys: group(next, "later")[0]!.owns }, NOW);
+    const row2 = group(next, "later")[0]!;
+    const back = controlWorkspace(state(structuredClone(withQ2(later))), { workspaceId: W, asks: { change: "back", owner: row2.key, keys: row2.askKeys! } }, NOW);
     assert.deepEqual(home(rows, back).byKey.get(`ws:${W}`)!.owns, ["question:Q3", "question:Q4"]);
     // Its time passes.
     assert.equal(homeCounts(home(rows, later, clock + 700 * 60_000)).needs, 1);
     // An agent can't bring back, or re-time, what the developer put off.
     const agent = controlWorkspace(state(structuredClone(later)), { workspaceId: W, snooze: null }, NOW, null, agentActor("orchestrator"));
     assert.deepEqual(agent.askLater, later.askLater);
+    assert.throws(() => controlWorkspace(state(structuredClone(later)), { workspaceId: W, asks: { change: "back", owner: row2.key, keys: row2.askKeys! } }, NOW, null, agentActor("orchestrator")), /Only the developer/);
   }
 });
 
-test("next event: the developer's Later ends when a new need turns up", () => {
-  const later = controlWorkspace(state(one()), { workspaceId: W, snooze: { until: "next-event" } }, NOW);
-  assert.equal(homeCounts(home([], later)).needs, 0);
-  assert.equal(needsInLater(later, needsYou(later, NOW), NOW).size, 1);
-  assert.deepEqual(home([], withQ2(later)).byKey.get(`ws:${W}`)!.owns, ["question:Q3", "question:Q4"]);
+test("a question goes to Later only until a time: the worker refuses next event, whichever way it is asked", () => {
+  const mixed = () => ops({ questions: [question("Q3"), answered("Q4", "failed")], hold: "Paused after 3 failed sends" });
+  const shown = home([], mixed()).byKey.get(`ws:${W}`)!;
+  assert.equal(shown.askKeys!.length, 2, "the question and the failed answer");
+  for (const until of ["next-event", "pr:example/app#1"]) {
+    const w = mixed();
+    assert.throws(() => controlWorkspace(state(w), { workspaceId: W, asks: { change: "later", owner: shown.key, keys: shown.askKeys!, until, at: at(180) } }, NOW), /only be put off until a time/);
+    assert.equal(w.askLater, undefined);
+  }
+  const w = mixed();
+  assert.throws(() => controlWorkspace(state(w), putOff(shown, "next-event"), NOW), /only be put off until a time/);
+  assert.throws(() => controlWorkspace(state(w), { workspaceId: W, snooze: { until: "next-event" }, snoozeKeys: ["question:Q3", "hold"] }, NOW), /only be put off until a time/);
+  assert.deepEqual([w.askLater, w.snooze ?? null], [undefined, null], "nothing was changed");
+  // A row that owns none keeps "next event", as before.
+  const held = controlWorkspace(state(mixed()), { workspaceId: W, snooze: { until: "next-event" }, snoozeKeys: ["hold"] }, NOW);
+  assert.equal(held.snooze?.until, "next-event");
+  assert.equal(needsInLater(held, needsYou(held, NOW), NOW).size, 1);
+  assert.deepEqual(activeNeeds(withQ2(held), NOW).map(i => i.key).includes("hold"), true, "and a new need ends it");
 });
 
 async function worker(t: TestContext, dir?: string) {
@@ -317,14 +345,24 @@ async function worker(t: TestContext, dir?: string) {
   if (!dir) await store.mutate(s => { s.workspaces = [one()]; });
   const agents: AgentInfo[] = [MAIN, HELPER].map(id => ({ id, workspaceId: W, parentAgentId: null, title: id, status: "idle", archivedAt: null, updatedAt: at(1), lastUserMessageAt: null, requiresAttention: false, attentionReason: null }));
   const directory: Directory = { async agents() { return agents; }, async workspaces() { return [{ id: W, name: "acme ops" }]; }, async agent(id) { return agents.find(a => a.id === id) ?? null; }, async tail() { return []; }, async clearAttention() {} };
-  const inbox = testStore(Inbox, root, { enabled: async () => ({ enable_inbox: true, enable_inbox_pr_closed: true }), directory, sources: { ledger: async () => [], defer: async () => false, session: async () => false, schedule: async () => false }, guard: async () => null, graceMs: 5, now: () => NOW, rowLater: rowLaterWriter(store, () => NOW) });
+  const inbox = testStore(Inbox, root, { enabled: async () => ({ enable_inbox: true, enable_inbox_pr_closed: true }), directory, sources: { ledger: async () => [], defer: async () => false, session: async () => false, schedule: async () => false }, guard: async () => null, graceMs: 5, now: () => NOW });
   if (!dir) await inbox.store.mutate(s => { s.importedAt = at(0); s.lastSeen = at(1); s.primedAt = at(0); s.notifiedAt = at(0); s.entries[MAIN] = { ...newEntry(MAIN), needs: flag(5) }; });
   const read = async () => { const rows = (await inbox.list()).rows; const w = (await store.snapshot()).workspaces[0]!; return { rows, w, model: home(rows, w) }; };
-  /** What the developer's click on the main agent's row sends along: the questions and answers it shows. */
-  const shows = async () => shownAsks((await read()).model.byKey.get(`agent:${MAIN}`)!);
-  const move = async (action: "snooze" | "unsnooze", until?: string, actor = DEVELOPER) => inbox.act({ action, agentIds: [MAIN], ...(until ? { until } : {}), askKeys: await shows() }, actor);
+  let clicks = 0;
+  /** The developer's click on the main agent's row, as the client sends it: the asks it shows, then its flag. */
+  const move = async (action: "snooze" | "unsnooze", until?: string) => {
+    const shown = shownAsks((await read()).model.byKey.get(`agent:${MAIN}`)!)?.[MAIN];
+    const stamp = at(180 + ++clicks);
+    if (shown) await store.mutate(s => controlWorkspace(s, { workspaceId: W, asks: action === "snooze" ? { change: "later", owner: shown.owner, keys: shown.keys, until: until!, at: stamp } : { change: "back", owner: shown.owner, keys: shown.back ?? shown.keys } }, NOW));
+    await inbox.act({ action, agentIds: [MAIN], ...(until ? { until } : {}) }, DEVELOPER);
+    return { shown, at: stamp };
+  };
+  const undo = async (click: { shown?: { owner: string }; at: string }) => {
+    await store.mutate(s => controlWorkspace(s, { workspaceId: W, asks: { change: "undo", owner: click.shown!.owner, at: click.at } }, NOW));
+    await inbox.act({ action: "undo", agentIds: [MAIN] }, DEVELOPER);
+  };
   const agentTools = new AgentActions({ store, inbox, prActions: {} as never, engine: {} as never, reviewersFor: () => [], now: () => NOW } as unknown as AgentActionDeps);
-  return { root, store, inbox, read, shows, move, agentTools, restart: async () => { await inbox.store.flush(); await store.flush(); return worker(t, root); } };
+  return { root, store, inbox, read, move, undo, agentTools, restart: async () => { await inbox.store.flush(); await store.flush(); return worker(t, root); } };
 }
 
 test("the developer's Later on the main agent's row covers the questions it shows, through sign-off, restart and new ones", async t => {
@@ -332,7 +370,7 @@ test("the developer's Later on the main agent's row covers the questions it show
   assert.deepEqual(owners((await f.read()).model), [`agent:${MAIN}`]);
   await f.move("snooze", at(600));
   let { w, model } = await f.read();
-  assert.deepEqual(w.askLater!.map(r => [r.key.split("|")[0], r.by, r.until, r.row]), [["question:Q3", "developer", at(600), MAIN]]);
+  assert.deepEqual(covered(w), [["question:Q3", "developer", at(600), `agent:${MAIN}`]]);
   assert.equal(homeCounts(model).needs, 0);
   assert.deepEqual(model.byKey.get(`agent:${MAIN}`)!.owns, ["question:Q3"], "the main row in Later shows it");
   assert.equal(group(model, "later").length, 1, "once");
@@ -341,12 +379,12 @@ test("the developer's Later on the main agent's row covers the questions it show
   ({ model } = await f.read());
   assert.deepEqual(model.byKey.get(`ws:${W}`)!.owns, ["question:Q4"]);
   // Re-timing the Later row moves only what it covers.
-  await f.move("snooze", at(900));
+  const retimed = await f.move("snooze", at(900));
   ({ w, model } = await f.read());
-  assert.deepEqual(w.askLater!.map(r => [r.key.split("|")[0], r.until]), [["question:Q3", at(900)]]);
-  await f.inbox.act({ action: "undo", agentIds: [MAIN] }, DEVELOPER);
+  assert.deepEqual(covered(w).map(r => [r[0], r[2]]), [["question:Q3", at(900)]]);
+  await f.undo(retimed);
   assert.deepEqual((await f.read()).w.askLater!.map(r => r.until), [at(600)], "Undo puts the earlier time back");
-  // Refresh changes nothing here; a restart keeps it.
+  // A restart keeps it.
   const g = await f.restart();
   ({ w, model } = await g.read());
   assert.equal(w.askLater!.length, 1);
@@ -358,21 +396,23 @@ test("the developer's Later on the main agent's row covers the questions it show
   assert.deepEqual(model.byKey.get(`ws:${W}:later`)!.owns, ["question:Q3"]);
 });
 
-test("Bring back now, a flag that ends a next-event Later, and an agent's snooze", async t => {
+test("Bring back now; no flag changes a question's Later; an agent's snooze hides none", async t => {
   const f = await worker(t);
   await f.move("snooze", at(600));
-  await f.move("unsnooze", undefined, agentActor("orchestrator"));
-  assert.equal((await f.read()).w.askLater!.length, 1, "an agent can't bring back what the developer put off");
+  await f.inbox.act({ action: "unsnooze", agentIds: [MAIN] }, agentActor("orchestrator"));
+  assert.equal((await f.read()).w.askLater!.length, 1, "an agent's inbox move never touches it");
   await f.move("snooze", at(600));
   await f.move("unsnooze");
   assert.deepEqual((await f.read()).w.askLater, []);
-  await f.move("snooze", "next-event");
-  assert.equal(homeCounts((await f.read()).model).needs, 0);
+  await f.move("snooze", at(600));
   await f.inbox.apply([{ agentId: MAIN, event: { type: "turn_end", outcome: "completed", detail: "Finished" } }]);
+  await f.inbox.permissionRequested({ id: MAIN, workspaceId: W, parentAgentId: null }, { id: "p1", title: "Run the migration?" });
   const woke = await f.read();
-  assert.deepEqual(woke.w.askLater, []);
-  assert.deepEqual(owners(woke.model), [`agent:${MAIN}`]);
+  assert.deepEqual(woke.w.askLater!.map(r => r.until), [at(600)]);
+  assert.equal(woke.model.byKey.get(`agent:${MAIN}`)!.group, "needs", "the permission flags the row");
+  assert.deepEqual(woke.model.byKey.get(`ws:${W}:later`)!.owns, ["question:Q3"], "the question stays in Later");
   // An agent's snooze tool, through the real inbox: the row goes to Later, the question doesn't.
+  await f.move("snooze", at(600)); await f.move("unsnooze");
   const plan = await f.agentTools.run("orchestrator", "snooze", { agentIds: [MAIN], until: "1h" }) as { planId: string };
   await f.agentTools.run("orchestrator", "snooze", { confirm: true, planId: plan.planId });
   const after = await f.read();
@@ -381,23 +421,21 @@ test("Bring back now, a flag that ends a next-event Later, and an agent's snooze
   assert.deepEqual(owners(after.model), [`ws:${W}`]);
 });
 
-test("a flag that breaks a timed Later leaves the covered question in Later", async t => {
-  const f = await worker(t);
-  await f.move("snooze", at(600));
-  await f.inbox.permissionRequested({ id: MAIN, workspaceId: W, parentAgentId: null }, { id: "p1", title: "Run the migration?" });
-  const { model } = await f.read();
-  assert.equal(model.byKey.get(`agent:${MAIN}`)!.group, "needs");
-  assert.deepEqual(model.byKey.get(`ws:${W}:later`)!.owns, ["question:Q3"]);
-});
-
-test("the client's row Later takes the row's questions with it on the click, and a refusal lets go", () => {
+test("the client's row Later takes the row's questions with it on the click, until a copy as new as the reply, and a refusal lets go", () => {
   const w = one();
-  holdLater(w, { agentId: MAIN, change: "later", until: at(600), at: at(180), keys: ["question:Q3"] }, NOW);
-  const held = withPendingLater(w, pendingLater(), NOW);
-  assert.equal(homeCounts(home([row(MAIN, { needs: flag(5), snooze: { until: at(600), at: at(180) } })], held)).needs, 0, "no row of its own flashes up");
-  settleLater({ ...w, ...rowLaterAsks(w, { agentId: MAIN, change: "later", until: at(900), at: at(181), keys: ["question:Q3"] }, NOW)! } as Workspace);
+  const asked = occurrencesOf(needsYou(w, NOW));
+  const move = { change: "later" as const, owner: `agent:${MAIN}`, keys: asked, until: at(600), at: at(180) };
+  const flagged = row(MAIN, { needs: flag(5), snooze: { until: at(600), at: at(180) } });
+  const id = holdLater(W, move);
+  assert.equal(homeCounts(home([flagged], withPendingLater(w, pendingLater(), NOW))).needs, 0, "no row of its own flashes up");
+  settleLater({ id: W, updatedAt: at(500) });
   assert.equal(Object.keys(pendingLater()).length, 1, "unconfirmed: kept");
-  dropLater(W, MAIN);
+  confirmLater(id, at(181));
+  settleLater(w);
+  assert.equal(Object.keys(pendingLater()).length, 1, "a copy older than the reply doesn't have it");
+  settleLater({ id: W, updatedAt: at(181) });
+  assert.equal(Object.keys(pendingLater()).length, 0);
+  dropLater(holdLater(W, move));
   assert.equal(withPendingLater(w, pendingLater(), NOW), w);
 });
 
@@ -410,6 +448,7 @@ test("inbox_list(flagged_only) adds each workspace's questions beside the agent 
   assert.equal(rows[1]!.workspaceId, W);
   await f.inbox.act({ action: "sign_off", agentIds: [MAIN] }, DEVELOPER);
   assert.deepEqual((await listed()).map(r => r.entry), ["workspace_questions"], "without a flag the questions are still listed");
-  await f.store.mutate(s => { controlWorkspace(s, { workspaceId: W, snooze: { until: at(600) } }, NOW); });
+  const shown = (await f.read()).model.byKey.get(`ws:${W}`)!;
+  await f.store.mutate(s => { controlWorkspace(s, putOff(shown, at(600)), NOW); });
   assert.deepEqual(await listed(), [], "in the developer's Later");
 });

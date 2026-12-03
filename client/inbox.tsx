@@ -10,6 +10,7 @@ import { Button, focusSoon, rowDomId, type Theme } from "./kit";
 import { raised } from "./theme";
 import type { InboxStore } from "./inbox-store";
 import { textNow } from "./i18n";
+import { runAction } from "./toast-store";
 import { subscribeDisplay } from "./display";
 import type { Tr } from "../shared/i18n";
 
@@ -93,7 +94,8 @@ export function contributeInboxCommands(client: PluginClientContext, store: Inbo
     client.addCommandCenterItem({ id: "inbox-sign-off", title: t("commands.signOff"), icon: "Check", keywords: ["ok", "done", "ack", "needs you", "sign off"], context: "agent",
       onSelect({ agent }) { void store.signOff([agent.id]); } }),
     client.addCommandCenterItem({ id: "inbox-later", title: t("commands.laterTomorrow"), icon: "AlarmClock", keywords: ["ok", "snooze", "later", "needs you"], context: "agent",
-      onSelect({ agent }) { void store.snooze([agent.id], snoozeUntil("tomorrow", new Date())); } }),
+      onSelect({ agent }) { const until = snoozeUntil("tomorrow", new Date()), at = new Date().toISOString(), shown = store.asksOf(agent.id);
+        void runAction({ label: t("moves.later"), run: () => store.snooze([agent.id], until, shown, at), success: null }, `later:agent:${agent.id}`); } }),
   ];
   let shown = textNow();
   let moves = moveItems(shown);
@@ -118,7 +120,7 @@ export function contributeInboxCommands(client: PluginClientContext, store: Inbo
  * "Sign off & next" target, honouring D9 and skipping the agent just signed off. `needs`: Home's Needs-you rows, so a
  * workspace whose questions no flagged agent stands for is next in Home's place for it (nextAgent).
  */
-export function nextTarget(store: InboxStore, from: string | null, archived?: ReadonlySet<string>, needs: readonly Workstream[] = []): string | null {
+export function nextTarget(store: InboxStore, from: string | null, archived?: ReadonlySet<string>, needs?: readonly Workstream[]): string | null {
   return nextAgent(store.rows(), needs, from, Date.now(), archived);
 }
 

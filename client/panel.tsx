@@ -25,6 +25,7 @@ import { workspaceNow } from "../shared/now";
 import type { InboxRow } from "../shared/inbox";
 import { BriefCard, type BriefDeps } from "./brief";
 import { briefAsks, liveBrief, type Brief } from "../shared/brief";
+import { briefBesideLater, rowBesideLater } from "../shared/ask-later";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { controlRpc, refreshRpc, browserStatusRpc, recoverRpc, sendRpc, inboxBriefRpc } from "../shared/contracts";
 import { summary, type Workspace } from "../shared/model";
@@ -212,10 +213,12 @@ const NO_ROWS: readonly InboxRow[] = [];
  * folds it into the question it points at, or draws its card (with its moves) as the block's first section.
  */
 function useMainBrief(w: Workspace, inbox: InboxStore | undefined): Brief | null {
-  const row = useInbox(inbox ?? NO_INBOX, () => inbox?.rows().find(r => r.agentId === w.mainAgentId) ?? null);
+  const stored = useInbox(inbox ?? NO_INBOX, () => inbox?.rows().find(r => r.agentId === w.mainAgentId) ?? null);
   const readBrief = useRpc(inboxBriefRpc);
-  const brief = useQuery({ queryKey: ["follow-up", "home-brief", w.mainAgentId, row?.seq ?? 0], queryFn: () => readBrief({ agentId: w.mainAgentId }), enabled: !!inbox && !!row?.needs && !!row?.brief });
-  const b = liveBrief(brief.data?.brief);
+  const brief = useQuery({ queryKey: ["follow-up", "home-brief", w.mainAgentId, stored?.seq ?? 0], queryFn: () => readBrief({ agentId: w.mainAgentId }), enabled: !!inbox && !!stored?.needs && !!stored?.brief });
+  // A brief never brings back a question in the developer's Later (rowBesideLater, briefBesideLater).
+  const row = stored && rowBesideLater(stored, w, Date.now());
+  const b = briefBesideLater(liveBrief(brief.data?.brief), w, Date.now());
   // Only a real ask (shared briefAsks): not "No ask stated", which repeats the chat, nor a done brief's "Nothing needed".
   return row?.snooze || !briefAsks(b, row) ? null : b;
 }

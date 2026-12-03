@@ -100,7 +100,7 @@ test("pill state machine: flagged → popover; sign off → undo window → gone
 });
 
 test("questions read as a count, a single one by its id", () => {
-  const q = (id: string) => ({ kind: "question" as const, key: `question:${id}`, questionId: id, title: `${id} · Title`, detail: "Which?", state: "waiting" as const, big: null });
+  const q = (id: string) => ({ kind: "question" as const, key: `question:${id}`, questionId: id, occurrence: `question:${id}@1`, title: `${id} · Title`, detail: "Which?", state: "waiting" as const, big: null });
   assert.equal(workspaceHeadline([q("Q1"), q("Q2")])?.label, "2 questions");
   assert.equal(workspaceHeadline([q("Q3")])?.label, "Question Q3");
 });

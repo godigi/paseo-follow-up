@@ -9,8 +9,8 @@ import { register } from "node:module";
 import { createElement as ce } from "react";
 import { testQueryClient } from "./support/query-client";
 import { until } from "./support/until";
-import { activeNeeds, needsYou } from "../shared/attention";
-import { buildHome, homeCounts } from "../shared/home";
+import { activeNeeds, needsYou, occurrencesOf } from "../shared/attention";
+import { buildHome, homeCounts, shownAsks } from "../shared/home";
 import { DEFAULT_HOME_VIEW } from "../shared/home-arrange";
 import { newEntry, type InboxRow } from "../shared/inbox";
 import { questionSchema, type Question } from "../shared/questions";
@@ -18,7 +18,7 @@ import { listEntry, type ListWorkspace } from "../shared/list";
 import { DEVELOPER } from "../shared/actor";
 import type { State, Workspace } from "../shared/model";
 import { developerAnswer } from "../server/questions";
-import { controlWorkspace, rowLaterWriter } from "../server/agent-actions";
+import { controlWorkspace } from "../server/agent-actions";
 import { Inbox, type AgentInfo, type Directory } from "../server/inbox";
 import { Store } from "../server/store";
 import { clock, pr, snapshot, workspace } from "./fixtures";
@@ -59,9 +59,11 @@ const row = (agentId: string, patch: Partial<InboxRow> = {}): InboxRow => ({ age
   lastActivityAt: at(100), needs: null, snooze: null, signedOffAt: null, undoable: false, seq: 1, muteTurn: false, enable_finish_flags: true, brief: null, ...patch });
 const running = (agentId: string) => row(agentId, { status: "running", turnStartedAt: at(150) });
 const flag = (since: number, reason = "finished") => ({ reasons: [{ reason: reason as never, at: at(since), detail: "Asks for a decision", dedupeKey: reason }], since: at(since) });
+/** The occurrences of these questions' asks, as a row draws them. */
+const tokens = (w: Workspace, ids: string[]) => occurrencesOf(needsYou(w).filter(i => "questionId" in i && ids.includes(i.questionId)));
 const covering = (w: Workspace, ids: string[], until: string): Workspace => {
   const next = structuredClone(w);
-  controlWorkspace({ version: 1, workspaces: [next] } as State, { workspaceId: W, snooze: { until }, snoozeKeys: ids.map(id => `question:${id}`) }, Date.now());
+  controlWorkspace({ version: 1, workspaces: [next] } as State, { workspaceId: W, asks: { change: "later", owner: `ws:${W}`, keys: tokens(next, ids), until, at: new Date().toISOString() } }, Date.now());
   return next;
 };
 const tomorrow = () => new Date(Date.now() + 86_400_000).toISOString();
@@ -199,8 +201,9 @@ test("the pill's popover doesn't put a covered question back, and its Later cove
     assert.match(pop.texts(), /Q2 · Decide Q2/);
     assert.doesNotMatch(pop.texts(), /Q1 · Decide Q1/);
     assert.doesNotMatch(pop.texts(), /1 of 2/);
+    assert.deepEqual(pop.names(/^Later: Next event/), [], "with a question on it, times only");
     await pop.press(/^Later: Tomorrow/);
-    assert.deepEqual(moves.find(m => m.name === "snooze")?.args[2], { [MAIN]: ["question:Q2"] });
+    assert.deepEqual(moves.find(m => m.name === "snooze")?.args[2], { [MAIN]: { workspaceId: W, owner: `agent:${MAIN}`, keys: tokens(w, ["Q2"]) } });
   } finally { await pop.unmount(); }
 });
 
@@ -266,13 +269,15 @@ async function worker(t: TestContext, w: Workspace, dir?: string, lastSeen?: str
   if (!dir) await store.mutate(s => { s.workspaces = [w]; });
   const list: AgentInfo[] = [MAIN, HELPER].map(id => ({ id, workspaceId: W, parentAgentId: null, title: id, status: "idle", archivedAt: null, updatedAt: at(1), lastUserMessageAt: null, requiresAttention: !!lastSeen && id === MAIN, attentionReason: lastSeen && id === MAIN ? "finished" : null, ...(lastSeen && id === MAIN ? { attentionTimestamp: at(100) } : {}) }));
   const directory: Directory = { async agents() { return list; }, async workspaces() { return [{ id: W, name: "acme export" }]; }, async agent(id) { return list.find(a => a.id === id) ?? null; }, async tail() { return []; }, async clearAttention() {} };
-  const inbox = testStore(Inbox, root, { enabled: async () => ({ enable_inbox: true, enable_inbox_pr_closed: true }), directory, sources: { ledger: async () => [], defer: async () => false, session: async () => false, schedule: async () => false }, guard: async () => null, graceMs: 5, now: () => NOW, rowLater: rowLaterWriter(store) });
+  const inbox = testStore(Inbox, root, { enabled: async () => ({ enable_inbox: true, enable_inbox_pr_closed: true }), directory, sources: { ledger: async () => [], defer: async () => false, session: async () => false, schedule: async () => false }, guard: async () => null, graceMs: 5, now: () => NOW });
   if (!dir) await inbox.store.mutate(s => { s.importedAt = at(0); s.lastSeen = at(1); s.primedAt = at(0); s.notifiedAt = at(0); s.entries[MAIN] = { ...newEntry(MAIN), needs: flag(5) }; });
   const read = async () => (await store.snapshot()).workspaces[0]!;
-  const control = async (input: Record<string, unknown>) => store.mutate(s => controlWorkspace(s, { workspaceId: W, ...input } as never, Date.now()));
+  const control = async (input: Record<string, unknown>) => structuredClone(await store.mutate(s => controlWorkspace(s, { workspaceId: W, ...input } as never, Date.now())));
   const change = (work: (w: Workspace) => void) => store.mutate(s => { work(s.workspaces[0]!); });
   const active = async () => activeNeeds(await read()).map(i => i.key).sort();
-  return { root, store, inbox, read, control, change, active, restart: async () => { await inbox.store.flush(); await store.flush(); return worker(t, w, root); } };
+  /** Home as it is drawn now, over the real inbox rows. */
+  const home = async (rows?: InboxRow[]) => buildHome({ rows: rows ?? (await inbox.list()).rows, tracked: [listEntry(await read()) as ListWorkspace], paseo: [], now: Date.now() });
+  return { root, store, inbox, read, control, change, active, home, restart: async () => { await inbox.store.flush(); await store.flush(); return worker(t, w, root); } };
 }
 type Worker = Awaited<ReturnType<typeof worker>>;
 /** The client's real inbox store over that worker: what it sends is what the worker gets. */
@@ -281,6 +286,7 @@ async function clientInbox(t: TestContext, f: Worker, held: () => ListWorkspace)
   const rpc = async (contract: { name: string }, input: any) => {
     if (contract.name === "follow.inbox-list") return { etag: String(sent.length), ...await f.inbox.list() };
     if (contract.name === "follow.inbox-act") { sent.push(input); return f.inbox.act(input, DEVELOPER); }
+    if (contract.name === "follow.control") { sent.push(input); const { workspaceId: _, ...rest } = input; return f.control(rest); }
     return {};
   };
   const store = createInboxStore({ rpc, paseo: { agents: { subscribe: () => () => undefined } } } as never);
@@ -289,100 +295,98 @@ async function clientInbox(t: TestContext, f: Worker, held: () => ListWorkspace)
   await until(() => store.rows().length > 0, "the client's rows");
   return { store, sent };
 }
+const coveredIds = async (f: Worker) => ((await f.read()).askLater ?? []).map(r => r.key.split("@")[0]).sort();
+const mainShown = async (f: Worker) => shownAsks((await f.home()).byKey.get(`agent:${MAIN}`)!)!;
 
 test("Later on the main agent's row covers the questions on screen, not one that arrived just before the click", async t => {
   const f = await worker(t, acme());
   const onScreen = listEntry(await f.read()) as ListWorkspace;
+  const shown = await mainShown(f);
   const client = await clientInbox(t, f, () => onScreen);
   await f.change(w => { w.questions.push(question("Q2")); });
-  await client.store.snooze([MAIN], tomorrow());
-  assert.deepEqual(client.sent[0].askKeys, { [MAIN]: ["question:Q1"] }, "the click says what it showed");
-  assert.deepEqual((await f.read()).askLater!.map(r => r.key.split("|")[0]), ["question:Q1"]);
+  await client.store.snooze([MAIN], tomorrow(), shown);
+  assert.deepEqual(client.sent.map(x => [x.asks?.change ?? x.action, x.asks?.keys ?? x.agentIds]), [["later", shown[MAIN]!.keys], ["snooze", [MAIN]]], "the click says what it showed, the questions first");
+  assert.deepEqual(await coveredIds(f), ["question:Q1"]);
   assert.deepEqual(await f.active(), ["question:Q2"]);
 });
 
-test("an ended next-event Later stays ended: answering what ended it brings nothing back, across a restart", async t => {
+test("a refused Later on the main agent's row puts nothing off: no question covered, the row as it was, nothing to undo", async t => {
   const f = await worker(t, acme());
-  await f.control({ snooze: { until: "next-event" }, snoozeKeys: ["question:Q1"] });
+  const shown = await mainShown(f);
+  const client = await clientInbox(t, f, () => listEntry(acme()) as ListWorkspace);
+  await assert.rejects(client.store.snooze([MAIN], "next-event", shown), /only be put off until a time/);
+  assert.deepEqual(client.sent.filter(x => x.action), [], "the row's own Later isn't sent");
+  assert.equal((await f.read()).askLater, undefined);
+  assert.equal(client.store.rows().find(r => r.agentId === MAIN)!.snooze, null);
+  assert.equal(client.store.recent(), null);
+});
+
+test("Undo on the main agent's row gives the row and its questions back what they had", async t => {
+  const f = await worker(t, acme());
+  const shown = await mainShown(f);
+  const client = await clientInbox(t, f, () => listEntry(acme()) as ListWorkspace);
+  await client.store.snooze([MAIN], tomorrow(), shown);
   assert.deepEqual(await f.active(), []);
-  await f.change(w => { w.questions.push(question("Q2")); });
-  assert.deepEqual(await f.active(), ["question:Q1", "question:Q2"]);
-  await f.change(w => { developerAnswer(w, "Q2", "A", undefined, "send", NOW); });
-  assert.ok((await f.active()).includes("question:Q1"), "Q1 stays in Needs you");
-  const g = await f.restart();
-  assert.ok((await g.active()).includes("question:Q1"));
+  await client.store.undo([MAIN]);
+  assert.deepEqual(await f.active(), ["question:Q1"]);
+  assert.equal((await f.inbox.list()).rows.find(r => r.agentId === MAIN)!.snooze, null);
 });
 
-test("a workspace's own Later that a new need ended stays ended too, timed or not", async t => {
-  for (const until of ["next-event", tomorrow()]) {
-    const f = await worker(t, acme({ questions: [], hold: "Paused after 3 failed sends" }));
-    await f.control({ snooze: { until }, snoozeKeys: ["hold"] });
-    assert.deepEqual(await f.active(), []);
-    await f.change(w => { w.questions.push(question("Q2")); });
-    assert.deepEqual(await f.active(), ["hold", "question:Q2"]);
-    await f.change(w => { w.questions = []; });
-    assert.deepEqual(await f.active(), ["hold"], until);
-  }
-});
-
-test("a finish found after a restart that ends a next-event row Later ends its questions' too", async t => {
+test("a finish found after a restart leaves a question in its timed Later", async t => {
   const f = await worker(t, acme(), undefined);
-  await f.inbox.act({ action: "snooze", agentIds: [MAIN], until: "next-event", askKeys: { [MAIN]: ["question:Q1"] } } as never, DEVELOPER);
-  assert.deepEqual(await f.active(), []);
+  const shown = await mainShown(f);
+  const client = await clientInbox(t, f, () => listEntry(acme()) as ListWorkspace);
+  await client.store.snooze([MAIN], tomorrow(), shown);
   await f.inbox.store.mutate(s => { s.lastSeen = at(1); s.entries[MAIN]!.lastEventAt = at(2); });
   await f.inbox.store.flush(); await f.store.flush();
   const g = await worker(t, acme(), f.root, at(1));
   await g.inbox.start();
-  assert.deepEqual(await g.active(), ["question:Q1"]);
+  assert.deepEqual(await coveredIds(g), ["question:Q1"]);
+  assert.deepEqual(await g.active(), []);
 });
 
 test("Bring back now on the main agent's row brings back a question put off from the workspace's row", async t => {
   const f = await worker(t, acme());
-  await f.control({ snooze: { until: nextWeek() }, snoozeKeys: ["question:Q1"] });
+  await f.control({ asks: { change: "later", owner: `ws:${W}`, keys: tokens(acme(), ["Q1"]), until: nextWeek(), at: at(170) } });
   await f.change(w => { w.questions.push(question("Q2")); });
   let workspaceNow = await f.read();
   const client = await clientInbox(t, f, () => listEntry(workspaceNow) as ListWorkspace);
-  await client.store.snooze([MAIN], tomorrow());
+  await client.store.snooze([MAIN], tomorrow(), await mainShown(f));
   workspaceNow = await f.read();
-  const shown = buildHome({ rows: (await f.inbox.list()).rows, tracked: [listEntry(workspaceNow) as ListWorkspace], paseo: [], now: Date.now() }).byKey.get(`agent:${MAIN}`)!;
+  const shown = (await f.home()).byKey.get(`agent:${MAIN}`)!;
   assert.deepEqual([shown.group, [...shown.owns!].sort()], ["later", ["question:Q1", "question:Q2"]], "the row in Later shows both");
-  await client.store.unsnooze([MAIN]);
+  await client.store.unsnooze([MAIN], shownAsks(shown));
   assert.deepEqual(await f.active(), ["question:Q1", "question:Q2"]);
 });
 
 test("re-timing a Later row that holds two deadlines, then Undo, gives each question its own back", async t => {
   const f = await worker(t, acme({ questions: [question("Q1"), question("Q2")] }));
   const first = tomorrow(), second = nextWeek();
-  await f.control({ snooze: { until: first }, snoozeKeys: ["question:Q1"] });
-  await f.control({ snooze: { until: second }, snoozeKeys: ["question:Q2"] });
+  await f.control({ asks: { change: "later", owner: `ws:${W}`, keys: tokens(await f.read(), ["Q1"]), until: first, at: at(170) } });
+  await f.control({ asks: { change: "later", owner: `ws:${W}`, keys: tokens(await f.read(), ["Q2"]), until: second, at: at(171) } });
   const w = await f.read();
-  const later = buildHome({ rows: [running(MAIN)], tracked: [listEntry(w) as ListWorkspace], paseo: [], now: Date.now() }).groups.find(g => g.id === "later")!.items[0]!;
+  const later = (await f.home([running(MAIN)])).groups.find(g => g.id === "later")!.items[0]!;
   assert.deepEqual([...later.owns!].sort(), ["question:Q1", "question:Q2"]);
   let restore!: () => Promise<void>;
   const sources = sourcesFor([running(MAIN)], [listEntry(w) as ListWorkspace]) as unknown as { inbox: unknown };
   const inbox = new Proxy({ noteLater: (_label: string, _until: string, undo: () => Promise<void>) => { restore = undo; } } as Record<string, unknown>, { get: (t, k) => k in t ? t[k as string] : (sources.inbox as Record<string, unknown>)[k as string] });
-  native.rpc.reply = async (name, input) => name === "follow.control" ? f.control(input) : null;
+  const calls: any[] = [];
+  native.rpc.reply = async (name, input) => { if (name !== "follow.control") return null; calls.push(input); const { workspaceId: _, ...rest } = input; return f.control(rest); };
   let menu!: ReturnType<typeof useRowMenu>;
   const Probe = () => { menu = useRowMenu({ sources: { ...sources, inbox } as never, openFull: () => {}, openQuestion: () => {}, overseerOn: false }); return null; };
   const probe = await mount(createElement(Probe, {}));
   try {
     const items = menu.build(later).flatMap(x => x.items);
+    const choices = items.find(i => i.action === "later_ws")!.children!.map(c => c.arg);
+    assert.ok(!choices.includes("next-event"), "a row with questions offers times only");
     await quietly(async () => { await menu.pick(later, items.find(i => i.action === "later_ws")!.children!.find(c => c.arg === "hour")!); });
     await probe.settle();
     assert.equal(new Set((await f.read()).askLater!.map(r => r.until)).size, 1, "both re-timed");
     await restore();
-    assert.deepEqual((await f.read()).askLater!.map(r => [r.key.split("|")[0], r.until]).sort(), [["question:Q1", first], ["question:Q2", second]]);
+    const each = async () => (await f.read()).askLater!.map(r => [r.key.split("@")[0], r.until]).sort();
+    assert.deepEqual(await each(), [["question:Q1", first], ["question:Q2", second]]);
+    // A repeated Undo (a lost reply, sent again) changes nothing more.
+    await restore();
+    assert.deepEqual(await each(), [["question:Q1", first], ["question:Q2", second]]);
   } finally { await probe.unmount(); }
-});
-
-test("a next-event Later's stored state grows with the needs, not with their square", async t => {
-  const ids = Array.from({ length: 500 }, (_, i) => `Q${i + 1}`);
-  const f = await worker(t, acme({ questions: ids.map(id => question(id, { askedAt: at(1) })) }));
-  await f.control({ snooze: { until: "next-event" }, snoozeKeys: ids.slice(0, 250).map(id => `question:${id}`) });
-  await f.control({ snooze: { until: "next-event" }, snoozeKeys: ids.slice(250).map(id => `question:${id}`) });
-  const w = await f.read();
-  assert.deepEqual(await f.active(), []);
-  const needs = needsYou(w).map(i => `${i.key}|${"detail" in i ? i.detail : i.title}`);
-  const stored = JSON.stringify([w.askLater, (w as { askLaterSeen?: string[] }).askLaterSeen ?? []]).length;
-  assert.ok(stored < 6 * JSON.stringify(needs).length, `${stored} bytes for ${needs.length} needs`);
 });

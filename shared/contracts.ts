@@ -109,10 +109,19 @@ export const registerPrRpc = defineRpc({ name: "follow.register-pr", input: z.st
 export const obligationRpc = defineRpc({ name: "follow.obligation", input: z.strictObject({ agentId: idSchema, workingAgentId: idSchema.optional(), id: idSchema.optional(), title: textSchema, status: z.enum(["pending", "waiting", "working", "blocked", "done", "waived"]), afterPrs: z.array(idSchema).optional(), dependencyStage: z.enum(["merged", "deployed"]).optional(), evidence: z.string().max(4000).optional(), ask: z.string().trim().min(1).max(1000).optional(), question: z.string().regex(/^Q\d+$/).optional(), need: z.enum(["decision", "action"]).optional(), enable_follow_up: z.boolean().optional(), communication: agentCommunicationSchema.optional(), trigger: taskTriggerInputSchema.strict().nullable().optional(), recheck: z.string().trim().min(1).max(40).optional(), new: z.boolean().optional() }), output: workspaceSchema.extend({ updatedObligationId: idSchema, note: z.string().optional() }) });
 export const declareDoneRpc = defineRpc({ name: "follow.done", input: z.strictObject({ agentId: idSchema, summary: textSchema }), output: z.object({ workspace: workspaceSchema, blockers: z.array(z.string()), unconfirmed: z.array(z.string()).default([]), alreadyDone: z.boolean().default(false), next: z.string().default("") }) });
 export const acknowledgeRpc = defineRpc({ name: "follow.acknowledge", input: z.strictObject({ agentId: idSchema, batchId: idSchema, /** in_progress: the agent or its own subagent is already on it (Batch.inProgress). */ outcome: z.enum(["completed", "blocked", "in_progress"]), result: textSchema, /** With blocked: only a person can move what is still open (Batch.humanOnly). */ humanOnly: z.boolean().optional(), /** The part only a person can move, with any outcome (Batch.waitingOn). */ waitingOn: z.string().max(500).optional() }), output: workspaceSchema });
+/** shared/ask-later.ts AskLaterMove: `owner` the row clicked, `keys` the ask occurrences it showed (needsYou), `at` the click. */
+const askRow = { owner: z.string().min(1).max(300) };
+const askKeys = z.array(z.string().max(200)).max(SCALE.needs);
+export const askLaterMoveSchema = z.discriminatedUnion("change", [
+  z.strictObject({ change: z.literal("later"), ...askRow, keys: askKeys, until: z.string().trim().min(1).max(200), at: z.string().min(1).max(40) }),
+  z.strictObject({ change: z.literal("back"), ...askRow, keys: askKeys }),
+  z.strictObject({ change: z.literal("undo"), ...askRow, at: z.string().min(1).max(40) }),
+]);
 export const controlRpc = defineRpc({ name: "follow.control", input: z.object({ workspaceId: idSchema, enable_auto_sends: z.boolean().optional(), clearHold: z.boolean().optional(), retryBatchId: idSchema.optional(), /** Retry one capped task (Q49): its key. */ retryTask: z.string().max(400).optional(), /** Auto per task: a task key and whether Follow-up sends it. */ taskAuto: z.object({ key: z.string().max(400), auto: z.boolean() }).optional(), /** The developer's "Make main agent": one of the workspace's other root agents. */ mainAgentId: idSchema.optional(),
-  /** Later on a workspace's own Needs-you row (`at`: the click's stamp, which Undo names); null is Bring back now. */ snooze: z.object({ until: z.string().trim().min(1).max(200), at: z.string().max(40).optional() }).nullable().optional(),
-  /** With snooze or undoSnooze: the Needs-you item keys the row shows, the only ones the move covers. Absent: all of them. */ snoozeKeys: z.array(z.string().max(400)).max(SCALE.needs).optional(),
-  /** Undo of the developer's Later stamped `at`: each item it covered gets back the Later it replaced, with that one's own end. */ undoSnooze: z.string().max(40).optional() }), output: workspaceSchema });
+  /** Later on a workspace's own Needs-you row (`at`: the click's stamp, which Undo names); null is Bring back now. Never a question or an answer: those move through `asks`. */ snooze: z.object({ until: z.string().trim().min(1).max(200), at: z.string().max(40).optional() }).nullable().optional(),
+  /** With snooze: the Needs-you item keys the row shows, the only ones it covers. */ snoozeKeys: z.array(z.string().max(400)).max(SCALE.needs).optional(),
+  /** Undo of the workspace's Later stamped `at`: it goes back to the one it replaced. */ undoSnooze: z.string().max(40).optional(),
+  /** The developer's move on the Later over their own questions and answers, naming exactly the occurrences the clicked row showed. */ asks: askLaterMoveSchema.optional() }), output: workspaceSchema });
 export const refreshRpc = defineRpc({ name: "follow.refresh", input: z.object({ workspaceId: idSchema.optional() }), output: z.object({ ok: z.boolean() }) });
 
 export const activateRpc = defineRpc({ name: "follow.activate", input: z.object({ workspaceId: idSchema }), output: workspaceSchema });
@@ -275,8 +284,6 @@ export const inboxActRpc = defineRpc({ name: "follow.inbox-act", input: z.strict
   action: z.enum(["sign_off", "undo", "snooze", "unsnooze", "mute_turn", "set_finish_flags", "unsorted_flag", "unsorted_sign_off", "batch_undo"]),
   agentIds: z.array(idSchema).max(500).optional(), seqs: z.record(z.string(), z.number().int()).optional(),
   until: z.string().max(200).optional(), value: z.boolean().optional(), muteTurn: z.boolean().optional(),
-  /** With snooze or unsnooze: per main agent, the question and answer item keys its row showed at the click. */
-  askKeys: z.record(z.string(), z.array(z.string().max(400)).max(SCALE.needs)).optional(),
 }), output: z.object({ results: z.array(z.object({ agentId: z.string(), ok: z.boolean(), cameBack: z.boolean() })) }) });
 
 // The brief ("what you need to do"). needs_you comes from the agent's bridge; brief-action from the card.

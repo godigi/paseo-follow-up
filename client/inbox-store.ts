@@ -1,13 +1,13 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
-import { dismissRpc, inboxActRpc, inboxFeed, inboxListRpc } from "../shared/contracts";
+import { controlRpc, dismissRpc, inboxActRpc, inboxFeed, inboxListRpc } from "../shared/contracts";
 import { openFeed, type Feed } from "./feeds";
 import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
 import { withoutWithdrawnAsks, type InboxRow } from "../shared/inbox";
 import type { Question } from "../shared/questions";
 import { withSettledBrief } from "../shared/optimistic-answers";
-import { confirmLater, dropLater, holdLater } from "./pending-later";
-import { mainRowAsks } from "../shared/home";
-import type { RowLaterChange } from "../shared/ask-later";
+import { holdLater, sendHeldLater } from "./pending-later";
+import { mainRowAsks, type ShownAsks } from "../shared/home";
+import type { AskLaterMove } from "../shared/ask-later";
 import type { Workspace } from "../shared/model";
 import { onNoReviewRepos, setHandedBackPrs } from "../shared/pr-workflow";
 import { subscribeDisplay } from "./display";
@@ -19,7 +19,7 @@ type List = RpcOutput<typeof inboxListRpc>;
  * The last sign-off or Later on this client, for the Undo bar and the pill (6 s). A Later keeps each row's earlier
  * snooze so Undo can put it back at once, and `until` for the bar's wording.
  */
-export type Recent = { agentIds: string[]; label: string; at: number; batch: boolean } & ({ kind: "sign_off" } | { kind: "later"; until: string; prev: Record<string, InboxRow["snooze"]> }
+export type Recent = { agentIds: string[]; label: string; at: number; batch: boolean } & ({ kind: "sign_off" } | { kind: "later"; until: string; prev: Record<string, InboxRow["snooze"]>; /** The questions each row's click moved, for Undo (`at`: the click). */ asks?: { agentId: string; workspaceId: string; owner: string; at: string }[] }
   /** A workspace's own Later (no agent flag): `restore` puts back the workspace snooze it replaced. */
   | { kind: "later_ws"; until: string; restore: () => Promise<void>; /** The Home row's key, where focus goes after Undo. */ key?: string });
 /**
@@ -143,40 +143,16 @@ export function createInboxStore(client: PluginClientContext) {
 
   /**
    * every-open-question-keeps-its-workspace-in-needs-you: a main agent row's Later takes the questions and answers it
-   * shows with it on the click, as the worker records it (client/pending-later.ts). Returns what the reply settles.
+   * showed with it, drawn on the click and sent as the one call (client/pending-later.ts), apart from the row's own
+   * snooze. Only what the surface passed: nothing is worked out here.
    */
-  const moveAsks = (agentIds: readonly string[], change: (row: InboxRow) => Omit<RowLaterChange, "agentId"> | null) => {
-    const held: { workspaceId: string; agentId: string }[] = [];
-    for (const r of view().rows) {
-      if (!agentIds.includes(r.agentId)) continue;
-      const w = mainOf(r);
-      const move = w ? change(r) : null;
-      if (!move) continue;
-      holdLater(w!, { ...move, agentId: r.agentId });
-      held.push({ workspaceId: w!.id, agentId: r.agentId });
-    }
-    return { confirm: () => { for (const h of held) confirmLater(h.workspaceId, h.agentId); }, drop: () => { for (const h of held) dropLater(h.workspaceId, h.agentId); } };
+  const moveAsks = (moves: readonly { workspaceId: string; move: AskLaterMove }[]) => {
+    const held = moves.map(m => ({ ...m, id: holdLater(m.workspaceId, m.move) }));
+    return async () => {
+      const control = (input: RpcInput<typeof controlRpc>) => client.rpc(controlRpc, input);
+      await Promise.all(held.map(m => sendHeldLater(control, m.workspaceId, m.move, m.id)));
+    };
   };
-  /** The workspace this row's agent is main agent of, as the client holds it. */
-  const mainOf = (r: InboxRow): Workspace | null => {
-    const w = r.workspaceId ? workspaceOf?.(r.workspaceId) as Workspace | undefined : undefined;
-    return w?.mainAgentId === r.agentId ? w : null;
-  };
-  /**
-   * The questions and answers each of these main agent rows shows, for the move to cover and nothing else: what the
-   * surface passed (`shown`, the keys it drew), else the row as this client holds it at the click (⌘K).
-   */
-  const asksShown = (agentIds: readonly string[], shown: Record<string, string[]> | undefined): Record<string, string[]> => {
-    const out: Record<string, string[]> = {};
-    for (const r of view().rows) {
-      if (!agentIds.includes(r.agentId)) continue;
-      const w = mainOf(r);
-      const keys = shown?.[r.agentId] ?? (w ? mainRowAsks(w, !!r.snooze, Date.now()) : null);
-      if (keys) out[r.agentId] = keys;
-    }
-    return out;
-  };
-
   const labelOf = (agentIds: string[]) => agentIds.length === 1 ? titleOf(agentIds[0]) : `${agentIds.length} agents`;
 
   const signOffNow = async (agentIds: string[], options: { muteTurn?: boolean }) => {
@@ -237,8 +213,11 @@ export function createInboxStore(client: PluginClientContext) {
       for (const id of agentIds) inflight.add(id);
       try { await signOffNow(agentIds, options); } finally { for (const id of agentIds) inflight.delete(id); }
     },
-    /** `shown`: per agent, the question and answer keys the surface drew for it; the Later covers those and no others. */
-    async snooze(requested: string[], until: string, shown?: Record<string, string[]>) {
+    /**
+     * `shown`: per agent, the questions and answers its row showed (shownAsks); the Later names those and no others.
+     * `at`: the click's stamp, which a Retry repeats.
+     */
+    async snooze(requested: string[], until: string, shown?: Record<string, ShownAsks>, at = new Date().toISOString()) {
       const agentIds = requested.filter(id => !inflight.has(id));
       if (!agentIds.length) return;
       for (const id of agentIds) inflight.add(id);
@@ -246,28 +225,50 @@ export function createInboxStore(client: PluginClientContext) {
         // Only flagged rows take a Later (the daemon ignores the rest), so only they get an Undo.
         const flagged = (data?.rows ?? []).filter(r => agentIds.includes(r.agentId) && r.needs);
         const prev = Object.fromEntries(flagged.map(r => [r.agentId, r.snooze]));
-        const at = new Date().toISOString();
-        const askKeys = asksShown(flagged.map(r => r.agentId), shown);
-        const asks = moveAsks(flagged.map(r => r.agentId), r => ({ change: "later", until, at, keys: askKeys[r.agentId] ?? [] }));
+        const asks = flagged.flatMap(r => { const s = shown?.[r.agentId]; return s?.keys.length ? [{ agentId: r.agentId, workspaceId: s.workspaceId, owner: s.owner, keys: s.keys }] : []; });
+        const send = moveAsks(asks.map(a => ({ workspaceId: a.workspaceId, move: { change: "later", owner: a.owner, keys: a.keys, until, at } })));
         patch(agentIds, r => ({ ...r, snooze: { until, at } }));
-        if (flagged.length) recent = { kind: "later", agentIds: flagged.map(r => r.agentId), label: labelOf(flagged.map(r => r.agentId)), at: Date.now(), batch: false, until, prev };
+        const mine: Recent | null = flagged.length ? { kind: "later", agentIds: flagged.map(r => r.agentId), label: labelOf(flagged.map(r => r.agentId)), at: Date.now(), batch: false, until, prev, asks: asks.map(({ keys: _, ...a }) => ({ ...a, at })) } : null;
+        if (mine) recent = mine;
         emit();
-        await act({ action: "snooze", agentIds, until, askKeys }).then(asks.confirm, error => { asks.drop(); throw error; });
+        try {
+          // The questions first: refused, nothing else is sent.
+          await send();
+          await act({ action: "snooze", agentIds, until }).catch(async error => {
+            await moveAsks(asks.map(a => ({ workspaceId: a.workspaceId, move: { change: "undo", owner: a.owner, at } })))().catch(() => undefined);
+            throw error;
+          });
+        } catch (error) {
+          // Not put off: the rows read as they did, and there is nothing to undo.
+          patch(flagged.map(r => r.agentId), r => ({ ...r, snooze: prev[r.agentId] ?? null }));
+          if (recent === mine) recent = null;
+          emit(); refresh();
+          throw error;
+        }
       } finally { for (const id of agentIds) inflight.delete(id); }
       refresh();
     },
     /** Bring back now: the rows leave Later for Needs you at once; the daemon confirms on the next read. */
-    async unsnooze(requested: string[], shown?: Record<string, string[]>) {
+    async unsnooze(requested: string[], shown?: Record<string, ShownAsks>) {
       const agentIds = requested.filter(id => !inflight.has(id));
       if (!agentIds.length) return;
       for (const id of agentIds) inflight.add(id);
       try {
-        const askKeys = asksShown(agentIds, shown);
-        const asks = moveAsks(agentIds, r => r.snooze ? { change: "back", ...(askKeys[r.agentId] ? { keys: askKeys[r.agentId] } : {}) } : null);
+        const prev = Object.fromEntries((data?.rows ?? []).filter(r => agentIds.includes(r.agentId)).map(r => [r.agentId, r.snooze]));
+        const send = moveAsks(agentIds.flatMap(id => { const s = shown?.[id]; const keys = s?.back ?? s?.keys; return keys?.length ? [{ workspaceId: s!.workspaceId, move: { change: "back" as const, owner: s!.owner, keys } }] : []; }));
         patch(agentIds, r => r.needs ? { ...r, snooze: null } : r);
-        await act({ action: "unsnooze", agentIds, askKeys }).then(asks.confirm, error => { asks.drop(); throw error; });
+        try { await send(); await act({ action: "unsnooze", agentIds }); }
+        catch (error) { patch(agentIds, r => ({ ...r, snooze: prev[r.agentId] ?? null })); refresh(); throw error; }
       } finally { for (const id of agentIds) inflight.delete(id); }
       refresh();
+    },
+    /** The questions and answers this agent's row shows as this client holds it now, for a move with no row drawn (⌘K). */
+    asksOf(agentId: string): Record<string, ShownAsks> | undefined {
+      const r = view().rows.find(x => x.agentId === agentId);
+      const w = r?.workspaceId ? workspaceOf?.(r.workspaceId) as Workspace | undefined : undefined;
+      if (!r || w?.mainAgentId !== agentId) return undefined;
+      const keys = mainRowAsks(w, !!r.snooze, Date.now());
+      return keys.length ? { [agentId]: { workspaceId: w.id, owner: `agent:${agentId}`, keys } } : undefined;
     },
     /** A workspace Later, for the same Undo bar. */
     noteLater(label: string, until: string, restore: () => Promise<void>, key?: string) {
@@ -305,13 +306,15 @@ export function createInboxStore(client: PluginClientContext) {
       if (!agentIds && recent?.kind === "later_ws") { const { restore } = recent; recent = null; emit(); await restore(); return; }
       const target = agentIds ?? recent?.agentIds ?? [];
       const batch = !agentIds && recent?.batch;
-      // A Later's undo shows at once: each row gets its earlier snooze back before the daemon confirms.
-      const asks = recent?.kind === "later" ? moveAsks(target, () => ({ change: "undo" })) : null;
+      // A Later's undo shows at once: each row gets its earlier snooze back before the daemon confirms, and the
+      // questions that click moved get back what they had.
+      const asks = recent?.kind === "later" ? moveAsks((recent.asks ?? []).filter(a => target.includes(a.agentId)).map(a => ({ workspaceId: a.workspaceId, move: { change: "undo", owner: a.owner, at: a.at } }))) : null;
       if (recent?.kind === "later") { const prev = recent.prev; patch(target.filter(id => id in prev), r => ({ ...r, snooze: prev[r.agentId] ?? null })); }
       recent = null;
       pending = pending.filter(p => !target.includes(p.agentId));
       emit();
-      if (batch) await act({ action: "batch_undo" }); else if (target.length) await act({ action: "undo", agentIds: target }).then(() => asks?.confirm(), error => { asks?.drop(); throw error; });
+      await asks?.();
+      if (batch) await act({ action: "batch_undo" }); else if (target.length) await act({ action: "undo", agentIds: target });
       refresh();
     },
     async setFinishFlags(agentId: string, value: boolean) {

@@ -4,7 +4,7 @@ import { usePaseo, useRpc } from "@getpaseo/plugin/client";
 import { copyText, useToast } from "@getpaseo/plugin/client/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { controlRpc, sendRpc, setFollowSettingsRpc, workspaceAboutRpc } from "../shared/contracts";
-import { needsYou } from "../shared/attention";
+import { isDeveloperAskKey, needsYou } from "../shared/attention";
 import { snoozeUntil, wakeLabel } from "../shared/inbox";
 import { rowMenu, type LaterChoice, type RowMenuItem } from "../shared/row-menu";
 import { flagAgentOf, shownAsks, type Workstream } from "../shared/home";
@@ -17,15 +17,26 @@ import { cardRemoval, type ShownCard } from "../shared/optimistic-removals";
 import type { HomeSources } from "./home-data";
 import { textNow } from "./i18n";
 
+type RowDeps = { control: (input: RpcInput<typeof controlRpc>) => Promise<unknown>; inbox: HomeSources["inbox"]; live: HomeSources["live"] };
+/** What a workspace's own row shows, as the two moves take it: its questions and answers by occurrence, the rest by key. */
+const rowParts = (s: Workstream) => ({ items: (s.owns ?? []).filter(k => !isDeveloperAskKey(k)), asks: s.askKeys ?? [] });
 /**
- * Later on a workspace's own row (the row menu, Catch up): over exactly what the row shows, with the same Undo bar as
- * an agent's Later, whose Undo gives each item back what it had, with its own end (follow.control undoSnooze).
+ * Later on a workspace's own row (the row menu, Catch up): over exactly what the row shows, in one call, with the same
+ * Undo bar as an agent's Later. `until` and `at` are the click's, so a Retry repeats it. A row with a question takes a
+ * time only; its Undo gives each item back what it had.
  */
-export async function laterWorkspaceRow(d: { control: (input: RpcInput<typeof controlRpc>) => Promise<unknown>; inbox: HomeSources["inbox"]; live: HomeSources["live"] }, s: Workstream, until: string): Promise<void> {
-  const workspaceId = s.workspaceId!, snoozeKeys = s.owns, at = new Date().toISOString();
+export async function laterWorkspaceRow(d: RowDeps, s: Workstream, until: string, at: string): Promise<void> {
+  const workspaceId = s.workspaceId!, { items, asks } = rowParts(s);
   const after = () => { d.live.refresh(); d.inbox.refresh(); };
-  await d.control({ workspaceId, snooze: { until, at }, snoozeKeys }); after();
-  d.inbox.noteLater(s.title, until, async () => { await d.control({ workspaceId, undoSnooze: at, snoozeKeys }); after(); }, s.key);
+  await d.control({ workspaceId, ...(items.length ? { snooze: { until, at }, snoozeKeys: items } : {}), ...(asks.length ? { asks: { change: "later", owner: s.key, keys: asks, until, at } } : {}) }); after();
+  d.inbox.noteLater(s.title, until, async () => {
+    await d.control({ workspaceId, ...(items.length ? { undoSnooze: at } : {}), ...(asks.length ? { asks: { change: "undo", owner: s.key, at } } : {}) }); after();
+  }, s.key);
+}
+/** Bring back now on a workspace's rows: the items and ask occurrences named, nothing else. */
+export async function bringBackRow(d: Pick<RowDeps, "control" | "live">, workspaceId: string, owner: string, items: string[], asks: string[]): Promise<void> {
+  await d.control({ workspaceId, ...(items.length ? { snooze: null, snoozeKeys: items } : {}), ...(asks.length ? { asks: { change: "back", owner, keys: asks } } : {}) });
+  d.live.refresh();
 }
 
 /** What the surface showing the menu does for the moves that leave the list (open, answer, ask). */
@@ -81,14 +92,17 @@ export function useRowMenu(host: RowMenuHost) {
     const pick = (s: Workstream, item: RowMenuItem): Promise<boolean> => {
       const { host: { sources: { inbox, live }, openFull, openQuestion, prefillAsk }, send, control, about, setFollow, cache, archiveWorkspace } = deps();
       const after = () => { live.refresh(); inbox.refresh(); };
-        const workspaceId = s.workspaceId ?? "";
+      const workspaceId = s.workspaceId ?? "";
       const arg = item.arg ?? "";
       switch (item.action) {
         // Later and Sign off: the Undo bar already says it and offers Undo; no toast on top.
-        case "later": return runAction({ label: textNow()("moves.later"), run: () => inbox.snooze([s.agentId!], snoozeUntil(arg as LaterChoice, new Date()), shownAsks(s)), success: null }, `later:${s.key}`);
+        case "later": { const until = snoozeUntil(arg as LaterChoice, new Date()), at = new Date().toISOString();
+          return runAction({ label: textNow()("moves.later"), run: () => inbox.snooze([s.agentId!], until, shownAsks(s), at), success: null }, `later:${s.key}`); }
         case "bring_back": return runAction({ label: "Bring back now", run: () => inbox.unsnooze([s.agentId!], shownAsks(s)), success: "Back in Needs you" }, `bring_back:${s.key}`);
-        case "later_ws": return runAction({ label: textNow()("moves.later"), run: () => laterWorkspaceRow({ control, inbox, live }, s, snoozeUntil(arg as LaterChoice, new Date())), success: null }, `later_ws:${s.key}`);
-        case "bring_back_ws": return runAction({ label: "Bring back now", run: async () => { await control({ workspaceId, snooze: null, snoozeKeys: s.owns }); after(); }, success: "Back in Needs you" }, `bring_back_ws:${s.key}`);
+        case "later_ws": { const until = snoozeUntil(arg as LaterChoice, new Date()), at = new Date().toISOString();
+          return runAction({ label: textNow()("moves.later"), run: () => laterWorkspaceRow({ control, inbox, live }, s, until, at), success: null }, `later_ws:${s.key}`); }
+        case "bring_back_ws": { const { items, asks } = rowParts(s);
+          return runAction({ label: "Bring back now", run: async () => { await bringBackRow({ control, live }, workspaceId, s.key, items, asks); inbox.refresh(); }, success: "Back in Needs you" }, `bring_back_ws:${s.key}`); }
         case "sign_off": return runAction({ label: textNow()("moves.signOff"), run: () => inbox.signOff([s.agentId!]), success: null }, `sign_off:${s.key}`);
         case "answer": return runAction({ label: "Answer", run: async () => openQuestion(s, arg), success: null });
         case "send_repairs": return runAction({ label: "Send repairs", run: async () => { const r = await send({ workspaceId, batchId: arg }); after(); return r; },

@@ -56,7 +56,7 @@ test("idle flagged main, answers sent since, and an agent with only background w
   assert.equal(needs[0]!.line, ASK, "the brief's own wording stays on the main row");
   assert.deepEqual(model.groups.find(g => g.id === "running")!.items.map(s => [s.key, s.owns]), [[`agent:${HELPER}`, []]]);
   const cards = deckCards({ model, rows, items: () => needsYou(w, NOW) });
-  assert.deepEqual(cards.map(c => c.key).sort(), ALL.map(id => `ws:${W}|${id}`).sort(), "every question has its card, and nothing else does");
+  assert.deepEqual(cards.map(c => c.key.replace(/@[0-9a-f]{16}$/, "")).sort(), ALL.map(id => `ws:${W}|${id}`).sort(), "every question has its card, and nothing else does");
   assert.ok(cards.every(c => c.s.key === `agent:${MAIN}`));
 
   // Either kind of answer alone cleared the flag and its Later; neither does while linked questions are open.

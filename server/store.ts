@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { stateSchema, workspaceSchema, type State, type Workspace } from "../shared/model";
 import { sameJson, deepFreeze, copyOnAccess, detach } from "./cow";
-import { endLater } from "../shared/ask-later";
 import { retryBackoff, SURFACE_AFTER, type WriteHealth } from "./write-behind";
 export { sameJson, deepFreeze } from "./cow";
 
@@ -306,17 +305,13 @@ export class Store {
    * In production that write is silently ignored, not thrown: Paseo's wrapper (compiler-build.js wrapCommonJsBundle)
    * evaluates the server bundle in sloppy mode, so only tests (strict) throw. Candidate upstream fix, one line: the
    * wrapper's body starts with "use strict".
-   * a-later-that-ended-stays-ended: every committed workspace passes through here, whatever added its needs, so a Later
-   * that something ended is dropped with that change and nothing going away again revives it (shared/ask-later.ts).
    */
   private own(next: State): State {
     let changed = false;
     const workspaces = next.workspaces.map(w => {
       if (this.owned.has(w)) return w;
       changed = true;
-      const parsed = workspaceSchema.parse(w) as Workspace;
-      endLater(parsed, Date.now());
-      const copy = deepFreeze(parsed);
+      const copy = deepFreeze(workspaceSchema.parse(w) as Workspace);
       this.owned.add(copy); return copy;
     });
     return changed ? { ...next, workspaces } : next;

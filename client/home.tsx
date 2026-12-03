@@ -19,7 +19,8 @@ import { Icon, Modal, useToast } from "@getpaseo/plugin/client/ui";
 import { ScrollView } from "./keyboard";
 import { useQuery } from "@tanstack/react-query";
 import { browserStatusRpc, controlRpc, inboxBriefRpc, sendRpc } from "../shared/contracts";
-import { isDeveloperAsk, laterWake, needsInLater, needsYou } from "../shared/attention";
+import { isDeveloperAsk, isDeveloperAskKey, laterWake, needsInLater, needsYou } from "../shared/attention";
+import { briefBesideLater, rowBesideLater } from "../shared/ask-later";
 import { briefAsks, briefCardShown, liveBrief } from "../shared/brief";
 import { briefPane, flagAgentOf, rowFor, rowNeeds, shownAsks, followUpLog, lastWorkdayEnd, nextNeeds, paneButtons, prChipSpoken, sameText, sinceLabel, type HomeGroupId, type HomeModel, type LogLine, type Workstream } from "../shared/home";
 import { age, backLabel, snoozeUntil, type InboxRow } from "../shared/inbox";
@@ -80,7 +81,8 @@ import type { SearchKey } from "./search-key";
 
 import { displayPreferences, displayRpc, writeDisplay, HOME_DETAIL_DEFAULT, HOME_DETAIL_MAX, HOME_DETAIL_MIN, type DisplayClient } from "../shared/display";
 import { subscribeDisplay } from "./display";
-import { useRowMenu } from "./row-actions";
+import { bringBackRow, useRowMenu } from "./row-actions";
+import { runAction } from "./toast-store";
 import { laterChoices } from "../shared/row-menu";
 import { PrLinksProvider, RichText } from "./rich-text";
 import { TOAST_ANCHOR, ToastHost, useQuestionOpener } from "./toasts";
@@ -511,12 +513,14 @@ export function DetailPane({ s, model, theme, compact, deps, openFull, signOffNe
   const { inbox, live } = deps.sources;
   // A row added for a workspace's asks shows no agent's flag, brief, permissions or sign-off (flagAgentOf).
   const flagAgent = flagAgentOf(s);
-  const row = useInbox(inbox, () => flagAgent ? inbox.rows().find(r => r.agentId === flagAgent) ?? null : null);
+  const stored = useInbox(inbox, () => flagAgent ? inbox.rows().find(r => r.agentId === flagAgent) ?? null : null);
   // The open row paints from the list form at once; its PR sheet and question sheet draw detail the list leaves out,
   // so they wait for the full workspace, read once (useWorkspace). Until it answers, the list form draws the rest.
   const { workspace: full, failure, shown, partial } = useWorkspace(live, s.workspaceId ?? "");
   const listed = useSyncExternalStore(live.subscribe, () => s.workspaceId ? live.get(s.workspaceId) : undefined, () => undefined);
   const w: ListWorkspace | undefined = openRowCopy<ListWorkspace>(listed, full);
+  // As Home read the row: a brief never brings back a question in the developer's Later (rowBesideLater).
+  const row = stored && rowBesideLater(stored, w as Workspace | undefined, Date.now());
   const agent = useAgentLive(flagAgent);
   // This pane draws the agent's Chat section, so its row doesn't peek (shared/peek.ts timelineOnScreen).
   useMarkTimelineOnScreen(s.agentId);
@@ -533,7 +537,8 @@ export function DetailPane({ s, model, theme, compact, deps, openFull, signOffNe
   useQuestionOpener(w?.id, setQuestion);
   const [laterOpen, setLaterOpen] = useKept(`home:${s.key}:later`, false);
   const [busy, setBusy] = useState<string | null>(null);
-  const b = flagAgent ? liveBrief(brief.data?.brief) : null;
+  const live$ = flagAgent ? liveBrief(brief.data?.brief) : null;
+  const b = stored?.snooze ? live$ : briefBesideLater(live$, w as Workspace | undefined, Date.now());
   // The pane shows what its row owns, never the rest of the workspace's items (rowNeeds).
   const workspaceNeeds = w ? needsYou(w) : [];
   const asks = rowNeeds(workspaceNeeds, s);
@@ -570,12 +575,15 @@ export function DetailPane({ s, model, theme, compact, deps, openFull, signOffNe
   // A snoozed row says when it comes back and offers Bring back now, on every width.
   // The workspace's own Later (a workspace's row, or the one holding its questions) reads the same and comes back the
   // same way, over what the row shows.
-  const bringBack = async (keys: string[]) => { await control({ workspaceId: w!.id, snooze: null, snoozeKeys: keys }); live.refresh(); };
-  const wsSnooze = !row?.needs && w && s.purpose !== "agent" && s.group === "later" && s.wakeAt ? { until: s.wakeAt, keys: s.owns ?? [] } : null;
-  // The agent row's Later and Bring back now cover the questions and answers it shows (shownAsks).
-  const laterAgent = (until: string) => void inbox.snooze([s.agentId!], until, shownAsks(s));
+  const bringBack = (items: string[], asked: string[]) => bringBackRow({ control, live }, w!.id, s.key, items, asked);
+  const wsSnooze = !row?.needs && w && s.purpose !== "agent" && s.group === "later" && s.wakeAt ? { until: s.wakeAt, items: (s.owns ?? []).filter(k => !isDeveloperAskKey(k)), asked: s.askKeys ?? [] } : null;
+  // The agent row's Later and Bring back now also move the questions and answers it shows (shownAsks).
+  const laterAgent = (until: string) => {
+    const at = new Date().toISOString();
+    void runAction({ label: tr("moves.later"), run: () => inbox.snooze([s.agentId!], until, shownAsks(s), at), success: null }, `later:${s.key}`);
+  };
   const later = row?.needs && row.snooze ? { until: row.snooze.until, back: () => inbox.unsnooze([s.agentId!], shownAsks(s)) }
-    : wsSnooze ? { until: wsSnooze.until, back: () => bringBack(wsSnooze.keys) } : null;
+    : wsSnooze ? { until: wsSnooze.until, back: () => bringBack(wsSnooze.items, wsSnooze.asked) } : null;
   // Workspace Later under an agent flag: the agent's row shows, and the workspace's own items stay put off until their
   // time (the developer chose that; a new item still breaks it). Said in the pane so it isn't hidden (docs/needs-you.md).
   // Its questions in Later have a Later row of their own.
@@ -631,7 +639,7 @@ export function DetailPane({ s, model, theme, compact, deps, openFull, signOffNe
       <Button theme={theme} compact={compact} icon="AlarmClock" testID={MOVE_TEST_IDS.later} title={tr("moves.laterOpen")} onPress={() => setLaterOpen(v => !v)} />
     </View>
     {laterOpen && <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-      {laterChoices(new Date(), tr).map(([k, label]) =>
+      {laterChoices(new Date(), tr, !!s.askKeys?.length).map(([k, label]) =>
         <Button key={k} testID={`${MOVE_TEST_IDS.later}-${k}`} theme={theme} compact={compact} kind="ghost" title={label} onPress={() => { setLaterOpen(false); laterAgent(snoozeUntil(k, new Date())); }} />)}
     </View>}
   </View>;
@@ -643,7 +651,7 @@ export function DetailPane({ s, model, theme, compact, deps, openFull, signOffNe
   const laterRows = [
     later && { key: "bring_back", who: wsUnder ? "This agent" : null, until: later.until, label: `Bring back ${s.title} now`, back: later.back },
     wsUnder && w && { key: "bring_back_ws", who: "Workspace items", until: wsUnder.until, label: `Bring back ${s.title}'s workspace items now`,
-      back: () => bringBack(wsUnder.keys) },
+      back: () => bringBack(wsUnder.keys, []) },
   ].filter(Boolean) as { key: string; who: string | null; until: string; label: string; back: () => Promise<unknown> }[];
   const laterBlock = laterRows.length > 0 && <View style={{ gap: compact ? 10 : 6 }}>
     {laterRows.map(r => <View key={r.key} style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 8, rowGap: 6 }}>
@@ -654,7 +662,7 @@ export function DetailPane({ s, model, theme, compact, deps, openFull, signOffNe
     </View>)}
   </View>;
 
-  const laterTimes = laterChoices(new Date(), tr);
+  const laterTimes = laterChoices(new Date(), tr, !!s.askKeys?.length);
   // Phones: the moves sit in the dock above the composer, in thumb reach, on one row: Sign off, Sign off & next, Later.
   const narrow = useWindowDimensions().width < 380;
   // The dock's extras step aside while a field in the pane has focus (DockedPane, a-focused-field-and-its-send-stay-in-view).
@@ -717,7 +725,7 @@ export function DetailPane({ s, model, theme, compact, deps, openFull, signOffNe
           <Button theme={theme} compact={compact} icon="AlarmClock" testID={MOVE_TEST_IDS.later} title={tr("moves.laterOpen")} onPress={() => setLaterOpen(v => !v)} />
         </View>}
         {laterOpen && <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-          {laterChoices(new Date(), tr).map(([k, label]) =>
+          {laterChoices(new Date(), tr, !!s.askKeys?.length).map(([k, label]) =>
             <Button key={k} testID={`${MOVE_TEST_IDS.later}-${k}`} theme={theme} compact={compact} kind="ghost" title={label} onPress={() => { setLaterOpen(false); laterAgent(snoozeUntil(k, new Date())); }} />)}
         </View>}
         {laterBlock}

@@ -11,8 +11,9 @@ export type CardKind = "permission" | "question" | "item" | "brief" | "finished"
 /**
  * One card: one thing to act on. A workspace with two questions and a merge is three cards, kept together so its
  * context is read once. `key` is stable across refreshes, so the deck can tell a card that went away from a new one:
- * a question's and an answer's key names the workspace and question, so it holds when the row that owns it changes.
- * `group` is that row, where the key doesn't start with it.
+ * a question's and an answer's key names the workspace and the occurrence of the ask (needsYou), so it holds when the
+ * row that owns it changes, and an ask made again is a new card. `group` is that row, where the key doesn't start
+ * with it.
  */
 export type DeckCard = { key: string; kind: CardKind; s: Workstream; group?: string; questionId?: string; item?: NeedItem;
   /** An `answer` card: the developer's question (Your questions) whose answer they haven't read. */
@@ -52,11 +53,12 @@ export function deckCards({ model, rows, items, answers }: Source): DeckCard[] {
     if (reasons.includes("permission")) out.push({ key: `${s.key}|permission`, kind: "permission", s });
     const ask = (subject: string) => s.workspaceId ? { key: `ws:${s.workspaceId}|${subject}`, ...(s.key !== `ws:${s.workspaceId}` ? { group: s.key } : {}) } : { key: `${s.key}|${subject}` };
     for (const item of owned[at]!) {
-      if (item.kind === "question") out.push({ ...ask(item.questionId), kind: "question", s, questionId: item.questionId, item });
-      else if (item.kind === "answer") out.push({ ...ask(item.key), kind: "item", s, item });
+      if (item.kind === "question") out.push({ ...ask(`${item.questionId}${item.occurrence.slice(item.occurrence.lastIndexOf("@"))}`), kind: "question", s, questionId: item.questionId, item });
+      else if (item.kind === "answer") out.push({ ...ask(item.occurrence), kind: "item", s, item });
       else out.push({ key: `${s.key}|${item.key}`, kind: "item", s, item });
     }
-    const brief = row?.brief as { kind?: string; questionIds?: string[] } | null | undefined;
+    // As Home read it: narrowed or silenced where the developer's Later holds its questions (rowBesideLater).
+    const brief = (s.briefBesideLater !== undefined ? s.briefBesideLater : row?.brief) as { kind?: string; questionIds?: string[] } | null | undefined;
     const linked = !!brief?.questionIds?.some(id => dealt.has(`${s.workspaceId}|${id}`));
     if (brief && !linked && BRIEF_CARD_KINDS.includes(brief.kind ?? "")) out.push({ key: `${s.key}|brief`, kind: "brief", s });
     // An answer to read: the lowest tier (Q172 C=a), after everything else the workstream asks.
@@ -74,9 +76,16 @@ export const groupOf = (key: string) => key.slice(0, key.indexOf("|") < 0 ? key.
 export const groupIn = (s: Pick<Session, "groups">, key: string) => s.groups?.[key] ?? groupOf(key);
 const groupsOf = (cards: readonly Pick<DeckCard, "key" | "group">[]) => Object.fromEntries(cards.flatMap(c => c.group ? [[c.key, c.group]] : []));
 
-/** What happened to a card this session. `gone`: it left Needs you elsewhere (answered on another device, the agent moved on). */
-export type Outcome = "done" | "skipped" | "later" | "gone";
-export type SessionStats = { done: number; skipped: number; later: number; gone: number; waiting: number };
+/**
+ * What happened to a card this session. `gone`: it left Needs you elsewhere (answered on another device, the agent
+ * moved on). `sending`: its answer is on its way and not yet accepted, so it isn't over.
+ */
+export type Outcome = "done" | "skipped" | "later" | "gone" | "sending";
+export type SessionStats = { done: number; skipped: number; later: number; gone: number; sending: number; waiting: number };
+/** Where the developer's submission over a card's ask stands, as the client holds it. Null: it holds none. */
+export type Submission = "sending" | "accepted" | "rejected" | null;
+/** A card of one occurrence of an ask: its key ends in the occurrence's mark. */
+const askCard = (key: string) => /\|.*@[0-9a-f]{16}$/.test(key);
 
 /**
  * A Catch up session. `order` is every card key seen this session (done ones stay, so Back works); `pos` is the card
@@ -93,7 +102,7 @@ export const startSession = (cards: readonly Pick<DeckCard, "key" | "group">[]):
   return { order: cards.map(c => c.key), pos: 0, outcomes: {}, parked: {}, ...(Object.keys(groups).length ? { groups } : {}) };
 };
 
-/** Still to act on: not done, later or gone. Skipped cards stay open; they come round again after the rest. */
+/** Still to act on: not done, sending, later or gone. Skipped cards stay open; they come round again after the rest. */
 const open = (s: Session, key: string) => { const o = s.outcomes[key]; return !o || o === "skipped"; };
 /** A card forward moves may land on: open, and not in a workstream waiting for context. */
 const landable = (s: Session, key: string) => open(s, key) && !s.parked[groupIn(s, key)];
@@ -173,7 +182,9 @@ export function applySwipe(s: Session, out: SwipeOutcome): Session {
 /** Records what happened to the card on screen and moves on. */
 export function settle(s: Session, outcome: Outcome, key = s.order[s.pos]): Session {
   if (key === undefined) return s;
-  const next = { ...s, outcomes: { ...s.outcomes, [key]: outcome } };
+  const was = s.outcomes[key];
+  // Moving past a card whose answer is on its way (or arrived) doesn't skip it.
+  const next = { ...s, outcomes: { ...s.outcomes, [key]: outcome === "skipped" && (was === "sending" || was === "done") ? was : outcome } };
   return s.order[s.pos] === key ? { ...next, ...advance(next, s.pos) } : next;
 }
 
@@ -193,8 +204,12 @@ export function park(s: Session, requestId: string, key = s.order[s.pos]): Sessi
  * the developer's thumb), and a parked workstream whose request settled comes back as the very next card: its open
  * cards move to right after the one on screen (or become the current one when the deck had finished). The card on
  * screen never changes under the developer, except to `gone`.
+ *
+ * an-answer-is-done-once-accepted: a card whose submission is in flight is `sending`, not over. Accepted, it is done.
+ * Rejected, that occurrence opens again, as does a `gone` ask that is back in Needs you: behind the developer, it
+ * returns as the very next card.
  */
-export function sync(s: Session, live: readonly Pick<DeckCard, "key" | "group">[], settled: (requestId: string) => boolean): Session {
+export function sync(s: Session, live: readonly Pick<DeckCard, "key" | "group">[], settled: (requestId: string) => boolean, submission: (key: string) => Submission = () => null): Session {
   const liveKeys = new Set(live.map(c => c.key));
   const known = new Set(s.order);
   // A card whose owning row changed keeps its place and moves to that workstream, and stays waiting if it was.
@@ -217,26 +232,40 @@ export function sync(s: Session, live: readonly Pick<DeckCard, "key" | "group">[
     else order.push(k);
   }
   const outcomes = { ...s.outcomes };
-  for (const k of order) if (!liveKeys.has(k) && open({ ...s, outcomes }, k)) outcomes[k] = "gone";
+  const reopened: string[] = [];
+  for (const k of order) {
+    const there = liveKeys.has(k), sent = submission(k), was = outcomes[k];
+    if (was === "sending") {
+      if (sent === "accepted" || sent === null && !there) outcomes[k] = "done";
+      else if (sent !== "sending") { if (there) { delete outcomes[k]; reopened.push(k); } else outcomes[k] = "gone"; }
+    } else if (was === "gone" && there && askCard(k)) { delete outcomes[k]; reopened.push(k); }
+    else if (!there && open({ ...s, outcomes }, k)) outcomes[k] = sent === "sending" ? "sending" : sent === "accepted" ? "done" : "gone";
+  }
   let pos = s.pos;
+  /** Moves these cards to right after the one on screen, which stays; on the finished screen the first becomes current. */
+  const bringNext = (back: readonly string[]) => {
+    const current = order[pos];
+    const rest = order.filter(k => !back.includes(k));
+    const next = current === undefined ? rest.length : rest.indexOf(current) + 1;
+    order = [...rest.slice(0, next), ...back, ...rest.slice(next)];
+    pos = current === undefined ? next : order.indexOf(current);
+  };
+  const behind = reopened.filter(k => order.indexOf(k) < pos);
+  if (behind.length) bringNext(behind);
   const parked = { ...s.parked, ...waits };
   for (const [group, requestId] of Object.entries({ ...s.parked, ...waits })) {
     if (!settled(requestId)) continue;
     delete parked[group];
     const current = order[pos];
     const back = order.filter(k => groupIn(at, k) === group && k !== current && open({ ...s, outcomes }, k));
-    if (!back.length) continue;
-    const rest = order.filter(k => !back.includes(k));
-    const next = current === undefined ? rest.length : rest.indexOf(current) + 1;
-    order = [...rest.slice(0, next), ...back, ...rest.slice(next)];
-    pos = current === undefined ? next : order.indexOf(current);
+    if (back.length) bringNext(back);
   }
   return { ...s, order, pos, outcomes, parked, ...(Object.keys(groups).length || s.groups ? { groups } : {}) };
 }
 
 /** The progress line's numbers: the card on screen out of every card this session, and what is waiting for context. */
 export function statsOf(s: Session): SessionStats {
-  const out: SessionStats = { done: 0, skipped: 0, later: 0, gone: 0, waiting: 0 };
+  const out: SessionStats = { done: 0, skipped: 0, later: 0, gone: 0, sending: 0, waiting: 0 };
   for (const o of Object.values(s.outcomes)) out[o]++;
   out.waiting = s.order.filter(k => s.parked[groupIn(s, k)] && open(s, k)).length;
   return out;
@@ -482,7 +511,8 @@ export const questionCardKey = (workspaceId: string, questionId: string) => `ws:
 export function questionOfCard(cardKey: string): string | null {
   const i = cardKey.indexOf("|");
   const subject = i < 0 ? "" : cardKey.slice(i + 1);
-  return /^Q\d+$/.test(subject) ? subject : null;
+  // Catch up's key also marks the occurrence ("Q3@…"); a question's context is the question's, whichever it is.
+  return /^((?:Progress )?Q\d+)(?:@[0-9a-f]{16})?$/.exec(subject)?.[1] ?? null;
 }
 /** One card, whichever surface named it: the same key, or the same question of the same workspace. */
 export function sameCard(a: { workspaceId: string | null; cardKey: string | null }, b: { workspaceId: string | null; cardKey: string | null }): boolean {
