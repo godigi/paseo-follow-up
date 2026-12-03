@@ -1,3 +1,4 @@
+import { HANDOFF_ENVELOPE } from "./handoff-record";
 import { onBehalfOf } from "./actor";
 import { BATCH_PREFIXES, RECOVERY_TITLES, LEGACY_HOOK_TEXT_PREFIXES } from "./legacy";
 /**
@@ -40,8 +41,9 @@ export const FORWARD_PREFIXES = ["From the developer via Overseer:", "From Tom v
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** Follow-up's own message prefixes, any version's spelling (shared/legacy.ts keeps 1.x's). */
 const FOLLOW_UP: { prefix: RegExp; what: "batch" | "recovery" | "answer" | "handoff" }[] = [
-  // Hand off main's briefing (shared/handoff.ts HANDOFF_PREFIX): the old lead's words, never the developer's.
-  { prefix: /^Follow-up handoff\b/, what: "handoff" },
+  // Hand off main's briefing, by its whole envelope (shared/handoff-record.ts): the old lead's words, never the
+  // developer's. A developer's own "Follow-up handoff …" stays theirs.
+  { prefix: HANDOFF_ENVELOPE, what: "handoff" },
   { prefix: new RegExp(`^(?:${BATCH_PREFIXES.map(escapeRe).join("|")})\\b`), what: "batch" },
   { prefix: new RegExp(`^(?:${RECOVERY_TITLES.map(escapeRe).join("|")})\\b`), what: "recovery" },
   { prefix: /^Follow-up answer\b/, what: "answer" },

@@ -32,14 +32,19 @@ async function fixture() {
   };
   return { directory, settings, hooks, w, save, run, close: () => rm(directory, { recursive: true, force: true }) };
 }
-test("Hand off main's record: Claude's timers and background work, written only where the developer set handoffs up", async () => {
+test("Hand off main's record: Claude's timers and background work, written only while the developer has handoffs on", async () => {
   const f = await fixture();
   try {
     const record = join(f.directory, "hook-state", `crons-${f.w.mainAgentId}.json`);
     const read = async () => { const { at, ...rest } = JSON.parse(await readFile(record, "utf8")); assert.ok(at > 0); return rest; };
     await f.run({ hook_event_name: "Stop", stop_hook_active: true, session_crons: [], background_tasks: [] });
     await assert.rejects(readFile(record, "utf8"), /ENOENT/, "no handoff.json: nothing is recorded");
-    await writeFile(join(f.directory, "handoff.json"), "{}");
+    for (const off of ["{}", "{", JSON.stringify({ enable_main_handoff: false, workspaces: ["workspace"] })]) {
+      await writeFile(join(f.directory, "handoff.json"), off);
+      await f.run({ hook_event_name: "Stop", stop_hook_active: true, session_crons: [], background_tasks: [] });
+      await assert.rejects(readFile(record, "utf8"), /ENOENT/, `off (${off}): nothing is recorded`);
+    }
+    await writeFile(join(f.directory, "handoff.json"), JSON.stringify({ enable_main_handoff: true }));
     await f.run({ hook_event_name: "Stop", stop_hook_active: true, session_crons: [{ id: "a" }], background_tasks: [] });
     assert.deepEqual(await read(), { count: 1, unknown: false, background: 0 });
     await f.run({ hook_event_name: "PostToolUse", tool_name: "CronDelete", tool_input: {} });

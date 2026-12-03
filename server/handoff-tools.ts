@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { AgentToolDefinition } from "@getpaseo/plugin/server";
 import { HANDOFF_BRIEFING_MAX } from "../shared/handoff";
 import type { MainHandoff } from "./handoff";
+import { Refusal } from "./handoff-files";
 import { PREFIX } from "./native-tools";
 
 /**
@@ -21,7 +22,8 @@ const handOffInput = z.strictObject({
 export function handoffTools(handoff: Pick<MainHandoff, "handOff" | "accept">): AgentToolDefinition[] {
   const answer = async (work: () => Promise<Record<string, unknown>>) => {
     try { return { text: JSON.stringify(await work()) }; }
-    catch (error) { return { isError: true, text: (error as Error).message }; }
+    // Only Follow-up's own words, or what was wrong with the caller's own input: no other error's text.
+    catch (error) { return { isError: true, text: error instanceof Refusal || error instanceof z.ZodError ? error.message : "Hand off main failed. Check workspace_status before trying again." }; }
   };
   return [
     {

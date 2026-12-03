@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, utimes, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { rm, tempDir, testStore } from "./support/store-temp-dir";
 import { testQueue } from "./support/queue";
@@ -8,7 +9,7 @@ import { FakeTimers } from "./support/fake-timers";
 import { until } from "./support/until";
 import { clock, pr, workspace } from "./fixtures";
 import { Store } from "../server/store";
-import { MainHandoff, handoffItemId, type HandoffFacts, type HandoffHost, type SuccessorOptions } from "../server/handoff";
+import { MainHandoff, handoffItemId, type HandoffFacts, type HandoffHost, type SessionOpening, type SuccessorOptions } from "../server/handoff";
 import { agentRecordPath } from "../server/recovery-config";
 import { checkMainClaim, applyDiscovery, setMainAgent } from "../server/discovery";
 import { controlWorkspace } from "../server/agent-actions";
@@ -24,7 +25,16 @@ import { listEntry } from "../shared/list";
 import { newEntry } from "../shared/inbox";
 import { briefSchema } from "../shared/brief";
 import { WaitJobs } from "../server/wait-jobs";
-import { supersede } from "../shared/handoff";
+import { supersede, handoffMessage, workspaceBlockers } from "../shared/handoff";
+import { handoffTools } from "../server/handoff-tools";
+import { overseerAgent } from "../server/handoff-files";
+import { CheckWatches } from "../server/check-watches";
+import { ContextRequests } from "../server/context-requests";
+import { RoleMoved } from "../server/delivery";
+import { compactionOwed, onBeforeSend } from "../server/daemon";
+import { OutsideRuns } from "../server/outside-runs";
+import { findRoot, progressFolder, progressState } from "../server/outside-runs/progress";
+import { envelopeParts } from "../shared/queue";
 import type { State, Workspace } from "../shared/model";
 
 /**
@@ -38,7 +48,10 @@ const SECRET = "synthetic-value-never-written";
 const ENV = { SYNTHETIC_ROUTE: SECRET, ENABLE_CLAUDEAI_MCP_SERVERS: "false" };
 const ENV_KEYS = ["ENABLE_CLAUDEAI_MCP_SERVERS", "SYNTHETIC_ROUTE"];
 const CONFIG = { enable_main_handoff: true, workspaces: ["workspace"], profiles: ["claude:auto", "claude:bypassPermissions"], env_keys: ENV_KEYS };
-type Patch = { record?: Record<string, unknown>; agent?: Partial<HandoffAgent>; env?: Record<string, string> };
+/** `unseen`: Follow-up's session_open hook saw nothing of the successor. */
+type Patch = { record?: Record<string, unknown>; agent?: Partial<HandoffAgent>; env?: Record<string, string>; unseen?: boolean };
+/** A session as the session_open hook gets it; a created one by default. */
+const opening = (agentId: string, env: Record<string, string>, o: Partial<SessionOpening> = {}): SessionOpening => ({ agentId, provider: "claude", workspaceId: "workspace", reason: "create", env, ...o });
 
 class Host implements HandoffHost {
   agentsById = new Map<string, HandoffAgent>();
@@ -50,7 +63,8 @@ class Host implements HandoffHost {
   /** What a create hook of another plugin changes on the successor. */
   createHook: ((options: SuccessorOptions) => Patch) | null = null;
   createError: "before" | "after" | null = null;
-  attest: (agentId: string, env: Record<string, string>) => void = () => {};
+  attest: (agentId: string, env: Record<string, string>) => Promise<void> | void = () => {};
+  arrived: HandoffHost["arrived"] = async () => false;
   constructor(readonly home: string, readonly cwd: string) {}
   async record(id: string, record: Record<string, unknown> | string | null) {
     const path = agentRecordPath(this.home, { id, cwd: this.cwd });
@@ -76,13 +90,14 @@ class Host implements HandoffHost {
     this.created.push(options);
     const patch = this.createHook?.(options) ?? {};
     await this.add(options.agentId, patch, { env: options.env, modeId: options.modeId, model: options.model, title: options.title });
-    this.attest(options.agentId, patch.env ?? options.env);
+    if (!patch.unseen) await this.attest(options.agentId, patch.env ?? options.env);
     if (this.createError === "after") throw new Error("reply lost");
     return { id: options.agentId };
   };
 }
 
-async function setup(t: { after(fn: () => unknown): void }, o: { workspace?: Partial<Workspace>; config?: unknown; lead?: Patch; writeMs?: number } = {}) {
+type Made = { directory: string; paseoHome: string };
+async function setup(t: { after(fn: () => unknown): void }, o: { workspace?: Partial<Workspace>; config?: unknown; lead?: Patch; writeMs?: number; files?: Record<string, string>; facts?: (made: Made, base: HandoffFacts) => Partial<HandoffFacts>; overseer?: (made: Made) => Promise<string | null> } = {}) {
   const root = await tempDir(t as never, "follow-handoff-");
   const directory = join(root, "data"), paseoHome = join(root, "paseo"), cwd = join(root, "repo");
   await mkdir(join(directory, "hook-state"), { recursive: true });
@@ -96,29 +111,35 @@ async function setup(t: { after(fn: () => unknown): void }, o: { workspace?: Par
   await host.add("helper");
   const timers = new FakeTimers();
   const sends: { to: string; text: string; messageId: string; queued: boolean }[] = [];
-  const delivery: { fail: ((to: string, text: string) => Error | null) | null; arrived: boolean | null } = { fail: null, arrived: false };
+  /** `during`: what happens while the courier reads Paseo, before its own send. `chat`: what the successor's chat shows. */
+  const delivery: { fail: ((to: string, text: string) => Error | null) | null; arrived: boolean | null; during: ((to: string) => Promise<void>) | null; chat: boolean | null | undefined } = { fail: null, arrived: false, during: null, chat: undefined };
+  for (const [name, text] of Object.entries(o.files ?? {})) { await mkdir(dirname(join(directory, name)), { recursive: true }); await writeFile(join(directory, name), text); }
   const q = await testQueue(directory, {
-    deliver: async (target, text, messageId, _by, _images, queued) => {
+    deliver: async (target, text, messageId, _by, _images, queued, fence) => {
       const error = delivery.fail?.(target.recipients[0]!, text);
       if (error) throw error;
+      await delivery.during?.(target.recipients[0]!);
+      fence?.();
       sends.push({ to: target.recipients[0]!, text, messageId, queued: !!queued });
       return target.recipients[0]!;
     },
     arrived: async () => delivery.arrived,
   });
+  host.arrived = async (agentId, messageId) => delivery.chat !== undefined ? delivery.chat : sends.some(s => s.to === agentId && s.messageId === messageId);
   q.queue.register("message", { resolve: async item => ({ target: { workspaceId: "workspace", recipients: [item.ref.agentId!] } }), project: async () => undefined });
-  const counts = { watches: 0, asked: 0, ask: null as string | null, jobs: 0 };
-  const facts: HandoffFacts = { watches: async () => counts.watches, asked: async () => counts.asked, inboxAsk: async () => counts.ask, runningJobs: async () => counts.jobs };
+  const counts = { watches: 0, asked: 0, ask: null as string | null, jobs: 0, outside: 0 };
+  const base: HandoffFacts = { watches: async () => () => counts.watches, asked: async () => () => counts.asked, inboxAsk: async () => () => counts.ask, runningJobs: async () => () => counts.jobs, outsideAsks: async () => () => counts.outside };
+  const facts: HandoffFacts = { ...base, ...o.facts?.({ directory, paseoHome }, base) };
   const promoted: string[][] = [];
   const make = () => {
-    const handoff = new MainHandoff({ directory, paseoHome, store, host, facts, overseerAgentId: async () => "overseer", timers, settleReadMs: 0, now: () => Date.now(),
+    const handoff = new MainHandoff({ directory, paseoHome, store, host, facts, overseerAgentId: () => o.overseer ? o.overseer({ directory, paseoHome }) : Promise.resolve("overseer"), timers, settleReadMs: 0, now: () => Date.now(),
       promoted: async (w, from, to) => { promoted.push([w, from, to]); } });
     handoff.attach(q.queue);
-    host.attest = (id, env) => handoff.attest(id, env);
+    host.attest = (id, env) => handoff.attest(opening(id, env));
     return handoff;
   };
   const handoff = make();
-  handoff.attest("lead", ENV);
+  await handoff.attest(opening("lead", ENV));
   store.onChanged = async state => { await handoff.observe(state); };
   t.after(async () => { handoff.close(); await handoff.idle(); q.queue.stop(); await q.queue.idle(); });
   const timersFile = (patch: Record<string, unknown> = {}, id = "lead") => writeFile(join(directory, "hook-state", `crons-${id}.json`), JSON.stringify({ at: Date.now(), count: 0, unknown: false, background: 0, ...patch }));
@@ -134,7 +155,8 @@ async function setup(t: { after(fn: () => unknown): void }, o: { workspace?: Par
     await h.turnEnded("lead", outcome, turnId);
   };
   const quiet = async (h = handoff) => { assert.equal(await timers.fire(), HANDOFF_QUIET_MS); await h.idle(); };
-  const deliver = async () => { await q.queue.idle(); await handoff.idle(); };
+  // Twice: what the handoff does after one drain can queue a message of its own.
+  const deliver = async () => { for (let i = 0; i < 2; i++) { await q.queue.idle(); await handoff.idle(); } };
   const send = (to: string, id: string) => q.queue.enqueue({ id: `message:${to}:${id}`, kind: "message", key: "workspace", ref: { agentId: to }, messageId: id, text: `words ${id}`, priority: "now", state: "queued" });
   const handed = async () => { const { successorAgentId } = await confirm(); await endTurn(); await quiet(); await deliver(); return successorAgentId; };
   return { root, directory, paseoHome, cwd, store, host, handoff, make, queue: q.queue, qTimers: q.timers, timers, sends, delivery, counts, promoted, w, input, plan, confirm, endTurn, quiet, deliver, send, handed, timersFile };
@@ -201,9 +223,9 @@ test("a restricted caller can never get a successor: every restriction, unknown 
     ["an unknown record key", f => f.host.add("lead", { record: { fences: ["push"] } }, { running: true }), /couldn't be read or has a field/],
     ["a missing record", f => f.host.record("lead", null), /couldn't be read/],
     ["a corrupt record", f => f.host.record("lead", "{"), /couldn't be read/],
-    ["an unknown environment key", f => { f.handoff.attest("lead", { ...ENV, REVIEW_FENCE: "1" }); return f.host.add("lead", { record: { launchEnv: { ...ENV, REVIEW_FENCE: "1" } } }, { running: true }); }, /env_keys\): REVIEW_FENCE/],
-    ["an environment that differs from the saved one", f => f.handoff.attest("lead", { ...ENV, SYNTHETIC_ROUTE: "another" }), /differs from the one Paseo saved/],
-    ["an open hook of another plugin added a variable", f => f.handoff.attest("lead", { ...ENV, GIT_CONFIG_COUNT: "1" }), /env_keys\): GIT_CONFIG_COUNT/],
+    ["an unknown environment key", async f => { await f.handoff.attest(opening("lead", { ...ENV, REVIEW_FENCE: "1" })); await f.host.add("lead", { record: { launchEnv: { ...ENV, REVIEW_FENCE: "1" } } }, { running: true }); }, /env_keys\): REVIEW_FENCE/],
+    ["an environment that differs from the saved one", f => f.handoff.attest(opening("lead", { ...ENV, SYNTHETIC_ROUTE: "another" })), /differs from the one Paseo saved/],
+    ["an open hook of another plugin added a variable", f => f.handoff.attest(opening("lead", { ...ENV, GIT_CONFIG_COUNT: "1" })), /env_keys\): GIT_CONFIG_COUNT/],
     ["a reviewer title", f => f.host.add("lead", {}, { running: true, title: "Independent Reviewer" }), /reviewer/],
     ["a label", f => f.host.add("lead", { agent: { labels: { role: "gatekeeper" } }, record: { labels: { role: "gatekeeper" } } }, { running: true }), /labels/],
     ["another plugin's metadata", f => f.host.add("lead", { record: { metadata: { fence: true } } }, { running: true }), /stored data/],
@@ -350,7 +372,8 @@ test("two calls make one successor, and so does a lost reply or a restart after 
   assert.equal(lost.host.created.length, 1);
   assert.equal((await lost.w()).handoff!.successor, made.successorAgentId);
 
-  // The worker restarts after create: the unmoved handoff stops; the next call reuses the intent.
+  // The worker restarts after create: the unmoved handoff stops; the next call reuses the intent, once Follow-up has
+  // seen the successor's session open again (its saved launch environment never stands in).
   const crashed = await setup(t);
   const one = await crashed.confirm();
   const key = crashed.host.created[0]!.idempotencyKey;
@@ -359,7 +382,10 @@ test("two calls make one successor, and so does a lost reply or a restart after 
   await again.recover();
   assert.equal((await crashed.w()).handoff!.state, "stopped");
   assert.match((await crashed.w()).handoff!.note!, /restarted/);
-  again.attest("lead", ENV);
+  await again.attest(opening("lead", ENV, { reason: "resume" }));
+  again.sending("lead")(true); await again.idle();
+  await assert.rejects(crashed.confirm(again), /didn't see the successor's launch environment/);
+  await again.attest(opening(one.successorAgentId, ENV, { reason: "resume" }));
   assert.equal((await crashed.confirm(again)).successorAgentId, one.successorAgentId);
   assert.equal(crashed.host.created.length, 1);
   assert.equal((await crashed.w()).handoff!.creationKey, key);
@@ -536,7 +562,7 @@ test("launch environment variables are copied only when the developer names them
   // A lead with no launch environment at all needs no list.
   const plain = await setup(t, { config: { enable_main_handoff: true, workspaces: ["workspace"], profiles: ["claude:auto"] } });
   await plain.host.add("lead", {}, { running: true, env: {} });
-  plain.handoff.attest("lead", {});
+  await plain.handoff.attest(opening("lead", {}));
   await plain.confirm();
   assert.deepEqual(plain.host.created[0]!.env, {});
 });
@@ -636,17 +662,24 @@ test("the old lead's finished flag goes without a click; its asks and everyone e
   assert.equal(await inbox.openAsk("helper"), "Which window?");
 });
 
-test("a Wait job without its exit receipt counts as running until its limit has passed", async t => {
+test("a Wait job without its exit receipt counts as running, however old: only a receipt says it ended", async t => {
   const directory = await tempDir(t as never, "follow-handoff-jobs-");
   const jobs = new WaitJobs(directory, null);
   t.after(() => jobs.close());
-  const job = async (id: string, files: string[]) => { const path = join(directory, "jobs", "lead", id); await mkdir(path, { recursive: true }); for (const file of files) await writeFile(join(path, file), file === "timeout" ? "60" : ""); };
-  assert.equal(await jobs.running("lead"), 0);
-  await job("a", ["started", "timeout"]);
-  await job("b", ["started", "result.json"]);
-  await job("c", []);
-  assert.equal(await jobs.running("lead"), 1);
-  assert.equal(await jobs.running("lead", Date.now() + 3_600_000), 0);
+  const job = async (id: string, files: Record<string, string>) => { const path = join(directory, "jobs", "lead", id); await mkdir(path, { recursive: true }); for (const [file, text] of Object.entries(files)) await writeFile(join(path, file), text); };
+  assert.equal(jobs.running("lead"), 0);
+  await job("a", { started: "", timeout: "60" });
+  await job("b", { started: "", "result.json": JSON.stringify({ exitCode: 0 }) });
+  await job("c", {});
+  await job("d", { started: "" });
+  // Long past any limit: without timeout(1) the runner runs a command unbounded, and a killed one writes nothing.
+  const old = new Date(Date.now() - 30 * 24 * 3600_000);
+  for (const id of ["a", "d"]) await utimes(join(directory, "jobs", "lead", id, "started"), old, old);
+  assert.equal(jobs.running("lead"), 2, "a started job without a receipt, with or without a time limit");
+  for (const receipt of ["", "{", JSON.stringify({ exitCode: "done" })]) {
+    await job("e", { started: "", "result.json": receipt });
+    assert.throws(() => jobs.running("lead"), Error, `a receipt the runner didn't write: ${JSON.stringify(receipt)}`);
+  }
 });
 
 test("lists carry the main-role generation Undo needs, and none of the handoff's record", async t => {
@@ -716,4 +749,496 @@ test("an old lead that can't be looked up isn't taken for gone: the role stays a
     await until(async () => (await f.w()).handoff!.state === "rolled_back", `asked again (${how})`);
     assert.equal((await f.w()).mainAgentId, "lead", how);
   }
+});
+
+// ---- what the independent review of the first build found ------------------------------------------------------------
+
+type Fixture = Awaited<ReturnType<typeof setup>>;
+const blockersOf = async (f: Fixture, h = f.handoff) => (await f.plan(h)).blockers.join(" ");
+const stoppedWith = async (f: Fixture, expected: RegExp, name: string) => {
+  const w = await f.w();
+  assert.equal(w.mainAgentId, "lead", name);
+  assert.equal(w.handoff!.state, "stopped", name);
+  assert.match(w.handoff!.note!, expected, name);
+  assert.ok(!f.sends.some(s => s.text.startsWith("Follow-up handoff")), name);
+};
+const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+/** Puts a folder where state.json goes, so the store's atomic rename fails until the returned function runs. */
+async function breakDisk(f: Fixture, file = "state.json") {
+  const path = join(f.directory, file);
+  await rm(path, { force: true });
+  await mkdir(join(path, "in-the-way"), { recursive: true });
+  return () => rm(path, { recursive: true, force: true });
+}
+
+test("a successor whose launch Follow-up didn't see, or with another title, is never promoted", async t => {
+  const unseen = await setup(t);
+  unseen.host.createHook = () => ({ unseen: true });
+  await assert.rejects(unseen.confirm(), /didn't see the successor's launch environment/);
+  await stoppedWith(unseen, /didn't see the successor's launch environment/, "never seen");
+  const titled = await setup(t);
+  titled.host.createHook = () => ({ record: { title: "Another title" }, agent: { title: "Another title" } });
+  await assert.rejects(titled.confirm(), /saved title differs/);
+  const cases: [string, (f: Fixture, successor: string) => unknown, RegExp][] = [
+    ["its session closed, so nothing of its launch is held", (f, id) => f.handoff.closed(id), /didn't see the successor's launch environment/],
+    ["its saved and live title changed", (f, id) => f.host.add(id, {}, { env: ENV, title: "Another title" }), /title differs/],
+    ["only its live title", (f, id) => { f.host.agentsById.get(id)!.title = "Another title"; }, /title differs/],
+    ["saved features", (f, id) => f.host.add(id, { record: { controls: [], features: [{ id: "fast" }] } }, { env: ENV }), /features differs/],
+    ["background work of its own", (f, id) => { f.host.agentsById.get(id)!.backgroundWork = { count: 1 }; }, /successor has background work/],
+    ["permission prompts Paseo doesn't report", (f, id) => { delete f.host.agentsById.get(id)!.pendingPermissions; }, /successor isn't idle/],
+  ];
+  for (const [name, change, expected] of cases) {
+    const f = await setup(t);
+    const { successorAgentId } = await f.confirm();
+    await change(f, successorAgentId);
+    await f.endTurn(); await f.quiet(); await f.deliver();
+    await stoppedWith(f, expected, name);
+  }
+});
+
+test("no error text from Paseo, a store or a file reaches a caller, the record or a log", async t => {
+  const logged: string[] = [];
+  const original = { warn: console.warn, log: console.log, error: console.error };
+  for (const level of ["warn", "log", "error"] as const) console[level] = (...args: unknown[]) => { logged.push(args.map(String).join(" ")); };
+  t.after(() => Object.assign(console, original));
+  const quoted = (): never => { throw new Error(`rejected: SYNTHETIC_ROUTE=${SECRET}`); };
+  const clean = (text: string, name: string) => assert.doesNotMatch(text, new RegExp(SECRET), name);
+  // A create hook of another plugin that quotes the environment, through the real tool.
+  const f = await setup(t);
+  f.host.create = async () => quoted();
+  const p = await f.plan();
+  const tool = handoffTools(f.handoff).find(x => x.name === "follow_hand_off_main")!;
+  const reply = await tool.execute({ ...f.input, confirm: true, planId: p.planId! }, { agent: { id: "lead" } } as never) as { text: string; isError?: boolean };
+  assert.equal(reply.isError, true);
+  assert.match(reply.text, /didn't create the successor/);
+  clean(reply.text, "the create error's reply");
+  await f.store.flush();
+  clean(await readFile(join(f.directory, "state.json"), "utf8"), "state.json");
+  // Every host read, and what Follow-up holds.
+  for (const name of ["serverInfo", "agent", "agents", "subagents", "schedules", "paused"] as const) {
+    const g = await setup(t);
+    (g.host as unknown as Record<string, unknown>)[name] = async () => quoted();
+    const dry = await g.handoff.handOff("lead", g.input);
+    assert.equal((dry as { planId: string | null }).planId, null, name);
+    clean(JSON.stringify(dry), name);
+  }
+  const facts = await setup(t, { facts: () => ({ watches: async () => quoted(), asked: async () => () => quoted() }), overseer: async () => "nobody" });
+  clean(await blockersOf(facts), "Follow-up's own records");
+  const overseer = await setup(t, { overseer: async () => quoted() });
+  clean(await blockersOf(overseer), "the Overseer's record");
+  // A failure nothing expects: a write of the intent that throws.
+  const broken = await setup(t);
+  const plan = await broken.plan();
+  broken.store.mutateWorkspace = async () => quoted();
+  const failed = await handoffTools(broken.handoff)[0]!.execute({ ...broken.input, confirm: true, planId: plan.planId! }, { agent: { id: "lead" } } as never) as { text: string; isError?: boolean };
+  assert.equal(failed.isError, true);
+  clean(failed.text, "an unexpected error");
+  // The briefing's send, and an accept whose chat can't be read.
+  const sent = await setup(t);
+  sent.delivery.fail = () => new Error(`socket closed near ${SECRET}`);
+  const successor = await sent.handed();
+  sent.host.arrived = async () => quoted();
+  await assert.rejects(sent.handoff.accept(successor), error => { clean(String(error), "accept"); return true; });
+  await sent.queue.flush();
+  clean(await readFile(join(sent.directory, "queue.json"), "utf8"), "queue.json");
+  clean(logged.join("\n"), "the log");
+  // A paused workspace's own words may carry a provider's error: a refusal doesn't repeat them.
+  const held = await setup(t, { workspace: { hold: `Provider error ${SECRET}` } });
+  const blockers = await blockersOf(held);
+  assert.match(blockers, /workspace is paused/);
+  clean(blockers, "the hold");
+});
+
+test("an inventory file that can't be read refuses, with the worker's own loaders; a file that isn't there doesn't", async t => {
+  const watches = ({ directory }: { directory: string }) => testStore(CheckWatches, directory, { snapshot: async () => ({ version: 1, workspaces: [] }) as never, agent: async () => null });
+  const inbox = (directory: string) => testStore(Inbox, directory, { enabled: async () => ({ enable_inbox: false, enable_inbox_pr_closed: false }), directory: {} as never, sources: {} as never, guard: async () => [] });
+  const stores: { stop(): void }[] = [];
+  t.after(() => { for (const s of stores) s.stop(); });
+  const real = ({ directory }: { directory: string }): Partial<HandoffFacts> => {
+    const w = watches({ directory }), context = testStore(ContextRequests, directory), i = inbox(directory), jobs = new WaitJobs(join(directory, "wait"));
+    stores.push(i);
+    return { watches: id => w.counter(id), asked: id => context.owedCounter(id), inboxAsk: id => i.askReader(id), runningJobs: async id => () => jobs.running(id) };
+  };
+  const none = await setup(t, { facts: real, overseer: ({ directory }) => overseerAgent(directory) });
+  assert.equal(await blockersOf(none), "", "nothing saved yet is nothing in flight");
+  const job = "wait/jobs/lead/00000000-0000-4000-8000-000000000000/result.json";
+  const cases: [string, RegExp][] = [
+    ["check-watches.json", /Couldn't check check watches/], ["context.json", /Couldn't check questions asked of you/],
+    ["queue.json", /Couldn't check Follow-up's message queue.*queue\.json couldn't be read/], ["inbox.json", /Couldn't check Needs you/],
+    ["overseer.json", /Couldn't check the Overseer's record/], [job, /Couldn't check background jobs/],
+  ];
+  for (const [file, expected] of cases) {
+    for (const damaged of ["{", JSON.stringify({ unexpected: true })]) {
+      const f = await setup(t, { files: { [file]: damaged }, facts: real, overseer: ({ directory }) => overseerAgent(directory) });
+      const p = await f.plan();
+      assert.match(p.blockers.join(" "), expected, `${file} ${damaged}`);
+      assert.equal(p.planId, null, file);
+    }
+  }
+  // A later save that replaces the damaged file doesn't bring back what it held.
+  const f = await setup(t, { files: { "queue.json": "{" } });
+  f.send("helper", "after"); await f.deliver(); await f.queue.flush();
+  assert.match(await blockersOf(f), /queue\.json couldn't be read/);
+});
+
+test("an outside run's asks that can't be read refuse: a switch that is off, a file that can't be opened or understood", async t => {
+  const home = await tempDir(t as never, "follow-handoff-progress-");
+  const repo = join(home, "repo"); await mkdir(join(repo, ".git"), { recursive: true });
+  const holder = { id: "workspace" };
+  assert.equal(await new OutsideRuns(home).openAsks(holder, [repo]), 0, "Progress never used here");
+  const folder = progressFolder(findRoot(repo), home); await mkdir(folder, { recursive: true });
+  const file = join(folder, "progress.jsonl");
+  const line = (type: string, fields: Record<string, unknown>, v = 1) => JSON.stringify({ v, ts: new Date(clock).toISOString(), by: "agent-main", type, ...fields }) + "\n";
+  await writeFile(file, line("run.start", { title: "Synthetic run" }) + line("question.ask", { id: "Q1", title: "Which", question: "Which one?", options: [{ letter: "A", label: "No" }], mode: "stop" }));
+  assert.equal(await new OutsideRuns(home).openAsks(holder, [repo]), 1, "read fresh, whatever the record says");
+  const off = new OutsideRuns(home); off.enabled = false;
+  await assert.rejects(off.openAsks(holder, [repo]), /aren't shown/);
+  off.owner = "absent";
+  assert.equal(await off.openAsks(holder, [repo]), 0, "uninstalled: it keeps no asks");
+  if (process.getuid?.() !== 0) {
+    await chmod(file, 0o000);
+    await assert.rejects(new OutsideRuns(home).openAsks(holder, [repo]), /couldn't be read/);
+    await chmod(progressState(home), 0o000);
+    await assert.rejects(new OutsideRuns(home).openAsks(holder, [repo]), /couldn't be read/);
+    await chmod(progressState(home), 0o700); await chmod(file, 0o600);
+  }
+  await writeFile(file, line("run.start", { title: "Newer" }, 99));
+  await assert.rejects(new OutsideRuns(home).openAsks(holder, [repo]), /format Follow-up doesn't know/);
+  const f = await setup(t, { facts: () => ({ outsideAsks: async () => { throw new Error("unreadable"); } }) });
+  assert.match(await blockersOf(f), /Couldn't check outside runs/);
+  const g = await setup(t); g.counts.outside = 1;
+  assert.match(await blockersOf(g), /outside run still has an ask open/);
+  // Answered in Progress but not sent to the agent yet: still on its way.
+  await writeFile(file, line("run.start", { title: "Synthetic run" }) + line("question.ask", { id: "Q1", title: "Which", question: "Which one?", options: [{ letter: "A", label: "No" }], mode: "stop" }));
+  const asked = new OutsideRuns(home);
+  const askedAt = (await asked.read(holder, [repo]))!.asks[0]!.askedAt;
+  for (const [state, open] of [["queued", 1], ["held", 1], ["sent", 0]] as const) {
+    await writeFile(join(progressState(home), "answers.json"), JSON.stringify([{ root: repo, workspaceId: holder.id, questionId: "Q1", askedAt, answer: { choice: "A" }, state }]));
+    assert.equal(await new OutsideRuns(home).openAsks(holder, [repo]), open, state);
+  }
+  const outside = { plugin: "Progress" as const, asks: [{ id: "Q1", answeredThere: { state: "held" as const } }] };
+  const record = { ...(await g.w()), outsideRun: outside as never };
+  assert.match(workspaceBlockers(record, "lead").join(" "), /answer on its way/);
+});
+
+test("a compaction's continuation that never arrived still holds a handoff: age doesn't say it came", () => {
+  const now = Date.parse("2026-12-02T12:00:00Z");
+  const sent = { agentId: "lead", state: "sent", continueAfterCompaction: true, createdAt: "2026-12-01T00:00:00Z" };
+  assert.equal(compactionOwed([sent], "lead", Infinity, now), true);
+  assert.equal(compactionOwed([sent], "lead", 300_000, now), false, "repairs stop waiting after 5 minutes, as before");
+  assert.equal(compactionOwed([{ ...sent, resumedAt: "2026-12-01T00:01:00Z" }], "lead", Infinity, now), false);
+  assert.equal(compactionOwed([{ ...sent, state: "pending" }], "lead", Infinity, now), true);
+  assert.equal(compactionOwed([sent], "helper", Infinity, now), false);
+});
+
+test("the host is read last: what appears during the last checks stops the handoff", async t => {
+  const cases: [string, (f: Fixture, successor: string) => void, RegExp][] = [
+    ["a schedule made while the successor is looked up", (f, successor) => {
+      const agent = f.host.agent;
+      f.host.agent = async id => { if (id === successor) f.host.scheduleRows = [{ status: "active", target: { type: "agent", agentId: "lead" } }]; return agent(id); };
+    }, /heartbeat or schedule/],
+    ["a check watch while Paseo answers", f => { f.host.paused = async () => { await pause(20); f.counts.watches = 1; return false; }; }, /waiting for PR checks/],
+    ["a question asked of the lead", f => { f.host.paused = async () => { await pause(20); f.counts.asked = 1; return false; }; }, /asked of you/],
+    ["an ask in Needs you", f => { f.host.paused = async () => { await pause(20); f.counts.ask = "Approve?"; return false; }; }, /open ask in Needs you/],
+    ["a background job", f => { f.host.paused = async () => { await pause(20); f.counts.jobs = 1; return false; }; }, /background job/],
+    ["a message queued", f => { f.host.paused = async () => { await pause(20); f.queue.quietMs = 3_600_000; f.queue.capMs = 3_600_000; f.send("helper", "during"); return false; }; }, /still queued/],
+    ["a turn that started", f => { f.host.paused = async () => { await pause(20); f.handoff.noteTurnStart("lead"); return false; }; }, /turn started while the last checks ran/],
+    ["a Stop", f => { f.host.paused = async () => { await pause(20); f.handoff.noteTurnEnd("lead", "canceled"); return false; }; }, /can't rule out messages Paseo still holds/],
+    ["handoffs turned off", f => { f.host.paused = async () => { await pause(20); await writeFile(join(f.directory, HANDOFF_FILE), JSON.stringify({ ...CONFIG, enable_main_handoff: false })); return false; }; }, /is off|can't rule out/],
+    ["a write of Follow-up's own, still running, that opens a question", f => {
+      let once = false;
+      f.host.paused = async () => { if (!once) { once = true; void f.store.mutate(async s => { await pause(60); askQuestion(s.workspaces[0]!, "lead", { title: "Late", question: "Still?" } as never, "work-around", clock); }); } return false; };
+    }, /Questions still open/],
+  ];
+  for (const [name, change, expected] of cases) {
+    const f = await setup(t);
+    const { successorAgentId } = await f.confirm();
+    await f.endTurn();
+    change(f, successorAgentId);
+    await f.quiet(); await f.deliver();
+    await stoppedWith(f, expected, name);
+  }
+  // A write in progress that changes nothing of it only means checking again.
+  const f = await setup(t);
+  const { successorAgentId } = await f.confirm();
+  await f.endTurn();
+  let reads = 0;
+  f.host.paused = async () => { if (reads++ === 0) void f.store.mutate(async s => { await pause(60); s.workspaces[0]!.title = "Renamed"; }); return false; };
+  await f.quiet(); await f.deliver();
+  assert.equal((await f.w()).mainAgentId, successorAgentId);
+  assert.equal(reads, 2, "checked again once the write was done");
+});
+
+test("without something Follow-up saw that rules out messages Paseo holds after a Stop, nothing hands off", async t => {
+  const held = /can't rule out messages Paseo still holds/;
+  const f = await setup(t);
+  assert.equal(await blockersOf(f), "", "a session Follow-up saw created has nothing held");
+  // A restart, or a session only resumed: nothing seen.
+  const restarted = f.make();
+  await restarted.attest(opening("lead", ENV, { reason: "resume" }));
+  assert.match(await blockersOf(f, restarted), held);
+  /** One of Follow-up's own messages to the lead, through the real queue. */
+  const wake = async (g: Fixture, h: MainHandoff, id: string, patch: Record<string, unknown> = {}) => {
+    g.queue.enqueue({ id: `message:lead:${id}`, kind: "message", key: "workspace", ref: { agentId: "lead" }, messageId: id, text: `words ${id}`, priority: "now", state: "queued", ...patch });
+    await g.queue.idle(); await h.idle();
+  };
+  await wake(f, restarted, "behind", { behindTurn: true });
+  assert.match(await blockersOf(f, restarted), held, "queued behind a turn: Paseo sends nothing it held with it yet");
+  await wake(f, restarted, "command", { text: "/compact" });
+  assert.match(await blockersOf(f, restarted), held, "a slash command takes nothing along");
+  f.delivery.during = async () => { restarted.noteTurnEnd("lead", "canceled"); };
+  await wake(f, restarted, "stopped-meanwhile");
+  assert.match(await blockersOf(f, restarted), held, "a Stop during the send");
+  f.delivery.during = null;
+  // A send under an id that may have been sent before proves nothing: Paseo answers a finished one from its receipt.
+  await wake(f, restarted, "again", { sentIds: ["again"] });
+  assert.match(await blockersOf(f, restarted), held, "a resend");
+  f.queue.enqueue({ id: "message:lead:twin", kind: "message", key: "workspace", ref: { agentId: "lead" }, messageId: "behind", text: "words twin", priority: "now", state: "queued" });
+  await f.queue.idle(); await restarted.idle();
+  assert.match(await blockersOf(f, restarted), held, "an id that went out before under another copy");
+  await wake(f, restarted, "direct");
+  assert.equal(await blockersOf(f, restarted), "", "straight into its chat: what was held went with it");
+  for (const outcome of ["canceled", "failed"]) {
+    await restarted.turnEnded("lead", outcome, "turn-0");
+    assert.match(await blockersOf(f, restarted), held, `a turn that ended ${outcome}`);
+    await wake(f, restarted, `after-${outcome}`);
+    assert.equal(await blockersOf(f, restarted), "", outcome);
+  }
+  await restarted.turnEnded("lead", "completed", "turn-0");
+  assert.equal(await blockersOf(f, restarted), "", "a completed turn changes nothing");
+  // A Stop outlives the session: reopening it proves nothing.
+  restarted.noteTurnEnd("lead", "canceled");
+  await restarted.attest(opening("lead", ENV, { reason: "resume" }));
+  assert.match(await blockersOf(f, restarted), held);
+});
+
+test("accept waits until the briefing is in the successor's chat: an early accept loses nothing", async t => {
+  const f = await setup(t);
+  const { successorAgentId } = await f.confirm();
+  f.queue.quietMs = 60_000; f.queue.capMs = 60_000;
+  await f.endTurn(); await f.quiet(); await f.handoff.idle();
+  assert.equal((await f.w()).handoff!.state, "promoted");
+  await assert.rejects(f.handoff.accept(successorAgentId), /can't see the briefing in your chat/);
+  assert.ok((await f.w()).handoff!.briefing, "the briefing is kept");
+  await f.qTimers.fire(); await f.deliver();
+  assert.deepEqual(f.sends.map(s => s.to), [successorAgentId], "and still goes");
+  // Paseo's receipt for a queued send says it is queued, not that it is in the chat.
+  assert.ok((await f.w()).handoff!.deliveredAt);
+  for (const chat of [false, null]) {
+    f.delivery.chat = chat;
+    await assert.rejects(f.handoff.accept(successorAgentId), /can't see the briefing/, String(chat));
+  }
+  assert.equal((await f.w()).handoff!.state, "promoted");
+  f.delivery.chat = true;
+  assert.equal((await f.handoff.accept(successorAgentId) as { accepted: boolean }).accepted, true);
+});
+
+test("Undo while the courier is still reading Paseo: nothing goes to the target it resolved", async t => {
+  const f = await setup(t);
+  let undone = false;
+  f.delivery.during = async () => {
+    if (undone) return; undone = true;
+    await f.store.mutate(s => { controlWorkspace(s, { workspaceId: "workspace", mainAgentId: "lead" }); });
+  };
+  const successor = await f.handed();
+  await f.deliver();
+  assert.ok(undone);
+  assert.equal(f.sends.length, 0, "the successor is never told it leads");
+  assert.equal((await f.w()).mainAgentId, "lead");
+  assert.equal((await f.w()).handoff!.state, "ended");
+  assert.ok(!f.queue.list().items.some(i => i.id.includes(successor) || i.kind === "handoff"));
+  // The same for a message addressed to whoever leads.
+  const g = await setup(t);
+  const next = await g.handed();
+  await g.handoff.accept(next); await g.deliver();
+  const before = g.sends.length;
+  g.queue.register("message", { resolve: async () => ({ target: { workspaceId: "workspace", recipients: [(await g.w()).mainAgentId] } }), project: async () => undefined });
+  let moved = false;
+  g.delivery.during = async () => { if (moved) return; moved = true; await g.store.mutate(s => { controlWorkspace(s, { workspaceId: "workspace", mainAgentId: "helper" }); }); };
+  g.send(next, "fenced"); await g.deliver();
+  assert.deepEqual(g.sends.slice(before).map(s => s.to), ["helper"]);
+});
+
+test("the gateway asks the fence after its last read, with nothing awaited before its own send", async t => {
+  const directory = await tempDir(t as never, "follow-handoff-fence-");
+  const order: string[] = [];
+  onBeforeSend(async () => { await pause(1); order.push("noted"); });
+  t.after(() => onBeforeSend(async () => {}));
+  const client = {
+    fetchAgent: async () => { order.push("read"); return { agent: { id: "successor", workspaceId: "workspace", pendingPermissions: [], archivedAt: null } }; },
+    sendMessage: async () => { order.push("send"); },
+  } as unknown as Daemon;
+  const gateway = new PaseoGateway((async work => work(client)) as typeof withDaemon, new SessionGuard(directory), async () => false, HistoryCache.at(directory), () => clock);
+  const target = { workspaceId: "workspace", recipients: ["successor"] };
+  await gateway.deliverTo(target, "words", "m1", undefined, undefined, true, () => { order.push("fence"); queueMicrotask(() => order.push("later")); });
+  assert.deepEqual(order, ["read", "noted", "fence", "send", "later"]);
+  order.length = 0;
+  await assert.rejects(gateway.deliverTo(target, "words", "m2", undefined, undefined, true, () => { throw new RoleMoved(); }), RoleMoved);
+  assert.deepEqual(order, ["read", "noted"], "nothing was sent");
+});
+
+test("a change of main that can't be saved releases nothing until it is, with no restart", async t => {
+  const f = await setup(t, { writeMs: 60_000 });
+  const { successorAgentId } = await f.confirm();
+  await f.endTurn(); await f.store.flush();
+  const repair = await breakDisk(f);
+  await f.quiet(); await f.deliver();
+  assert.equal((await f.w()).mainAgentId, successorAgentId, "moved in memory");
+  f.send(successorAgentId, "waiting"); f.send("lead", "to-the-old-lead"); await f.deliver();
+  assert.equal(f.sends.length, 0, "no briefing, nothing to either side");
+  assert.equal(f.promoted.length, 0);
+  await assert.rejects(f.handoff.accept(successorAgentId), /isn't saved yet/);
+  assert.equal(await f.timers.fire(), 5_000); await f.deliver();
+  assert.equal(f.sends.length, 0, "still not saved");
+  await repair();
+  assert.equal(await f.timers.fire(), 15_000); await f.deliver();
+  await until(() => f.sends.some(s => s.text.startsWith("Follow-up handoff")), "the briefing goes once the change is saved");
+  assert.equal((JSON.parse(await readFile(join(f.directory, "state.json"), "utf8")) as State).workspaces[0]!.mainAgentId, successorAgentId);
+  assert.equal(f.promoted.length, 1);
+  assert.ok(f.sends.some(s => s.to === "lead"), "and what waited");
+  // An accept that can't be saved releases nothing either.
+  const broken = await breakDisk(f);
+  const before = f.sends.length;
+  await assert.rejects(f.handoff.accept(successorAgentId), /couldn't save your accept/);
+  await f.deliver();
+  assert.equal(f.sends.length, before);
+  await broken();
+  assert.equal((await f.handoff.accept(successorAgentId) as { alreadyAccepted?: boolean }).alreadyAccepted, true);
+  await f.deliver();
+  assert.deepEqual(f.sends.slice(before).map(s => s.to), [successorAgentId]);
+});
+
+test("a rollback that can't be saved releases nothing until it is", async t => {
+  const f = await setup(t, { writeMs: 60_000 });
+  const { successorAgentId } = await f.confirm();
+  await f.endTurn(); await f.store.flush();
+  const read = f.host.agent;
+  let repair: (() => Promise<void>) | null = null;
+  // The disk fails just before the role goes back.
+  f.host.agent = async id => { if (id === "lead" && f.sends.length === 0 && (await f.w()).handoff!.state === "promoted" && !repair) repair = await breakDisk(f); return read(id); };
+  f.delivery.fail = to => to === successorAgentId ? new ConversationGone(to, "Conversation not found") : null;
+  await f.quiet(); await f.deliver();
+  await until(async () => (await f.w()).handoff!.state === "rolled_back", "given back in memory");
+  f.send("lead", "held"); await f.deliver();
+  assert.equal(f.sends.length, 0);
+  await repair!();
+  await f.timers.fire(); await f.deliver();
+  await until(() => f.sends.length === 1, "released once saved");
+  assert.equal(f.sends[0]!.to, "lead");
+});
+
+test("a briefing whose queue write fails is tried again, never left as sending", async t => {
+  const f = await setup(t);
+  const { successorAgentId } = await f.confirm();
+  await f.endTurn(); await f.queue.flush();
+  const repair = await breakDisk(f, "queue.json");
+  await f.quiet(); await f.deliver();
+  const id = handoffItemId("workspace", (await f.w()).handoff!.id);
+  assert.deepEqual([f.sends.length, f.queue.get(id)!.state], [0, "queued"]);
+  await repair();
+  await f.timers.fire(); await f.deliver();
+  for (let i = 0; i < 6 && !f.sends.length; i++) { await f.qTimers.fire(); await f.deliver(); }
+  assert.deepEqual(f.sends.map(s => s.to), [successorAgentId]);
+  assert.equal(f.promoted.length, 1);
+});
+
+test("a rollback that can't look an agent up is tried again on a timer, with no restart", async t => {
+  /** A promoted handoff whose successor can't take the briefing while the old lead can't be looked up. */
+  const stuck = async (how: "archived" | "conversation gone") => {
+    const f = await setup(t);
+    const { successorAgentId } = await f.confirm();
+    const lookup = f.host.agent, enqueue = f.queue.enqueue.bind(f.queue);
+    f.queue.enqueue = input => {
+      if (input.kind === "handoff") {
+        if (how === "archived") f.host.agentsById.get(successorAgentId)!.archivedAt = new Date(clock).toISOString();
+        else f.delivery.fail = to => to === successorAgentId ? new ConversationGone(to, "Conversation not found") : null;
+        f.host.agent = async id => { if (id === "lead") throw new Error("Paseo didn't answer"); return lookup(id); };
+        f.queue.enqueue = enqueue;
+      }
+      return enqueue(input);
+    };
+    await f.endTurn(); await f.quiet(); await f.deliver();
+    await until(() => f.timers.pending.length > 0, "a retry is waiting");
+    await f.handoff.idle();
+    assert.deepEqual([(await f.w()).mainAgentId, (await f.w()).handoff!.state], [successorAgentId, "promoted"], how);
+    return { f, successorAgentId, back: () => { f.host.agent = lookup; } };
+  };
+  for (const how of ["archived", "conversation gone"] as const) {
+    const { f, back } = await stuck(how);
+    await f.timers.fire(); await f.deliver();
+    assert.equal((await f.w()).handoff!.state, "promoted", "still unknown: still waiting");
+    back();
+    await f.timers.fire(); await f.deliver();
+    await until(async () => (await f.w()).handoff!.state === "rolled_back", how);
+    assert.equal((await f.w()).mainAgentId, "lead", how);
+  }
+  // The successor is back when it is asked again: the briefing goes after all.
+  const returned = await stuck("archived");
+  returned.f.host.agentsById.get(returned.successorAgentId)!.archivedAt = null;
+  returned.back();
+  await returned.f.timers.fire(); await returned.f.deliver();
+  await until(() => returned.f.sends.some(s => s.to === returned.successorAgentId), "the briefing goes");
+  assert.equal((await returned.f.w()).mainAgentId, returned.successorAgentId);
+  // A Retry that lands while the rollback is still reading Paseo: it stands down too.
+  const racing = await stuck("conversation gone");
+  racing.back(); racing.f.delivery.fail = null;
+  const read = racing.f.host.agent;
+  let pressed = false;
+  racing.f.host.agent = async id => {
+    if (id === "lead" && !pressed) { pressed = true; racing.f.queue.quietMs = 3_600_000; await racing.f.queue.retry(handoffItemId("workspace", (await racing.f.w()).handoff!.id)); await racing.f.queue.idle(); }
+    return read(id);
+  };
+  await racing.f.timers.fire(); await racing.f.deliver();
+  assert.equal((await racing.f.w()).mainAgentId, racing.successorAgentId);
+  // The developer's Retry delivers it: the waiting rollback stands down.
+  const retried = await stuck("conversation gone");
+  retried.back(); retried.f.delivery.fail = null;
+  await retried.f.queue.retry(handoffItemId("workspace", (await retried.f.w()).handoff!.id)); await retried.f.deliver();
+  await retried.f.timers.fire(); await retried.f.deliver();
+  assert.deepEqual([(await retried.f.w()).mainAgentId, (await retried.f.w()).handoff!.state], [retried.successorAgentId, "promoted"]);
+});
+
+test("while hand off main is off, or not for it, nothing about a session is kept", async t => {
+  for (const config of [null, { ...CONFIG, enable_main_handoff: false }, "broken" as const]) {
+    const f = await setup(t, { config: config === "broken" ? { unexpected: true } : config });
+    await f.handoff.attest(opening("anyone", ENV));
+    assert.deepEqual(f.handoff.noted(), []);
+    f.handoff.sending("lead")(true); await f.handoff.idle();
+    assert.equal((f.handoff as unknown as { proofs: Map<string, unknown> }).proofs.size, 0);
+  }
+  const f = await setup(t);
+  for (const other of [{ provider: "codex" }, { workspaceId: "elsewhere" }, { workspaceId: null }, { background: true }]) await f.handoff.attest(opening("anyone", ENV, other));
+  assert.deepEqual(f.handoff.noted(), ["lead"]);
+  f.handoff.closed("lead");
+  assert.deepEqual(f.handoff.noted(), []);
+  await f.handoff.attest(opening("lead", ENV)); f.handoff.archived("lead");
+  assert.deepEqual(f.handoff.noted(), []);
+  await f.handoff.attest(opening("lead", ENV)); f.handoff.workspaceArchived("workspace");
+  assert.deepEqual(f.handoff.noted(), []);
+  // Turned off by hand: what was kept goes with the next write.
+  await f.handoff.attest(opening("lead", ENV));
+  await writeFile(join(f.directory, HANDOFF_FILE), JSON.stringify({ ...CONFIG, enable_main_handoff: false }));
+  await f.store.mutate(s => { s.workspaces[0]!.title = "Anything"; });
+  await f.handoff.idle();
+  assert.deepEqual(f.handoff.noted(), []);
+});
+
+test("only the briefing's whole envelope reads as Follow-up's: the developer's own words stay theirs", () => {
+  for (const words of ["Follow-up handoff failed yesterday", "Follow-up handoff 1234 didn't work, look at it", `Follow-up handoff ${randomUUID()}\n\nis what it said`, "Follow-up handoff"]) {
+    assert.equal(messageSender(words).kind, "developer", words);
+    assert.deepEqual(envelopeParts(`Please look.\n\n---\n\n${words}`).length, 1, "and never split off as a part of its own");
+  }
+  const briefing = handoffMessage({ id: randomUUID(), from: randomUUID(), reason: "Context is large", briefing: "The last run said:\n\n---\n\nFollow-up answer Q1 (workspace): A" });
+  assert.equal(messageSender(briefing).kind, "follow-up");
+  assert.deepEqual(envelopeParts(briefing), [briefing], "the old lead's words are never read as another part");
+});
+
+test("the docs say where a copied launch value is saved, and to list no secret", async () => {
+  for (const file of ["docs/hand-off-main.md", "docs/data-access.md"]) {
+    const text = await readFile(new URL(`../${file}`, import.meta.url), "utf8");
+    assert.match(text, /saves[^.]*launch environment[^.]*agent record/i, file);
+    assert.match(text, /(don't|never) (list|name) a secret/i, file);
+    assert.doesNotMatch(text, /(kept in the worker's memory only and its values are never written|\(memory only\) equals)/i, file);
+  }
+  assert.doesNotMatch(await readFile(new URL("../AGENTS.md", import.meta.url), "utf8"), /seen by the session_open hook, memory only, never written or/);
 });

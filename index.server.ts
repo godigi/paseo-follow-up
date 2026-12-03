@@ -68,6 +68,7 @@ import * as agentText from "./shared/agent-text.mjs";
 import { excludeStack } from "./server/exclusions";
 import { applyDiscovery, mainWorkDue, markMainWork } from "./server/discovery";
 import { MainHandoff } from "./server/handoff";
+import { overseerAgent } from "./server/handoff-files";
 import { handoffTools } from "./server/handoff-tools";
 import { pendingCandidate } from "./shared/handoff";
 import { lifecycleOnly, recoveryBatch } from "./shared/follow-up";
@@ -442,7 +443,7 @@ export default function contribute(server: PluginServerContext) {
   // Pasted images (every-agent-field-takes-images): files under images/, refs on the queue item and the dispatch record.
   const imageStore = new ImageStore(directory);
   trustHarnessImageProviders(directory);
-  const queue = new MessageQueue(directory, { deliverTo: (target, text, messageId, by, images, queued) => gateway.deliverTo(target, text, messageId, by, images, queued), arrived: (agentId, messageId, since, marker) => gateway.arrivedMessage(agentId, messageId, since, marker), probe: () => gateway.probe() }, { health: writeHealth, images: imageStore });
+  const queue = new MessageQueue(directory, { deliverTo: (target, text, messageId, by, images, queued, fence) => gateway.deliverTo(target, text, messageId, by, images, queued, fence), arrived: (agentId, messageId, since, marker) => gateway.arrivedMessage(agentId, messageId, since, marker), probe: () => gateway.probe() }, { health: writeHealth, images: imageStore });
   engine.attachQueue(queue);
   checkWatches.attachQueue(queue);
   scheduledTasks.attachQueue(queue);
@@ -452,12 +453,13 @@ export default function contribute(server: PluginServerContext) {
   const mainHandoff = new MainHandoff({
     directory, paseoHome, store, host: gateway.handoffHost(),
     facts: {
-      watches: async agentId => (await checkWatches.list(agentId)).length,
-      asked: async agentId => (await contextRequests.list()).filter(r => r.state === "asking" && r.askedOf === agentId).length,
-      inboxAsk: agentId => inbox.openAsk(agentId),
-      runningJobs: agentId => wait.jobs.running(agentId),
+      watches: agentId => checkWatches.counter(agentId),
+      asked: agentId => contextRequests.owedCounter(agentId),
+      inboxAsk: agentId => inbox.askReader(agentId),
+      runningJobs: async agentId => () => wait.jobs.running(agentId),
+      outsideAsks: async (w, cwd) => { const open = await outsideRuns.openAsks(w, [...new Set([cwd, ...gateway.workspaceCwds.get(w.id) ?? []])]); return () => open; },
     },
-    overseerAgentId: async () => overseer ? (await overseer.state()).agentId ?? null : null,
+    overseerAgentId: () => overseerAgent(directory),
     promoted: async (workspaceId, from) => {
       await inbox.handedOn(from);
       feeds.workspaces(); feeds.inbox();
@@ -721,7 +723,7 @@ export default function contribute(server: PluginServerContext) {
     // a send a reload cut off is read back from the agent's chat before it goes again, and everything due goes now.
     await queue.load();
     // An unmoved handoff stops (nothing watched the old lead meanwhile); a briefing the queue lost is checked and re-sent.
-    await mainHandoff.recover().catch(error => console.warn(`[follow-up] couldn't recover a handoff: ${error instanceof Error ? error.message : String(error)}`));
+    await mainHandoff.recover().catch(() => console.warn("[follow-up] couldn't recover a handoff"));
     await engine.adoptAnswers().catch(error => console.warn(`[follow-up] couldn't move answers onto the queue: ${error instanceof Error ? error.message : String(error)}`));
     await engine.adoptBatches().catch(error => console.warn(`[follow-up] couldn't move batches onto the queue: ${error instanceof Error ? error.message : String(error)}`));
     await inbox.adoptOutbox().catch(error => console.warn(`[follow-up] couldn't move the answer outbox onto the queue: ${error instanceof Error ? error.message : String(error)}`));
@@ -2554,9 +2556,13 @@ export default function contribute(server: PluginServerContext) {
       for (const id of new Set([...lifted, ...(woken ? [woken] : []), ...(reopened ? [reopened] : [])])) void engine.nudge(id);
     }),
     server.on("agent.turn_ended", async (event, { paseo }) => { seen(paseo); inboxHook(() => inbox.turnEnded(event.agent, event.outcome, event.turnId)); }),
-    // Hand off main: the role moves only after the turn that asked ends and the old lead stays idle.
-    server.on("agent.turn_started", async event => { await ready; if (!stopped && !loadError) await mainHandoff.turnStarted(event.agent.id, event.turnId ?? null); }),
-    server.on("agent.turn_ended", async event => { await ready; if (!stopped && !loadError) await mainHandoff.turnEnded(event.agent.id, event.outcome.kind, event.turnId ?? null); }),
+    // Hand off main: the role moves only after the turn that asked ends and the old lead stays idle. What a turn means
+    // for a handoff being checked, or for messages Paseo may hold after a Stop, is noted before anything is awaited.
+    server.on("agent.turn_started", async event => { mainHandoff.noteTurnStart(event.agent.id); await ready; if (!stopped && !loadError) await mainHandoff.turnStarted(event.agent.id, event.turnId ?? null); }),
+    server.on("agent.turn_ended", async event => { mainHandoff.noteTurnEnd(event.agent.id, event.outcome.kind); await ready; if (!stopped && !loadError) await mainHandoff.turnEnded(event.agent.id, event.outcome.kind, event.turnId ?? null); }),
+    server.on("agent.closed", async event => mainHandoff.closed(event.agent.id)),
+    server.on("agent.archived", async event => mainHandoff.archived(event.agent.id)),
+    server.on("workspace.archived", async event => mainHandoff.workspaceArchived(event.workspace.id)),
     server.on("agent.permission_requested", async (event, { paseo }) => { seen(paseo); inboxHook(async () => { await inbox.permissionRequested(event.agent, event.request); await writeBriefState(); }); }),
     server.on("agent.permission_resolved", async (event, { paseo }) => { seen(paseo); inboxHook(async () => { await inbox.permissionResolved(event.agent, event.requestId); await writeBriefState(); }); }),
     server.on("agent.closed", async event => inboxHook(() => inbox.closed(event.agent))),
@@ -2567,8 +2573,9 @@ export default function contribute(server: PluginServerContext) {
     server.on("workspace.archived", async event => inboxHook(() => inbox.workspaceArchived(event.workspace.id))),
     // Follow-up's own tools first, then Wait's on top (every interactive Claude session, tracked or not).
     server.before("agent.session_open", withWait(async ({ request }, { paseo }) => {
-      // Hand off main copies this exactly, so it is noted as Paseo gave it, before Follow-up adds anything. Memory only.
-      if (request.purpose === "interactive") handoff?.attest(request.agentId, request.env);
+      // Hand off main copies this exactly, so it is noted as Paseo gave it, before Follow-up adds anything. Only while
+      // it is on for this Claude session's workspace; kept in memory.
+      if (request.purpose === "interactive") await handoff?.attest(request).catch(() => console.warn("[follow-up] hand off main: couldn't note a session"));
       await ready;
       if (loadError || stopped || request.purpose !== "interactive") return request;
       // A background agent gets no Follow-up treatment, except Follow-up's own recovery agent: exempt by Follow-up's

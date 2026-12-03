@@ -1,8 +1,16 @@
 import { readFile, stat } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { HANDOFF_FILE, agentRecordSchema, handoffConfigSchema, type AgentRecord, type HandoffConfig } from "../shared/handoff";
+import { overseerStateSchema } from "../shared/overseer";
 import { agentRecordPath } from "./recovery-config";
+
+/**
+ * Hand off main's own words for why it won't, or couldn't. Only these ever reach a caller, a log or the record: a
+ * host's or a library's error text can quote what it was given, launch environment values included.
+ */
+export class Refusal extends Error { constructor(message: string) { super(message); this.name = "Refusal"; } }
 
 /**
  * Every file Hand off main reads. Follow-up's own are handoff.json (the developer's settings) and the session-timer
@@ -16,18 +24,34 @@ const absent = (error: unknown) => (error as NodeJS.ErrnoException).code === "EN
 async function read<T>(path: string, schema: z.ZodType<T>, missing: T, what: string): Promise<T> {
   let text: string;
   try { text = await readFile(path, "utf8"); }
-  catch (error) { if (absent(error)) return missing; throw new Error(`${what} couldn't be read`); }
+  catch (error) { if (absent(error)) return missing; throw new Refusal(`${what} couldn't be read`); }
+  return parse(text, schema, what);
+}
+function parse<T>(text: string, schema: z.ZodType<T>, what: string): T {
   let value: unknown;
-  try { value = JSON.parse(text); } catch { throw new Error(`${what} isn't valid JSON`); }
+  try { value = JSON.parse(text); } catch { throw new Refusal(`${what} isn't valid JSON`); }
   const parsed = schema.safeParse(value);
-  if (!parsed.success) throw new Error(`${what} has a shape this version doesn't know`);
+  if (!parsed.success) throw new Refusal(`${what} has a shape this version doesn't know`);
   return parsed.data;
 }
 
 /** The developer's settings. No file, or one that can't be read or understood: off. */
 export async function readHandoffConfig(directory: string): Promise<{ config: HandoffConfig | null; problem: string | null }> {
   try { return { config: await read<HandoffConfig | null>(join(directory, HANDOFF_FILE), handoffConfigSchema, null, HANDOFF_FILE), problem: null }; }
-  catch (error) { return { config: null, problem: (error as Error).message }; }
+  catch (error) { return { config: null, problem: error instanceof Refusal ? error.message : `${HANDOFF_FILE} couldn't be read` }; }
+}
+
+/** The same read with no await, for the check made right before the role moves: whether this workspace is still allowed. */
+export function handoffAllowedNow(directory: string, workspaceId: string): boolean {
+  try {
+    const config = parse(readFileSync(join(directory, HANDOFF_FILE), "utf8"), handoffConfigSchema, HANDOFF_FILE);
+    return config.enable_main_handoff && config.workspaces.includes(workspaceId);
+  } catch { return false; }
+}
+
+/** The Overseer's agent id, or null when there is no Overseer. Unlike Overseer.state(), an unreadable file throws. */
+export async function overseerAgent(directory: string): Promise<string | null> {
+  return (await read(join(directory, "overseer.json"), overseerStateSchema.nullable(), null, "the Overseer's record"))?.agentId ?? null;
 }
 
 /** The agent's saved record, or null when it is missing, unreadable or has a key this version doesn't know. */
@@ -57,18 +81,18 @@ const cronRecordSchema = z.object({ at: z.number(), count: z.number().int().nonn
  * them (server/agent-hook.mjs). Null: the hook hasn't reported for this agent; a null field: Claude didn't say.
  */
 export async function sessionTimers(directory: string, agentId: string): Promise<z.infer<typeof cronRecordSchema> | null> {
-  if (!/^[\w-]+$/.test(agentId)) throw new Error("Unsupported agent identity");
+  if (!/^[\w-]+$/.test(agentId)) throw new Refusal("Unsupported agent identity");
   return read(join(directory, "hook-state", cronRecordName(agentId)), cronRecordSchema.nullable(), null, "the session timer record");
 }
 
 /** Claude's durable crons for a folder (.claude/scheduled_tasks.json) fire in whichever session of it is open. */
 export async function durableTimers(cwd: string): Promise<boolean> {
   const path = join(cwd, ".claude", "scheduled_tasks.json");
-  const info = await stat(path).catch(error => { if (absent(error)) return null; throw new Error("the folder's scheduled tasks couldn't be read"); });
+  const info = await stat(path).catch(error => { if (absent(error)) return null; throw new Refusal("the folder's scheduled tasks couldn't be read"); });
   if (!info) return false;
   const value = await read<unknown>(path, z.unknown(), null, "the folder's scheduled tasks");
   if (Array.isArray(value)) return value.length > 0;
   const tasks = (value as { tasks?: unknown } | null)?.tasks;
   if (Array.isArray(tasks)) return tasks.length > 0;
-  throw new Error("the folder's scheduled tasks have a shape this version doesn't know");
+  throw new Refusal("the folder's scheduled tasks have a shape this version doesn't know");
 }

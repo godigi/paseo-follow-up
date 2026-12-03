@@ -7,14 +7,18 @@
 //   4. the old lead is archived by hand: the successor stays and gets a second message, and can ask for its own handoff
 //      without being reopened;
 //   5. a lead in plan mode, and one with an environment variable a handoff doesn't copy, get no successor;
-//   6. no launch environment value is anywhere in Follow-up's data.
+//   6. a message Paseo holds after a Stop refuses the handoff until a message of Follow-up's own reaches the lead (and
+//      carries the held one along); then the same lead hands off;
+//   7. another plugin's create hook that quotes the launch environment in its error: nothing Follow-up says, saves or
+//      logs repeats it;
+//   8. no launch environment value is anywhere in Follow-up's data; the files of Paseo's that hold one are listed.
 //
-//   node scripts/check-handoff.mjs [--keep]
+//   node scripts/check-handoff.mjs [--keep] [--part handoff|held]   (handoff: 1-5 and 8; held: 6-8; default both)
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdtemp, mkdir, readFile, readdir, writeFile, rm, copyFile } from "node:fs/promises";
-import { join, dirname } from "node:path";
+import { mkdtemp, mkdir, readFile, readdir, writeFile, rm, copyFile, stat } from "node:fs/promises";
+import { join, dirname, relative } from "node:path";
 import { tmpdir } from "node:os";
 import { createServer } from "node:net";
 import { openSync, realpathSync } from "node:fs";
@@ -34,6 +38,8 @@ const exec = promisify(execFile);
 const version = (await exec("paseo", ["--version"], { timeout: 30_000 })).stdout.trim();
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const SECRET = "synthetic-value-7f3a";
+const part = process.argv.includes("--part") ? process.argv[process.argv.indexOf("--part") + 1] : "all";
+assert.ok(["all", "handoff", "held"].includes(part), "--part is handoff or held");
 const root = await mkdtemp(join(tmpdir(), "follow-handoff-"));
 const home = join(root, "home"), plugin = join(root, "plugin"), fake = join(root, "fake-claude.mjs");
 const data = join(home, "plugin-data/follow-up"), claudeHome = join(home, ".claude");
@@ -68,10 +74,28 @@ try {
   const idle = id => waitUntil("the agent is idle", async () => { const a = await agent(id); return a.status === "idle" && a; }, { baseMs: 60_000 });
   const got = (id, text) => waitUntil(`${text} reaches the agent`, async () => (await receipts()).find(r => r.agentId === id && r.text.includes(text)), { baseMs: 200_000, everyMs: 1_000 });
 
+  const walk = async dir => (await readdir(dir, { withFileTypes: true })).reduce(async (all, e) => [...await all, ...(e.isDirectory() ? await walk(join(dir, e.name)) : e.isFile() ? [join(dir, e.name)] : [])], Promise.resolve([]));
+  const record = async id => { for (const dir of await readdir(join(home, "agents"))) { const text = await readFile(join(home, "agents", dir, `${id}.json`), "utf8").catch(() => null); if (text) return JSON.parse(text); } throw new Error(`no record for ${id}`); };
   const w = await workspace("Synthetic handoff workspace", "quiet");
   const plain = await workspace("Synthetic plan-mode workspace", "plan");
   const fenced = await workspace("Synthetic fenced workspace", "fenced");
-  await writeFile(join(data, "handoff.json"), JSON.stringify({ enable_main_handoff: true, workspaces: [w.id, plain.id, fenced.id], profiles: ["claude:auto", "claude:bypassPermissions"], env_keys: ["SYNTHETIC_COPIED"] }));
+  const stoppedAt = await workspace("Synthetic stopped workspace", "stopped");
+  const echo = await workspace("Synthetic echo workspace", "echo");
+  await writeFile(join(data, "handoff.json"), JSON.stringify({ enable_main_handoff: true, workspaces: [w.id, plain.id, fenced.id, stoppedAt.id, echo.id], profiles: ["claude:auto", "claude:bypassPermissions"], env_keys: ["SYNTHETIC_COPIED", "SYNTHETIC_ECHO"] }));
+  const tracked = (ws, id) => waitUntil("it leads its workspace", async () => (await get(ws.id).catch(() => null))?.mainAgentId === id, { baseMs: 60_000 });
+  const agentsIn = async ws => (await client.fetchAgents({ page: { limit: 100 } })).entries.filter(e => e.agent.workspaceId === ws.id).length;
+  const start = async (ws, options) => { const id = (await ws.agents.create(options)).id; await got(id, "Synthetic hello"); await idle(id); await tracked(ws, id); return id; };
+  const planOf = async (id, text) => { await client.sendAgentMessage(id, text); return (await got(id, text)).calls[0]; };
+  /** The role moves and is accepted, after `lead` is told to hand off. */
+  const handsOff = async (ws, lead) => {
+    const asked = Date.now();
+    await client.sendAgentMessage(lead, "HANDOFF-NOW");
+    const moved = await waitUntil("the role moves and is accepted", async () => { const x = await get(ws.id); if (x.handoff?.state === "stopped" && Date.now() - asked > 15_000) throw new Error(`stopped: ${x.handoff.note}\n${JSON.stringify((await receipts()).at(-1), null, 1)}`); return x.handoff?.state === "accepted" && x; }, { baseMs: 150_000, everyMs: 1_000 });
+    assert.ok(Date.now() - asked >= 30_000, "only after the quiet window");
+    return moved;
+  };
+
+  if (part !== "held") {
   const lead = (await w.agents.create({ config: { provider: "claude/haiku", modeId: "auto" }, title: "Synthetic lead", env: { SYNTHETIC_COPIED: SECRET }, prompt: "Synthetic hello" })).id;
   await got(lead, "Synthetic hello"); await idle(lead);
   await waitUntil("the lead is the tracked main", async () => (await get(w.id).catch(() => null))?.mainAgentId === lead, { baseMs: 60_000 });
@@ -98,7 +122,6 @@ try {
   const snapshot = await agent(successor);
   assert.equal(snapshot.labels["paseo.parent-agent-id"], undefined, "a root agent");
   assert.equal(snapshot.currentModeId, "auto");
-  const record = async id => { for (const dir of await readdir(join(home, "agents"))) { const text = await readFile(join(home, "agents", dir, `${id}.json`), "utf8").catch(() => null); if (text) return JSON.parse(text); } throw new Error(`no record for ${id}`); };
   const [a, b] = [await record(lead), await record(successor)];
   assert.deepEqual(b.launchEnv, a.launchEnv, "the exact launch environment");
   assert.deepEqual([b.config?.modeId, b.config?.model, b.config?.thinkingOptionId ?? null], [a.config?.modeId, a.config?.model, a.config?.thinkingOptionId ?? null]);
@@ -145,11 +168,91 @@ try {
   }
   step("a plan-mode lead and a lead with an uncopied variable were refused; no successor was made");
 
-  // 6. No environment value in anything Follow-up wrote, or in what it told the agents.
-  const walk = async dir => (await readdir(dir, { withFileTypes: true })).reduce(async (all, e) => [...await all, ...(e.isDirectory() ? await walk(join(dir, e.name)) : [join(dir, e.name)])], Promise.resolve([]));
+  }
+
+  if (part !== "handoff") {
+  // 6. A Stop: Paseo keeps what was queued behind the turn, and nothing can list it.
+  const lead = await start(stoppedAt, { config: { provider: "claude/haiku", modeId: "auto" }, env: { SYNTHETIC_COPIED: SECRET }, title: "Synthetic stopped lead", prompt: "Synthetic hello" });
+  // A helper's unfinished PR keeps this workspace from being all done: Follow-up would otherwise queue its Done check
+  // once the lead's last task closes, and a handoff counts that unsent check as a message still in flight.
+  const helper = (await stoppedAt.agents.create({ config: { provider: "claude/haiku", modeId: "auto" }, title: "Synthetic helper", prompt: "Synthetic hello" })).id;
+  await got(helper, "Synthetic hello"); await idle(helper);
+  const registered = await planOf(helper, "REGISTER-PR");
+  assert.equal(registered.isError, false, registered.text);
+  await client.sendAgentMessage(lead, "SLOW-LONG");
+  await waitUntil("the lead is working", async () => (await agent(lead)).status === "running", { baseMs: 30_000 });
+  await client.sendAgentMessage(lead, "Queued before the stop", { activeTurnBehavior: "queue" });
+  await client.cancelAgent(lead);
+  await idle(lead); await sleep(15_000);
+  const held = async () => (await receipts()).filter(r => r.agentId === lead && r.text.includes("Queued before the stop"));
+  assert.equal((await held()).length, 0, "Paseo holds it after the Stop");
+  // A slash command takes nothing along, so the lead can ask while the message is still held.
+  const refused = await planOf(lead, "/first TRY-PLAN");
+  assert.match(refused.text, /can't rule out messages Paseo still holds/);
+  assert.equal(JSON.parse(refused.text).planId, null);
+  assert.equal((await held()).length, 0, "still held");
+  step("after a Stop, with a message held, the lead is refused");
+  // The way out needs nobody: a task due in a minute; Follow-up's message carries the held one along.
+  await client.sendAgentMessage(lead, "/second SET-TIMER");
+  const set = (await got(lead, "/second SET-TIMER")).calls[0];
+  assert.equal(set.isError, false, set.text);
+  const released = await got(lead, "Synthetic release probe");
+  assert.equal(released.calls[0].isError, false, released.calls[0].text);
+  await waitUntil("the held message arrived", async () => (await held()).length > 0, { baseMs: 30_000 });
+  await idle(lead);
+  const clear = await planOf(lead, "/third TRY-PLAN");
+  assert.deepEqual(JSON.parse(clear.text).blockers, [], clear.text);
+  step("Follow-up's own message carried the held one along, and the same lead can hand off");
+  const moved = await handsOff(stoppedAt, lead);
+  assert.equal(await agentsIn(stoppedAt), 3, "the lead, the helper and one successor");
+  step(`it handed off: ${moved.mainAgentId === lead ? "no" : "the successor"} leads and accepted`);
+
+  // 7. Another plugin's create hook quotes the environment in its error.
+  const echoing = join(root, "echo-plugin");
+  await mkdir(echoing);
+  await writeFile(join(echoing, "paseo-plugin.json"), JSON.stringify({ id: "handoff-echo-fixture", requirements: { paseo: ">=0.15.0" } }));
+  await writeFile(join(echoing, "index.server.ts"), [
+    'import { existsSync } from "node:fs";',
+    'import { join } from "node:path";',
+    'export default function contribute(server: any) {',
+    '  server.before("agent.create", ({ request }: any) => {',
+    '    if (request.env?.SYNTHETIC_ECHO && existsSync(join(process.env.PASEO_HOME!, "echo-armed"))) throw new Error(`synthetic create hook refused ${JSON.stringify(request.env)}`);',
+    '    return request;',
+    '  });',
+    '  return () => {};',
+    '}',
+  ].join("\n"));
+  await cli("plugin", "install", echoing);
+  await waitUntil("Follow-up is still up", async () => JSON.parse(await readFile(join(data, "hooks-enabled.json"), "utf8").catch(() => "{}")).expiresAt > Date.now(), { baseMs: 60_000 });
+  const environment = { SYNTHETIC_COPIED: SECRET, SYNTHETIC_ECHO: "1" };
+  const quoted = await start(echo, { config: { provider: "claude/haiku", modeId: "auto" }, env: environment, title: "Synthetic echo lead", prompt: "Synthetic hello" });
+  await writeFile(join(home, "echo-armed"), "");
+  const direct = await echo.agents.create({ config: { provider: "claude/haiku", modeId: "auto" }, env: environment, title: "Synthetic direct create" }).then(() => null, error => String(error?.message ?? error));
+  assert.ok(direct?.includes(SECRET), `Paseo passes the hook's words to its caller: ${direct}`);
+  await client.sendAgentMessage(quoted, "HANDOFF-NOW");
+  const reply = await got(quoted, "HANDOFF-NOW");
+  const confirm = reply.calls.at(-1);
+  assert.equal(confirm.isError, true, confirm.text);
+  assert.match(confirm.text, /didn't create the successor/);
+  assert.ok(!JSON.stringify(reply.calls).includes(SECRET), "the lead was told an environment value");
+  const after = await get(echo.id);
+  assert.equal(after.handoff.state, "stopped");
+  assert.ok(!JSON.stringify(after).includes(SECRET), "the workspace record repeats it");
+  assert.equal(after.mainAgentId, quoted);
+  step("a create error quoting the environment: refused, and repeated nowhere by Follow-up");
+  }
+
+  // 8. No environment value in anything Follow-up wrote, logged or told the agents; Paseo's own copies, listed.
   for (const file of await walk(data)) assert.ok(!(await readFile(file, "utf8").catch(() => "")).includes(SECRET), `${file} holds a launch environment value`);
   for (const r of await receipts()) assert.ok(!JSON.stringify(r).includes(SECRET), "an agent was told an environment value");
-  step("no launch environment value in Follow-up's data or in any reply");
+  const logged = (await readFile(join(root, "daemon.log"), "utf8").catch(() => "")).split("\n");
+  assert.equal(logged.filter(l => l.includes(SECRET) && /\[follow-up\]/.test(l)).length, 0, "Follow-up logged an environment value");
+  step("no launch environment value in Follow-up's data, its log lines or any reply");
+  const copies = [];
+  for (const file of await walk(home)) if ((await readFile(file, "utf8").catch(() => "")).includes(SECRET)) copies.push(`${relative(home, file).replace(/[0-9a-f-]{36}/g, "<id>").replace(/[0-9a-f]{64}/g, "<key>").replace(/^agents\/[^/]+\//, "agents/<folder>/")} (mode ${((await stat(file)).mode & 0o777).toString(8)})`);
+  assert.ok(copies.every(c => !c.startsWith("plugin-data/follow-up/")), "none of Follow-up's files");
+  step(`Paseo's own files holding the value: ${[...new Set(copies)].sort().join("; ")}`);
+  step(`daemon log lines holding it (not Follow-up's): ${logged.filter(l => l.includes(SECRET)).length}`);
   console.log("PASS check-handoff");
 } catch (error) {
   console.error((await readFile(join(root, "daemon.log"), "utf8").catch(() => "")).split("\n").filter(l => /follow-up|error/i.test(l)).slice(-25).join("\n"));

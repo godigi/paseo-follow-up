@@ -108,6 +108,8 @@ export class InboxStore {
     return next;
   }
   async snapshot(): Promise<InboxState> { await this.tail; return this.load(); }
+  /** The state as it is this instant, without waiting for anything; null before anything was read or saved. */
+  peek(): InboxState | null { return this.unsaved ?? this.saved; }
   /**
    * lastSeen alone, without copying the inbox: the worker's tick sets it every few seconds, and a full mutate copied,
    * validated and stringified the whole inbox each time (2026-11-12: 60 MB of the idle worker's garbage in 2 min). It
@@ -1087,10 +1089,16 @@ export class Inbox {
    * ones too), read from the inbox's own record: the list's cached agent directory may not have the agent yet, and an
    * inbox that is off lists nothing.
    */
-  async openAsk(agentId: string): Promise<string | null> {
-    if (this.pending.has(agentId)) return "a permission prompt";
-    const entry = (await this.store.snapshot()).entries[agentId];
-    return entry && briefAsks(entry.brief, entry) ? entry.brief.ask : null;
+  async openAsk(agentId: string): Promise<string | null> { return (await this.askReader(agentId))(); }
+  /** openAsk, read again synchronously as often as wanted; building it throws when inbox.json can't be read. */
+  async askReader(agentId: string): Promise<() => string | null> {
+    const loaded = await this.store.snapshot();
+    return () => {
+      if (this.pending.has(agentId)) return "a permission prompt";
+      // Nothing saved yet (no inbox.json): what was loaded, empty, still holds.
+      const entry = (this.store.peek() ?? loaded).entries[agentId];
+      return entry && briefAsks(entry.brief, entry) ? entry.brief.ask : null;
+    };
   }
 
   /**

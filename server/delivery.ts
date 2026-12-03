@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 export class DeliveryDeferred extends Error {}
+/** The main role moved after a queued message was resolved: nothing was sent, and it is resolved again. */
+export class RoleMoved extends DeliveryDeferred { constructor() { super("the main agent changed; checking who it goes to"); this.name = "RoleMoved"; } }
 
 /** The provider no longer has the agent's conversation: every send fails, so Follow-up stops sending to it. */
 export class ConversationGone extends Error { constructor(readonly agentId: string, reason: string) { super(reason); this.name = "ConversationGone"; } }

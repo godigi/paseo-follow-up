@@ -92,6 +92,22 @@ export class OutsideRuns {
     this.composed.set(w.id, { base: found.run, answers, run });
     return run;
   }
+  /**
+   * The run's asks whose answer hasn't reached the agent, read fresh, for Hand off main. It throws whenever they can't be known: a run file
+   * this reader doesn't understand or can't open, or the switch off on a computer where Progress has been used (the
+   * switch keeps Follow-up from reading its files). An uninstalled owner has none.
+   */
+  async openAsks(w: Holder, cwds: readonly string[]): Promise<number> {
+    await this.refreshOwner();
+    if (this.owner === "absent") return 0;
+    if (this.unknownFormat) throw new Error("Progress's run file has a format Follow-up doesn't know");
+    const used = await this.progress.readable(this.enabled ? cwds : []);
+    if (!used) return 0;
+    if (!this.enabled) throw new Error("Progress runs aren't shown (Settings, Agents), so its asks can't be checked");
+    const run = await this.read(w, cwds);
+    if (this.unknownFormat) throw new Error("Progress's run file has a format Follow-up doesn't know");
+    return run && !run.finished ? run.asks.filter(a => a.answeredThere?.state !== "sent").length : 0;
+  }
   /** The workspace's run file, or where it would be before a run starts; null while the switch is off or unknown. */
   file(workspaceId: string): string | null { return this.files.get(workspaceId) ?? null; }
   /** Drops what it holds for workspaces no longer tracked. */

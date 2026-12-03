@@ -25,6 +25,8 @@ export type WatchAgent = { status: string; archived: boolean; workspaceId: strin
  */
 export class CheckWatches {
   private value: CheckWatch[] | null = null;
+  /** The file was there and couldn't be read: what it held is unknown for as long as this worker runs. */
+  private lost = false;
   readonly persist: WriteBehind<{ version: 1; watches: CheckWatch[] }>;
   private queue: MessageQueue | null = null;
   /** Fired verdicts (for tests and the docs' counts). */
@@ -44,7 +46,7 @@ export class CheckWatches {
     if (this.value) return this.value;
     let watches: CheckWatch[];
     try { watches = checkWatchFileSchema.parse(JSON.parse(await readFile(join(this.directory, WATCH_FILE), "utf8"))).watches; }
-    catch { watches = []; } // A lost file costs the agent a call again, never a broken worker.
+    catch (error) { watches = []; if ((error as NodeJS.ErrnoException).code !== "ENOENT") this.lost = true; } // A lost file costs the agent a call again, never a broken worker.
     // A worker that stopped mid-answer left the flag on: the call it belonged to is gone, so the watch messages now.
     this.value ??= watches.map(w => w.answering ? { ...w, answering: false } : w);
     return this.value;
@@ -56,6 +58,14 @@ export class CheckWatches {
   async list(agentId?: string): Promise<CheckWatch[]> {
     const all = await this.load();
     return agentId ? all.filter(w => w.agentId === agentId) : all;
+  }
+  /** A synchronous count of the agent's watches, for Hand off main; it throws when what was saved couldn't be read. */
+  async counter(agentId: string): Promise<() => number> {
+    await this.load();
+    return () => {
+      if (this.lost || !this.value) throw new Error("check-watches.json couldn't be read");
+      return this.value.filter(w => w.agentId === agentId).length;
+    };
   }
   /** PR key → when its oldest watch began: github.ts reads it at the running-checks cadence, and once after that time. */
   watched(): Map<string, number> {

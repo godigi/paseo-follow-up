@@ -52,6 +52,8 @@ export function questionRecipient(workspaces: readonly TrackedLite[], input: { w
  */
 export class ContextRequests {
   private value: ContextFile | null = null;
+  /** The file was there and couldn't be read: what it held is unknown for as long as this worker runs. */
+  private lost = false;
   /** Each agent's last turn end this run (memory only): a chat answer settled before it was in the chat the developer wrote back to. */
   private lastTurnEnd = new Map<string, number>();
   readonly persist: WriteBehind<ContextFile>;
@@ -67,7 +69,7 @@ export class ContextRequests {
     let migrated = false;
     // v1 → v2 on load (shared/your-questions.ts migrateContext): old asks become history rows already read.
     try { ({ file: value, migrated } = migrateContext(JSON.parse(await readFile(join(this.directory, CONTEXT_FILE), "utf8")))); }
-    catch { value = { version: CONTEXT_VERSION, requests: [] }; } // Lost questions cost a re-ask, never a broken Home.
+    catch (error) { value = { version: CONTEXT_VERSION, requests: [] }; if ((error as NodeJS.ErrnoException).code !== "ENOENT") this.lost = true; } // Lost questions cost a re-ask, never a broken Home.
     if (this.value) return this.value;
     // 2.2.0-beta.3 could ask the Overseer, which has no context_reply: an ask of it still open never ends on its own.
     // Its answer, if any, is in the Overseer's chat (an-ask-goes-only-to-an-agent-that-can-answer-it).
@@ -87,6 +89,15 @@ export class ContextRequests {
     const { requests } = await this.load();
     const live = pruneContext(requests, this.now());
     return filter.workspaceId ? live.filter(r => r.workspaceId === filter.workspaceId) : live;
+  }
+
+  /** A synchronous count of the questions the agent still owes, for Hand off main; it throws when what was saved couldn't be read. */
+  async owedCounter(agentId: string): Promise<() => number> {
+    await this.load();
+    return () => {
+      if (this.lost || !this.value) throw new Error("context.json couldn't be read");
+      return pruneContext(this.value.requests, this.now()).filter(r => r.state === "asking" && r.askedOf === agentId).length;
+    };
   }
 
   async get(id: string): Promise<ContextRequest | null> { return (await this.list()).find(r => r.id === id) ?? null; }

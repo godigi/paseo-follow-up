@@ -3,8 +3,8 @@ import { finishedBatch, finishedPr, finishedPrAction, finishedQuestion, finished
 import { followUpObligations } from "./follow-up";
 import { pendingAt } from "./task-trigger";
 import type { Workspace } from "./model";
-import { HANDOFF_BRIEFING_MAX, handoffSchema, handoffStates, supersededSchema, type Handoff } from "./handoff-record";
-export { HANDOFF_BRIEFING_MAX, handoffSchema, handoffStates, supersededSchema, type Handoff };
+import { HANDOFF_BRIEFING_MAX, HANDOFF_ENVELOPE, HANDOFF_PREFIX, handoffSchema, handoffStates, supersededSchema, type Handoff } from "./handoff-record";
+export { HANDOFF_BRIEFING_MAX, HANDOFF_ENVELOPE, HANDOFF_PREFIX, handoffSchema, handoffStates, supersededSchema, type Handoff };
 
 /**
  * Hand off main (docs/hand-off-main.md): a main agent starts a fresh root agent with its own saved settings and launch
@@ -48,7 +48,13 @@ export const HANDOFF_FEATURES = ["creationLifecycle", "nonAgentMessageQueue", "a
 export const HANDOFF_QUIET_MS = 30_000;
 /** Why a Follow-up message waits for a successor that hasn't accepted yet. */
 export const HANDOFF_HOLD = "waits for the new main agent to accept the handoff";
-export const HANDOFF_PREFIX = "Follow-up handoff ";
+/**
+ * Paseo keeps messages queued behind a turn the developer stopped in memory until the agent's next prompt, and nothing
+ * can list them. Follow-up rules them out only by something it saw itself since it started and since the agent's last
+ * turn that didn't complete: the agent's session being created, or a message of Follow-up's own reaching it directly
+ * (Paseo sends whatever it held along with it). Without that, a handoff refuses.
+ */
+export const HANDOFF_HELD_BLOCKER = "Follow-up can't rule out messages Paseo still holds for you after a Stop: since it last started, and since your last turn that didn't complete, it hasn't seen your session created or a message of its own reach you. Make a task for yourself with a time trigger one minute from now (update_obligation, trigger at, inMinutes 1), end your turn, mark that task done when it arrives, then call again.";
 
 type HandoffFields = { mainAgentId: string; mainGeneration?: number; supersededLeads?: z.infer<typeof supersededSchema>[]; handoff?: Handoff | null };
 
@@ -113,7 +119,8 @@ export function workspaceBlockers(w: Workspace, caller: string): string[] {
   if (w.mainAgentId !== caller) return ["You aren't this workspace's recorded main agent."];
   if (isSuperseded(w, caller)) out.push("You handed the main role on before; only the developer can restore you.");
   if (w.handoff?.state === "promoted") out.push("The previous handoff isn't accepted yet.");
-  if (w.hold) out.push(`The workspace is paused: ${w.hold}`);
+  // The hold's own words may carry a provider's error text: the panel shows them, this reason doesn't repeat them.
+  if (w.hold) out.push("The workspace is paused.");
   if (w.declaration) out.push("A Done declaration is still waiting to be accepted.");
   const batches = w.batches.filter(b => !finishedBatch(b)).length;
   if (batches) out.push(`${count(batches, "message")} to the main agent ${batches === 1 ? "is" : "are"} queued, unacknowledged or unresolved.`);
@@ -121,7 +128,8 @@ export function workspaceBlockers(w: Workspace, caller: string): string[] {
   if (actions) out.push(`${count(actions, "PR action")} still being confirmed.`);
   const questions = w.questions.filter(q => !finishedQuestion(q));
   if (questions.length) out.push(`Questions still open or with an answer on its way: ${questions.map(q => q.id).join(", ")}.`);
-  if (w.outsideRun?.asks.some(a => !a.answeredThere)) out.push("An outside run still has an open ask.");
+  // Answered in the owner's own UI but not sent to the agent yet is still on its way.
+  if (w.outsideRun?.asks.some(a => a.answeredThere?.state !== "sent")) out.push("An outside run still has an ask open, or an answer on its way.");
   if (w.outsideAnswers?.some(a => a.answer.delivery.state !== "sent")) out.push("An answer to an outside run is still on its way.");
   const prs = w.prs.filter(p => !finishedPr(p) && (!p.registeredAgentId || p.registeredAgentId === caller));
   if (prs.length) out.push(`You own open PRs: ${prs.slice(0, 5).map(p => p.key).join(", ")}${prs.length > 5 ? ` and ${prs.length - 5} more` : ""}.`);
@@ -208,27 +216,29 @@ export function profileBlockers(record: AgentRecord | null, agent: HandoffAgent,
 
 /**
  * Everything that must be identical on the successor, read back after every create hook ran: its own profile (which
- * refuses anything extra) and the same provider, folder, workspace, mode, model, thinking option, controls and launch
- * environment as its predecessor; never prompted.
+ * refuses anything extra) and the same provider, folder, workspace, title, mode, model, thinking option, controls and
+ * launch environment as its predecessor; never prompted. The launch environment the successor started with must have
+ * been seen: the saved one never stands in for it.
  */
-export function successorDifferences(predecessor: { record: AgentRecord; env: Record<string, string>; allowed: readonly string[] }, successor: { record: AgentRecord | null; agent: HandoffAgent; env: Record<string, string> | null }): string[] {
-  const { record, agent } = successor;
+export function successorDifferences(predecessor: { record: AgentRecord; agent: HandoffAgent; env: Record<string, string>; allowed: readonly string[] }, successor: { record: AgentRecord | null; agent: HandoffAgent; env: Record<string, string> | null }): string[] {
+  const { record, agent, env } = successor;
   if (!record) return ["The successor's saved configuration couldn't be read or has a field this version doesn't know."];
-  // Its open hook may not have run in this worker (after a reload); the saved launch environment stands in then.
-  const env = successor.env ?? record.launchEnv ?? {};
   const out = profileBlockers(record, agent, env, predecessor.allowed).map(r => `Successor: ${r}`);
   const p = predecessor.record;
   const pairs: [string, unknown, unknown][] = [
     ["provider", p.provider, record.provider], ["folder", p.cwd, record.cwd], ["workspace", p.workspaceId, record.workspaceId],
+    ["saved title", p.title ?? null, record.title ?? null], ["title", predecessor.agent.title ?? null, agent.title ?? null],
     ["permission mode", p.config?.modeId ?? null, record.config?.modeId ?? null], ["model", p.config?.model ?? null, record.config?.model ?? null],
     ["thinking option", p.config?.thinkingOptionId ?? null, record.config?.thinkingOptionId ?? null],
-    ["controls", p.controls ?? p.features ?? [], record.controls ?? record.features ?? []],
+    ["controls", p.controls ?? [], record.controls ?? []], ["features", p.features ?? [], record.features ?? []],
   ];
   for (const [name, a, b] of pairs) if (!sameValue(a, b)) out.push(`The successor's ${name} differs.`);
-  if (!sameEnv(predecessor.env, record.launchEnv ?? {}) || !sameEnv(predecessor.env, env)) out.push("The successor's launch environment differs.");
+  if (!env) out.push("Follow-up didn't see the successor's launch environment. Reload that agent so its session opens again, or have the developer archive it.");
+  else if (!sameEnv(predecessor.env, record.launchEnv ?? {}) || !sameEnv(predecessor.env, env)) out.push("The successor's launch environment differs.");
   if (Object.keys(agent.labels).length || Object.keys(record.labels).length) out.push("The successor got labels at creation.");
   if (agent.lastUserMessageAt || record.lastUserMessageAt) out.push("The successor was already prompted.");
-  if (!["idle", "initializing", "closed"].includes(agent.status) || agent.activeTurn || agent.pendingPermissions?.length) out.push("The successor isn't idle.");
+  if (!["idle", "initializing", "closed"].includes(agent.status) || agent.activeTurn || !Array.isArray(agent.pendingPermissions) || agent.pendingPermissions.length) out.push("The successor isn't idle.");
+  if (Number(agent.backgroundWork?.count ?? 0) > 0) out.push("The successor has background work.");
   return [...new Set(out)];
 }
 

@@ -186,7 +186,8 @@ Exempt in `PARITY`, with the reason recorded there:
 are attached at session open only to root agents on Claude in a workspace the developer's `handoff.json` allows (and
 to a successor that still owes its accept). Their
 caller is the daemon's `context.agent.id`; inputs are strict, so an agent id in them is refused. They are in no tool
-list the stdio bridge, the CLI, `run_action` or `follow.agent-act` reads, and mirror no button.
+list the stdio bridge, the CLI, `run_action` or `follow.agent-act` reads, and mirror no button. `accept_handoff` takes
+only once the briefing is in the successor's own chat.
 
 ### Bounded answers
 

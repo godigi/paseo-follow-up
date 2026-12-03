@@ -2613,13 +2613,21 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    (`a-handoff-never-gains-and-never-moves-what-is-in-flight`). Hand off main is off unless the developer's
    `handoff.json` names the workspace and lead profile; no RPC or tool writes that file. Its two tools are native only
    and take the caller from `context.agent.id`: never in `AGENT_TOOLS`, `handlers` or the bridge's lists. The successor
-   copies the caller's saved config and launch environment (seen by the session_open hook, memory only, never written or
-   logged; only variables `env_keys` names, none built in), and is read back after every create hook; anything unknown, unreadable or different refuses, before create
-   whenever the caller's own restrictions can't be established. Anything of the caller's in flight refuses, and so does a
-   source that can't be read; nothing is migrated. The role moves only after the caller's turn ends and it stays idle for
-   `HANDOFF_QUIET_MS`, with every check run again inside one write. A superseded lead is never picked, handed back to or
-   claimed back; the developer's change wins; a missing receipt is never failure; nothing is archived, cancelled or
-   interrupted, and a message held for or redirected to the successor waits behind its running turn. Guarded by `tests/handoff.test.ts`, `tests/handoff-worker.test.ts`, `INVARIANTS`
+   copies the caller's saved config and launch environment (only variables `env_keys` names, none built in; kept only
+   while handoffs are on for that workspace; Follow-up writes, logs and returns no value, but Paseo saves the
+   successor's in its agent record), and is read back after every create hook, its launch seen by Follow-up's own
+   session_open hook; anything unknown, unseen, unreadable or different refuses, before create whenever the caller's own
+   restrictions can't be established. No host or library error text is repeated anywhere (`Refusal`). Anything of the
+   caller's in flight refuses, and so does a source that can't be read (an inventory file that was damaged is never read
+   as empty; only an exit receipt ends a Wait job) and messages Paseo may hold after a Stop, unless Follow-up saw the
+   session created or a message of its own reach it since its start and the last turn that didn't complete; nothing is
+   migrated. The role moves only after the caller's turn ends and it stays idle for `HANDOFF_QUIET_MS`: Paseo is read
+   last and nothing is awaited between the last check and the write (`Store.commitNow`), nor between the last look at who
+   leads and a send (the queue's fence). Nothing follows a change of role until it is saved, anything that couldn't
+   finish is retried on a timer, and an accept takes only once the briefing is in the successor's chat. A superseded lead
+   is never picked, handed back to or claimed back; the developer's change wins; a missing receipt is never failure;
+   nothing is archived, cancelled or interrupted, and a message held for or redirected to the successor waits behind its
+   running turn. Guarded by `tests/handoff.test.ts`, `tests/handoff-worker.test.ts`, `INVARIANTS`
    (`supersededLeadViolations`) and `scripts/check-handoff.mjs` ([docs/hand-off-main.md](docs/hand-off-main.md)).
 
 ## Bugs

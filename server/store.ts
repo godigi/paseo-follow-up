@@ -61,6 +61,8 @@ const stopping = () => new Error("Follow-up is stopping; nothing was saved.");
 
 export class Store {
   private tail: Promise<unknown> = Promise.resolve();
+  /** Mutations accepted and not yet finished (commitNow applies only while there are none). */
+  private working = 0;
   private state: State | null = null;
   /** What state.json holds now, as length + SHA-1 (not the 1–2 MB text itself), to skip identical writes. */
   private written: string | null = null;
@@ -149,6 +151,7 @@ export class Store {
   /** Runs a mutation in order. A null `next` means nothing changed: the state, the pending write and derived files stay as they are. */
   private apply<T>(work: (current: State) => Promise<{ value: T; next: State | null; volatile?: boolean }>): Promise<T> {
     if (this.closing) return Promise.reject(stopping());
+    this.working++;
     const next = this.tail.then(async () => {
       if (this.sealed) throw stopping();
       const { value, next: draft, volatile } = await work(await this.load());
@@ -171,8 +174,38 @@ export class Store {
       }
       return detach(value);
     });
-    this.tail = next.catch(() => undefined);
+    this.tail = next.catch(() => undefined).finally(() => { this.working--; });
     return next;
+  }
+  /** The state as committed this instant, without waiting for anything; null until it has been loaded. */
+  peek(): State | null { return this.state; }
+  /** Settles once every mutation accepted so far has finished. */
+  async idle(): Promise<void> { await this.tail; }
+  /**
+   * A mutation of one workspace applied at once, with no await between the caller's last check and the commit (Hand off
+   * main moves the role this way). Null, with nothing applied, while another mutation is queued or running or before the
+   * state is loaded: wait for idle() and check again. It saves like any batched mutation; flush() makes it durable.
+   */
+  commitNow<T>(id: string, work: (workspace: Workspace) => T): { value: T } | null {
+    if (this.closing || this.sealed) throw stopping();
+    const current = this.state;
+    if (!current || this.working) return null;
+    const index = current.workspaces.findIndex(w => w.id === id);
+    if (index < 0) throw new Error("Workspace tracking is initializing; try again shortly.");
+    const before = current.workspaces[index]!;
+    const draft = structuredClone(before);
+    const value = work(draft);
+    if (sameJson(draft, before)) return { value };
+    this.state = this.own({ ...current, workspaces: current.workspaces.with(index, draft) });
+    if (this.holds) {
+      this.held = { volatile: false };
+      this.holdTimer ??= setTimeout(() => { this.holdTimer = null; void this.commitHeld(); }, MAX_HOLD_MS);
+      (this.holdTimer as { unref?: () => void }).unref?.();
+    } else {
+      this.schedule();
+      this.tail = this.tail.then(() => this.state ? this.onChanged(this.state) : undefined).catch(() => undefined);
+    }
+    return { value };
   }
   /**
    * Runs `work` (the engine's tick) with its mutations committed together: each still applies in order and is seen by

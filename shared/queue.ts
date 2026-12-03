@@ -1,3 +1,4 @@
+import { HANDOFF_ENVELOPE } from "./handoff-record";
 import { z } from "zod";
 import { BATCH_PREFIXES, RECOVERY_TITLES } from "./legacy";
 import { imageRefSchema, MAX_IMAGES } from "./images";
@@ -110,10 +111,12 @@ export type QueueFile = z.infer<typeof queueFileSchema>;
  */
 export const ENVELOPE_SEPARATOR = "\n\n---\n\n";
 /** The headers a part starts with, any version's spelling (shared/legacy.ts keeps 1.x's). */
-export const PART_HEADERS: readonly string[] = ["Follow-up answer ", "Follow-up handoff ", ...BATCH_PREFIXES.map(p => `${p} `), ...RECOVERY_TITLES.map(t => `${t} `), "From the developer via Overseer:"];
+export const PART_HEADERS: readonly string[] = ["Follow-up answer ", ...BATCH_PREFIXES.map(p => `${p} `), ...RECOVERY_TITLES.map(t => `${t} `), "From the developer via Overseer:"];
 export const envelopeText = (parts: readonly string[]) => parts.join(ENVELOPE_SEPARATOR);
 /** A message's parts: split only where `---` is followed by a part header, so a part's own `---` stays in it. */
 export function envelopeParts(text: string): string[] {
+  // A handoff briefing is always its own message, and the old lead's words in it are never read as other parts.
+  if (HANDOFF_ENVELOPE.test(text)) return [text];
   const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return text.split(new RegExp(`\\n\\n---\\n\\n(?=${PART_HEADERS.map(escape).join("|")})`));
 }

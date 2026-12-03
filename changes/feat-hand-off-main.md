@@ -1,2 +1,2 @@
 - In workspaces you allow, a main agent can hand its role to a fresh copy of itself, with the same settings and no more permission. It's off until you turn it on in a settings file, where you also name any launch variables it may copy.
-- A handoff won't happen while anything of the old agent's is still in flight, and Undo refuses if the main agent changed again since you saw it.
+- A handoff won't happen while anything of the old agent's is still in flight, or while that can't be checked (for example right after a Stop), and Undo refuses if the main agent changed again since you saw it.

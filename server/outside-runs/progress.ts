@@ -4,8 +4,8 @@
 // `findRoot` and `progressFolder` port Progress 1.17.1's server/paths.ts findRoot and server/progress-file.ts
 // outsideDirectory (MIT; its copyright and license are in THIRD_PARTY_NOTICES.md).
 import { createHash } from "node:crypto";
-import { existsSync, realpathSync } from "node:fs";
-import { open, readFile, stat } from "node:fs/promises";
+import { constants, existsSync, realpathSync } from "node:fs";
+import { access, open, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { ProgressLog, reduceProgressRun, type ProgressRun } from "../../shared/progress-run.mjs";
@@ -115,6 +115,22 @@ export class ProgressReader {
     const exists = await stat(progressState(this.home)).then(s => s.isDirectory(), () => false);
     this.installed = { at: now, exists };
     return exists;
+  }
+
+  /**
+   * Throws unless Progress's state folder and each folder's run file are either absent or readable: read() takes a file
+   * it can't open for a missing one, which Hand off main must not.
+   */
+  async readable(cwds: readonly string[], now = Date.now()): Promise<boolean> {
+    const present = async (path: string) => stat(path).then(s => s, error => { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw new Error("Progress's files couldn't be read"); });
+    const folder = await present(progressState(this.home));
+    this.installed = { at: now, exists: !!folder?.isDirectory() };
+    if (!folder?.isDirectory()) return false;
+    for (const cwd of cwds) {
+      const file = join(progressFolder(findRoot(cwd), this.home), PROGRESS_FILE);
+      if (await present(file)) await access(file, constants.R_OK).catch(() => { throw new Error("Progress's run file couldn't be read"); });
+    }
+    return true;
   }
 
   /** The run file for a workspace's folders (its root agents' cwds): the first that exists. */

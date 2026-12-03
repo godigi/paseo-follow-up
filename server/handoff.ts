@@ -1,8 +1,9 @@
 import { randomUUID, createHash } from "node:crypto";
 import type { Workspace, State } from "../shared/model";
 import {
-  HANDOFF_FEATURES, HANDOFF_HOLD, HANDOFF_PASEO_VERSIONS, HANDOFF_QUIET_MS, handoffMessage, isSuperseded, pendingCandidate, profileBlockers,
-  restore, sameValue, successorDifferences, supersede, workspaceBlockers, type AgentRecord, type Handoff, type HandoffAgent,
+  HANDOFF_FEATURES, HANDOFF_HELD_BLOCKER, HANDOFF_HOLD, HANDOFF_PASEO_VERSIONS, HANDOFF_PREFIX, HANDOFF_QUIET_MS, handoffMessage, isSuperseded,
+  pendingCandidate, profileBlockers, restore, sameValue, successorDifferences, supersede, workspaceBlockers, type AgentRecord, type Handoff,
+  type HandoffAgent, type HandoffConfig,
 } from "../shared/handoff";
 import type { QueueItem } from "../shared/queue";
 import { recoveryBatch } from "../shared/follow-up";
@@ -13,7 +14,8 @@ import { setMainAgent } from "./discovery";
 import { realTimers, stableMessageId, type Timers } from "./delivery";
 import type { MessageQueue, QueueGuard, Resolution, Target } from "./message-queue";
 import type { Store } from "./store";
-import { changeRequestWatches, durableTimers, finishCallbacks, readAgentRecord, readHandoffConfig, sessionTimers } from "./handoff-files";
+import { Refusal, changeRequestWatches, durableTimers, finishCallbacks, handoffAllowedNow, readAgentRecord, readHandoffConfig, sessionTimers } from "./handoff-files";
+export { Refusal };
 
 /** What a handoff asks Paseo, all fresh reads (server/daemon.ts PaseoGateway.handoffHost). Every method throws when it can't know. */
 export interface HandoffHost {
@@ -27,26 +29,32 @@ export interface HandoffHost {
   create(options: SuccessorOptions): Promise<unknown>;
   /** Session Guard or a compaction holds one of the agent's sessions. */
   paused(agentId: string): Promise<boolean>;
+  /** Whether the message is in the agent's own chat since `since` (`marker`: its first line). Null: unknown. */
+  arrived(agentId: string, messageId: string, since: string, marker: string): Promise<boolean | null>;
 }
 export type SuccessorOptions = { agentId: string; idempotencyKey: string; workspaceId: string; cwd: string; provider: "claude"; modeId: string; model?: string; thinkingOptionId?: string; title?: string; env: Record<string, string> };
 
-/** What Follow-up itself holds for one agent. */
+/** Read again as often as wanted, with no await. Throws when it can't be known. */
+export type Now<T> = () => T;
+/** What Follow-up itself holds for one agent. Each loads what it reads, and throws when that can't be read. */
 export interface HandoffFacts {
-  watches(agentId: string): Promise<number>;
-  asked(agentId: string): Promise<number>;
+  watches(agentId: string): Promise<Now<number>>;
+  asked(agentId: string): Promise<Now<number>>;
   /** The agent's open ask or permission prompt in Needs you, or null. */
-  inboxAsk(agentId: string): Promise<string | null>;
-  runningJobs(agentId: string): Promise<number>;
+  inboxAsk(agentId: string): Promise<Now<string | null>>;
+  runningJobs(agentId: string): Promise<Now<number>>;
+  /** Another plugin's asks of the workspace's run, read fresh. */
+  outsideAsks(workspace: Workspace, cwd: string): Promise<Now<number>>;
 }
 
 export type HandoffDeps = {
   directory: string;
   paseoHome: string;
-  store: Pick<Store, "snapshot" | "mutate" | "mutateWorkspace" | "flush">;
+  store: Pick<Store, "snapshot" | "mutate" | "mutateWorkspace" | "flush" | "peek" | "commitNow" | "idle">;
   host: HandoffHost;
   facts: HandoffFacts;
   overseerAgentId(): Promise<string | null>;
-  /** After the role moved: Follow-up's own follow-ups (the old lead's finish flag, a workspace read). */
+  /** After the role moved and that is saved: Follow-up's own follow-ups (the old lead's finish flag, a workspace read). */
   promoted?(workspaceId: string, from: string, successor: string): Promise<void>;
   now?: () => number;
   timers?: Timers;
@@ -55,18 +63,35 @@ export type HandoffDeps = {
   settleReadMs?: number;
 };
 
+/** A session Paseo is opening, as the session_open hook got it. */
+export type SessionOpening = { agentId: string; provider: string; workspaceId?: string | null; reason?: string; env?: Record<string, string>; background?: boolean };
+
 const PLAN_MS = 2 * 60_000;
+/** Waits between tries of a save or a rollback that couldn't finish: the last one repeats. */
+export const HANDOFF_RETRY_MS = [5_000, 15_000, 60_000, 300_000] as const;
+/** How often the checks are run again when Follow-up's own state was being written at the moment of the role change. */
+const COMMIT_TRIES = 5;
 const SUCCESSOR_GONE = "The successor is gone, so it never got the briefing.";
 const SUCCESSOR_LOST = "The successor's conversation is gone.";
 export const handoffItemId = (workspaceId: string, handoffId: string) => `handoff:${workspaceId}:${handoffId}`;
-const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 const running = (status: string) => status === "running" || status === "initializing";
+/** Provider subagents Paseo reports as over; any other status, a new one included, still counts. */
+const SETTLED_SUBAGENT = new Set(["completed", "failed", "canceled"]);
 /** Queue kinds whose recipient is "whoever leads": a lead that handed the role on is redirected to the current main. */
 const FOLLOWS_ROLE = new Set(["answer", "brief", "repair", "recovery", "scheduled"]);
+const why = (error: unknown, otherwise: string) => error instanceof Refusal ? error.message : otherwise;
+/** A log line of our own words: an error's text can quote what a host was given, so it is never repeated. */
+const warn = (line: string, error?: unknown) => console.warn(`[follow-up] hand off main: ${line}${error instanceof Refusal ? ` (${error.message})` : ""}`);
 
 type Input = { briefing: string; reason: string; confirm?: boolean; planId?: string };
-type Checked = { blockers: string[]; workspace: Workspace | null; record: AgentRecord | null; agent: HandoffAgent | null; env: Record<string, string> | null; allowed: string[] };
 type Predecessor = Parameters<typeof successorDifferences>[0];
+type Checked = {
+  blockers: string[]; workspace: Workspace | null; record: AgentRecord | null; agent: HandoffAgent | null; env: Record<string, string> | null; allowed: string[];
+  /** What Follow-up itself holds, read again with no await. */
+  again: () => string[];
+};
+/** At promotion: the successor to compare, when the asking turn was reported (`since`) and when it ended. */
+type Promotion = { successor: string; since: number; endedAt: number };
 type Plan = { caller: string; workspaceId: string; operation: "hand_off_main"; generation: number; digest: string; expires: number };
 
 /**
@@ -76,17 +101,32 @@ type Plan = { caller: string; workspaceId: string; operation: "hand_off_main"; g
  * 1. `hand_off_main` (dry run, then confirm) re-reads the caller, writes one intent to disk (successor id, creation key,
  *    inputs without environment values), creates the successor with no prompt, and reads it back.
  * 2. The role moves only after that turn ends and the old lead stays idle for HANDOFF_QUIET_MS, with every check run
- *    again: only then can a message Paseo held behind the turn, or a session timer, be ruled out.
- * 3. The briefing is queued as its own envelope; other Follow-up messages to the successor wait for `accept_handoff`.
+ *    again: only then can a message Paseo held behind the turn, or a session timer, be ruled out. Paseo and the files
+ *    are read last, and the role moves with no await after them.
+ * 3. Once that is saved, the briefing is queued as its own envelope; other Follow-up messages to the successor wait for
+ *    `accept_handoff`, which takes only a briefing Follow-up can see in the successor's chat.
  *
  * Nothing is ever archived, cancelled or interrupted.
  */
 export class MainHandoff {
-  /** Launch environment per agent, as this worker's session_open hook saw it. Memory only: never written, logged or returned. */
-  private env = new Map<string, Record<string, string>>();
+  /**
+   * Launch environment per agent, as this worker's session_open hook saw it, only while hand off main is on for the
+   * agent's workspace. Follow-up keeps it in memory and writes, logs and returns no value of it (Paseo itself saves the
+   * successor's, like any agent's, in its agent record).
+   */
+  private env = new Map<string, { workspaceId: string; env: Record<string, string> }>();
+  private opens = new Map<string, object>();
+  /** Agents Paseo can't be holding a stopped turn's messages for (HANDOFF_HELD_BLOCKER). `ok` false: not yet proven. */
+  private proofs = new Map<string, { ok: boolean }>();
+  /** Agents of a promotion being checked, and whether a turn of theirs started since. */
+  private stirring = new Map<string, boolean>();
+  /** Handoffs whose last change of role isn't saved yet: nothing that follows from it happens. */
+  private unsettled = new Set<string>();
+  private told = new Set<string>();
   private plans = new Map<string, Plan>();
   private lanes = new Map<string, Promise<unknown>>();
   private waiting = new Map<string, unknown>();
+  private retries = new Map<string, unknown>();
   private held = new Set<string>();
   private queue: MessageQueue | null = null;
   private running = new Set<Promise<unknown>>();
@@ -98,8 +138,73 @@ export class MainHandoff {
 
   // ---- what the worker tells it -----------------------------------------------------------------------------------
 
-  /** session_open, before anything else touches the request: the environment Paseo launches this session with. */
-  attest(agentId: string, env: Record<string, string> | undefined): void { this.env.set(agentId, { ...env }); }
+  /** The developer's settings while hand off main is on. Off or unreadable: everything noted about agents is dropped. */
+  private async config(): Promise<{ config: HandoffConfig | null; problem: string | null }> {
+    const read = await readHandoffConfig(this.deps.directory);
+    if (!read.config?.enable_main_handoff) {
+      this.env.clear(); this.proofs.clear();
+      return { config: null, problem: read.problem };
+    }
+    for (const [id, noted] of this.env) if (!read.config.workspaces.includes(noted.workspaceId)) { this.env.delete(id); this.proofs.delete(id); }
+    return read;
+  }
+  private envOf(agentId: string): Record<string, string> | null { return this.env.get(agentId)?.env ?? null; }
+  /** The agents whose launch environment is held (tests: nothing is while the feature is off). */
+  noted(): string[] { return [...this.env.keys()]; }
+
+  /**
+   * session_open, before anything else touches the request: the environment Paseo launches this session with, kept only
+   * for a visible Claude session of an allowed workspace while hand off main is on. A session being created has nothing
+   * held.
+   */
+  async attest(o: SessionOpening): Promise<void> {
+    const env = { ...o.env };
+    const open = {};
+    this.opens.set(o.agentId, open);
+    // What an earlier session of this agent started with never stands in for this one.
+    this.env.delete(o.agentId);
+    const born = o.reason === "create" ? { ok: false } : null;
+    if (born) this.proofs.set(o.agentId, born);
+    try {
+      if (o.provider !== "claude" || !o.workspaceId || o.background) return;
+      const { config } = await this.config();
+      if (this.opens.get(o.agentId) !== open || !config?.workspaces.includes(o.workspaceId)) return;
+      this.env.set(o.agentId, { workspaceId: o.workspaceId, env });
+      if (born && this.proofs.get(o.agentId) === born) born.ok = true;
+    } finally {
+      if (born && !born.ok && this.proofs.get(o.agentId) === born) this.proofs.delete(o.agentId);
+      if (this.opens.get(o.agentId) === open) this.opens.delete(o.agentId);
+    }
+  }
+  /** The agent's session closed: its next one is seen again when it opens. */
+  closed(agentId: string): void { this.env.delete(agentId); this.opens.delete(agentId); }
+  archived(agentId: string): void { this.closed(agentId); this.proofs.delete(agentId); }
+  workspaceArchived(workspaceId: string): void { for (const [id, noted] of this.env) if (noted.workspaceId === workspaceId) this.archived(id); }
+
+  /** A turn started. Synchronous, and called before anything is awaited, so a promotion being checked sees it. */
+  noteTurnStart(agentId: string): void { if (this.stirring.has(agentId)) this.stirring.set(agentId, true); }
+  /** A turn ended. Anything but completed may have been a Stop: what Paseo holds for the agent is unknown again. */
+  noteTurnEnd(agentId: string, outcome: string): void { if (outcome !== "completed") this.proofs.delete(agentId); }
+
+  /**
+   * A message of Follow-up's own is about to go straight to the agent (never queued behind a turn). Paseo sends whatever
+   * it held along with it, so a confirmed one rules held messages out, unless a turn was stopped since this call.
+   */
+  sending(agentId: string): (reached: boolean) => void {
+    let entry = this.proofs.get(agentId);
+    if (!entry) { entry = { ok: false }; this.proofs.set(agentId, entry); }
+    const proof = entry;
+    const drop = () => { if (this.proofs.get(agentId) === proof && !proof.ok) this.proofs.delete(agentId); };
+    return reached => {
+      if (!reached) { drop(); return; }
+      void this.track((async () => {
+        const { config } = await this.config();
+        const allowed = !!config && (await this.deps.store.snapshot()).workspaces.some(w => config.workspaces.includes(w.id) && (w.mainAgentId === agentId || w.contributorAgentIds?.includes(agentId)));
+        if (!allowed) drop();
+        else if (this.proofs.get(agentId) === proof) proof.ok = true;
+      })());
+    };
+  }
 
   /**
    * Whether this Claude session gets the two tools. Off unless the developer's file names its workspace; a successor
@@ -109,12 +214,13 @@ export class MainHandoff {
     if (provider !== "claude" || !workspaceId) return false;
     const h = (await this.deps.store.snapshot()).workspaces.find(w => w.id === workspaceId)?.handoff;
     if (h?.state === "promoted" && h.successor === agentId) return true;
-    const { config, problem } = await readHandoffConfig(this.deps.directory);
+    const { config, problem } = await this.config();
     if (problem) console.warn(`[follow-up] hand off main is off: ${problem}`);
-    return !!config?.enable_main_handoff && config.workspaces.includes(workspaceId);
+    return !!config?.workspaces.includes(workspaceId);
   }
 
   turnStarted(agentId: string, turnId: string | null): Promise<void> {
+    this.noteTurnStart(agentId);
     return this.track((async () => {
       for (const w of (await this.deps.store.snapshot()).workspaces) {
         const h = w.handoff;
@@ -126,6 +232,8 @@ export class MainHandoff {
   }
 
   turnEnded(agentId: string, outcome: string, turnId: string | null): Promise<void> {
+    this.noteTurnEnd(agentId, outcome);
+    const endedAt = this.now();
     return this.track((async () => {
       for (const w of (await this.deps.store.snapshot()).workspaces) {
         const h = w.handoff;
@@ -135,7 +243,7 @@ export class MainHandoff {
         if (h.state !== "verified") continue;
         if (outcome !== "completed") await this.stop(w.id, h.id, "The turn that asked didn't complete.");
         else if (!h.turnId || turnId !== h.turnId) await this.stop(w.id, h.id, "A different turn ended than the one that asked.");
-        else this.arm(w.id, h.id, this.now());
+        else this.arm(w.id, h.id, endedAt);
       }
     })());
   }
@@ -163,16 +271,30 @@ export class MainHandoff {
     const freed = [...this.held].some(id => !held.has(id));
     this.held = held;
     if (freed) this.queue?.release(HANDOFF_HOLD);
+    // Turned off by hand: what was noted goes with the next write, not only with the next session.
+    if (this.env.size || this.proofs.size) void this.track(this.config().then(() => undefined));
   }
 
   async idle(): Promise<void> { while (this.running.size || this.lanes.size) await Promise.allSettled([...this.running, ...this.lanes.values()]); }
-  close(): void { this.stopped = true; for (const handle of this.waiting.values()) this.timers.clear(handle); this.waiting.clear(); }
+  close(): void { this.stopped = true; for (const handle of [...this.waiting.values(), ...this.retries.values()]) this.timers.clear(handle); this.waiting.clear(); this.retries.clear(); }
 
   // ---- hand_off_main ----------------------------------------------------------------------------------------------
 
-  async handOff(caller: string, input: Input): Promise<Record<string, unknown>> {
+  handOff(caller: string, input: Input): Promise<Record<string, unknown>> { return this.answered(() => this.request(caller, input)); }
+
+  /** Only Follow-up's own words leave a tool call: anything else becomes one line that repeats nothing. */
+  private async answered<T>(work: () => Promise<T>): Promise<T> {
+    try { return await work(); }
+    catch (error) {
+      if (error instanceof Refusal) throw error;
+      warn("a call failed");
+      throw new Refusal("Follow-up hit an error it can't repeat safely. Check workspace_status for what happened before trying again.");
+    }
+  }
+
+  private async request(caller: string, input: Input): Promise<Record<string, unknown>> {
     const digest = createHash("sha256").update(JSON.stringify([input.briefing, input.reason])).digest("hex");
-    const checked = await this.check(caller, "request");
+    const checked = await this.check(caller, null);
     const w = checked.workspace;
     if (!input.confirm) {
       const planId = checked.blockers.length || !w ? null : randomUUID();
@@ -184,12 +306,12 @@ export class MainHandoff {
       };
     }
     const plan = input.planId ? this.plans.get(input.planId) : undefined;
-    if (!plan || plan.caller !== caller || plan.operation !== "hand_off_main" || plan.digest !== digest || plan.expires < this.now()) throw new Error("That plan isn't yours, has expired, or the briefing or reason changed. Run the dry run again.");
+    if (!plan || plan.caller !== caller || plan.operation !== "hand_off_main" || plan.digest !== digest || plan.expires < this.now()) throw new Refusal("That plan isn't yours, has expired, or the briefing or reason changed. Run the dry run again.");
     this.plans.delete(input.planId!);
     return this.lane(plan.workspaceId, async () => {
-      const now = await this.check(caller, "request");
-      if (now.blockers.length || !now.workspace) throw new Error(`Nothing was changed: ${now.blockers.join(" ")}`);
-      if (now.workspace.id !== plan.workspaceId || (now.workspace.mainGeneration ?? 0) !== plan.generation) throw new Error("The main agent changed since the dry run. Run it again.");
+      const now = await this.check(caller, null);
+      if (now.blockers.length || !now.workspace) throw new Refusal(`Nothing was changed: ${now.blockers.join(" ")}`);
+      if (now.workspace.id !== plan.workspaceId || (now.workspace.mainGeneration ?? 0) !== plan.generation) throw new Refusal("The main agent changed since the dry run. Run it again.");
       return this.prepare(caller, input, now);
     });
   }
@@ -198,7 +320,7 @@ export class MainHandoff {
   private async prepare(caller: string, input: Input, c: Checked): Promise<Record<string, unknown>> {
     const w = c.workspace!, record = c.record!, env = c.env!;
     const turnId = turnIdOf(c.agent!.activeTurn);
-    if (!turnId) throw new Error("Nothing was changed: Paseo didn't name your running turn.");
+    if (!turnId) throw new Refusal("Nothing was changed: Paseo didn't name your running turn.");
     const inputs: Handoff["inputs"] = {
       provider: "claude", cwd: record.cwd, title: record.title ?? null, modeId: record.config!.modeId!,
       model: record.config?.model ?? null, thinkingOptionId: record.config?.thinkingOptionId ?? null, envKeys: Object.keys(env).sort(),
@@ -210,7 +332,7 @@ export class MainHandoff {
       const existing = await this.deps.host.agent(earlier.successor);
       const gone = !!existing?.archivedAt;
       if (!gone && earlier.from === caller && sameValue(earlier.inputs, inputs)) intent = earlier;
-      else if (!gone && existing) throw new Error(`Nothing was changed: an earlier handoff left a successor (agent ${earlier.successor}) made with other settings. The developer can archive it; Follow-up never does.`);
+      else if (!gone && existing) throw new Refusal(`Nothing was changed: an earlier handoff left a successor (agent ${earlier.successor}) made with other settings. The developer can archive it; Follow-up never does.`);
     }
     const id = intent?.id ?? randomUUID();
     const successor = intent?.successor ?? randomUUID();
@@ -218,7 +340,7 @@ export class MainHandoff {
     const at = this.iso();
     await this.deps.store.mutateWorkspace(w.id, x => {
       const blockers = workspaceBlockers(x, caller);
-      if (blockers.length || (x.mainGeneration ?? 0) !== (w.mainGeneration ?? 0)) throw new Error(`Nothing was changed: ${blockers.join(" ") || "the main agent changed."}`);
+      if (blockers.length || (x.mainGeneration ?? 0) !== (w.mainGeneration ?? 0)) throw new Refusal(`Nothing was changed: ${blockers.join(" ") || "the main agent changed."}`);
       // An abandoned successor of another intent is set aside for good.
       const old = pendingCandidate(x);
       if (old && old !== successor) supersede(x, old, x.handoff!.id, at);
@@ -230,22 +352,24 @@ export class MainHandoff {
         try {
           await this.deps.host.create({ agentId: successor, idempotencyKey: creationKey, workspaceId: w.id, cwd: inputs.cwd, provider: "claude", modeId: inputs.modeId,
             ...(inputs.model ? { model: inputs.model } : {}), ...(inputs.thinkingOptionId ? { thinkingOptionId: inputs.thinkingOptionId } : {}), ...(inputs.title ? { title: inputs.title } : {}), env: { ...env } });
-        } catch (error) {
-          // A lost reply: the successor may exist. Its id was chosen before, so look for it.
-          if (!await this.deps.host.agent(successor).catch(() => null)) throw new Error(`Paseo didn't create the successor: ${message(error)}`);
+        } catch {
+          // A lost reply: the successor may exist. Its id was chosen before, so look for it. Paseo's error is not
+          // repeated: it can quote the launch environment it was given.
+          if (!await this.deps.host.agent(successor).catch(() => null)) throw new Refusal("Paseo didn't create the successor, or couldn't confirm that it did. Nothing moved.");
         }
       }
-      const differences = await this.verify(successor, { record, env, allowed: c.allowed });
-      if (differences.length) throw new Error(`The successor (agent ${successor}) doesn't match you, so the role won't move. It stays unused; nothing was archived. ${differences.join(" ")}`);
+      const { differences } = await this.verify(successor, { record, agent: c.agent!, env, allowed: c.allowed });
+      if (differences.length) throw new Refusal(`The successor (agent ${successor}) doesn't match you, so the role won't move. It stays unused; nothing was archived. ${differences.join(" ")}`);
       await this.deps.store.mutateWorkspace(w.id, x => {
         const h = x.handoff;
-        if (!h || h.id !== id || h.state !== "creating" || x.mainAgentId !== caller || (x.mainGeneration ?? 0) !== h.generation) throw new Error("The main agent or the handoff changed while the successor was being made. Nothing moved.");
+        if (!h || h.id !== id || h.state !== "creating" || x.mainAgentId !== caller || (x.mainGeneration ?? 0) !== h.generation) throw new Refusal("The main agent or the handoff changed while the successor was being made. Nothing moved.");
         Object.assign(h, { state: "verified", updatedAt: this.iso() });
       });
       await this.deps.store.flush();
     } catch (error) {
-      await this.stop(w.id, id, message(error));
-      throw error;
+      const reason = why(error, "Follow-up hit an error while making the successor. Nothing moved.");
+      await this.stop(w.id, id, reason);
+      throw new Refusal(reason);
     }
     return {
       handoffId: id, successorAgentId: successor, state: "verified",
@@ -254,21 +378,25 @@ export class MainHandoff {
   }
 
   /** Reads the successor back, waiting briefly for Paseo to save its record. */
-  private async verify(successor: string, predecessor: Predecessor): Promise<string[]> {
+  private async verify(successor: string, predecessor: Predecessor): Promise<{ differences: string[]; record: AgentRecord | null }> {
     const until = Date.now() + (this.deps.settleReadMs ?? 5_000);
     for (;;) {
       const agent = await this.deps.host.agent(successor);
       if (agent) {
         const record = await readAgentRecord(this.deps.paseoHome, agent);
-        const differences = successorDifferences(predecessor, { record, agent, env: this.env.get(successor) ?? null });
-        // The id chosen before the create (Paseo also resolves a prefix or a title), and a root of the same workspace
-        // (a parent label is refused with every other label).
-        if (agent.id !== successor) differences.push("Paseo answered with another agent than the successor.");
-        if (agent.workspaceId !== predecessor.record.workspaceId) differences.push("The successor is in another workspace.");
-        if (!differences.length || Date.now() >= until) return differences;
-      } else if (Date.now() >= until) return ["Paseo doesn't show the successor."];
+        const differences = this.compare(successor, predecessor, record, agent);
+        if (!differences.length || Date.now() >= until) return { differences, record };
+      } else if (Date.now() >= until) return { differences: ["Paseo doesn't show the successor."], record: null };
       await new Promise(resolve => setTimeout(resolve, 200));
     }
+  }
+  private compare(successor: string, predecessor: Predecessor, record: AgentRecord | null, agent: HandoffAgent): string[] {
+    const differences = successorDifferences(predecessor, { record, agent, env: this.envOf(successor) });
+    // The id chosen before the create (Paseo also resolves a prefix or a title), and a root of the same workspace
+    // (a parent label is refused with every other label).
+    if (agent.id !== successor) differences.push("Paseo answered with another agent than the successor.");
+    if (agent.workspaceId !== predecessor.record.workspaceId) differences.push("The successor is in another workspace.");
+    return differences;
   }
 
   private describe(c: Checked): Record<string, unknown> {
@@ -278,12 +406,16 @@ export class MainHandoff {
 
   // ---- the checks, on request and again at promotion --------------------------------------------------------------
 
-  /** Everything that must hold, read live. Every source that can't be read is a blocker of its own: nothing is skipped. */
-  private async check(caller: string, phase: "request" | "promote", since = 0): Promise<Checked> {
-    const out: Checked = { blockers: [], workspace: null, record: null, agent: null, env: this.env.get(caller) ?? null, allowed: [] };
+  /**
+   * Everything that must hold, read live. Every source that can't be read is a blocker of its own: nothing is skipped.
+   * What is in flight is read last, after the successor at a promotion, so nothing is awaited between that read and the
+   * role moving.
+   */
+  private async check(caller: string, promotion: Promotion | null): Promise<Checked> {
+    const out: Checked = { blockers: [], workspace: null, record: null, agent: null, env: null, allowed: [], again: () => [] };
     const refuse = (reason: string) => { out.blockers.push(reason); return out; };
-    const { config, problem } = await readHandoffConfig(this.deps.directory);
-    if (!config?.enable_main_handoff) return refuse(`Hand off main is off${problem ? ` (${problem})` : ""}. Only the developer can turn it on.`);
+    const { config, problem } = await this.config();
+    if (!config) return refuse(`Hand off main is off${problem ? ` (${problem})` : ""}. Only the developer can turn it on.`);
     const state = await this.deps.store.snapshot();
     const w = state.workspaces.find(w => w.mainAgentId === caller && w.enable_tracking && !w.archived) ?? null;
     if (!w) return refuse("Only a followed workspace's recorded main agent can hand off.");
@@ -294,74 +426,118 @@ export class MainHandoff {
     try {
       const info = await this.deps.host.serverInfo();
       const features = (info?.features ?? {}) as Record<string, unknown>;
-      if (!HANDOFF_PASEO_VERSIONS.includes(String(info?.version))) return refuse(`Hand off main was checked on Paseo ${HANDOFF_PASEO_VERSIONS.join(", ")} only; this is ${typeof info?.version === "string" ? info.version : "unknown"}.`);
+      if (!HANDOFF_PASEO_VERSIONS.includes(String(info?.version))) return refuse(`Hand off main was checked on Paseo ${HANDOFF_PASEO_VERSIONS.join(", ")} only; this is ${/^[\w.-]{1,40}$/.test(String(info?.version)) ? String(info!.version) : "unknown"}.`);
       const missing = HANDOFF_FEATURES.filter(f => features[f] !== true);
       if (missing.length) return refuse(`This Paseo doesn't offer ${missing.join(", ")}.`);
       const agent = await this.deps.host.agent(caller);
       if (!agent || agent.archivedAt || agent.workspaceId !== w.id) return refuse("Paseo doesn't show you as a live agent of this workspace.");
       out.agent = agent;
-      if (isRecovery(agent.labels) || isOverseerAgent(agent.labels) || await this.deps.overseerAgentId() === caller) return refuse("Recovery and Overseer sessions can't hand off.");
+      let overseer: string | null;
+      try { overseer = await this.deps.overseerAgentId(); }
+      catch (error) { return refuse(`Couldn't check the Overseer's record, so nothing was handed off${error instanceof Refusal ? `: ${error.message}` : ""}.`); }
+      if (isRecovery(agent.labels) || isOverseerAgent(agent.labels) || overseer === caller) return refuse("Recovery and Overseer sessions can't hand off.");
       if (agent.labels["paseo.parent-agent-id"]) return refuse("Only a root agent can hand off, not a subagent.");
       out.record = await readAgentRecord(this.deps.paseoHome, agent);
+      out.env = this.envOf(caller);
       out.blockers.push(...profileBlockers(out.record, agent, out.env, out.allowed));
       const mode = out.record?.config?.modeId;
       if (!config.profiles.some(p => p === `${agent.provider}:${mode}`)) out.blockers.push("The developer hasn't allowed handoffs for this kind of lead (provider and mode).");
       out.blockers.push(...workspaceBlockers(w, caller));
-      out.blockers.push(...await this.inFlight(w, caller, agent, phase, since));
-    } catch (error) { return refuse(`Paseo couldn't be asked, so nothing was handed off: ${message(error)}`); }
+      let successor: AgentRecord | null = null;
+      if (promotion && out.record && out.env) {
+        const made = await this.verify(promotion.successor, { record: out.record, agent, env: out.env, allowed: out.allowed });
+        out.blockers.push(...made.differences);
+        successor = made.record;
+      }
+      const flight = await this.inFlight(w, caller, out, promotion, successor);
+      out.blockers.push(...flight.blockers);
+      out.again = flight.again;
+    } catch (error) { return refuse(`Paseo couldn't be asked, so nothing was handed off${error instanceof Refusal ? `: ${error.message}` : ""}.`); }
     out.blockers = [...new Set(out.blockers)];
     return out;
   }
 
-  /** Follow-up's queue entries that involve the workspace or the agent and haven't settled. Synchronous: re-read inside the promoting write. */
+  /** Follow-up's queue entries that involve the workspace or the agent and haven't settled. */
   private queued(workspaceId: string, agentId: string): number {
-    if (!this.queue) throw new Error("Follow-up's message queue isn't running");
+    if (!this.queue) throw new Refusal("Follow-up's message queue isn't running");
+    if (this.queue.unreadable) throw new Refusal("queue.json couldn't be read when Follow-up started");
     return this.queue.list().items.filter(i => i.key === workspaceId || i.ref.workspaceId === workspaceId || i.ref.agentId === agentId || i.to === agentId || i.envelope?.to === agentId).length;
   }
 
-  private async inFlight(w: Workspace, caller: string, agent: HandoffAgent, phase: "request" | "promote", since: number): Promise<string[]> {
-    const out: string[] = [];
-    const source = async (what: string, read: () => Promise<string | null | false>) => {
-      try { const reason = await read(); if (reason) out.push(reason); }
-      catch (error) { out.push(`Couldn't check ${what}, so nothing was handed off: ${message(error)}.`); }
+  /** Everything that reads Paseo or a file for what is in flight, all at once and last. */
+  private async inFlight(w: Workspace, caller: string, c: Checked, promotion: Promotion | null, successorRecord: AgentRecord | null): Promise<{ blockers: string[]; again: () => string[] }> {
+    type Found = string | string[] | null | false;
+    const agent = c.agent!;
+    const own: (() => string[])[] = [];
+    const unreadable = (what: string, error: unknown) => `Couldn't check ${what}, so nothing was handed off${error instanceof Refusal ? `: ${error.message}` : ""}.`;
+    const source = async (what: string, read: () => Promise<Found>): Promise<string[]> => {
+      try { return [await read()].flat().filter((r): r is string => !!r); }
+      catch (error) { return [unreadable(what, error)]; }
     };
-    await source("Follow-up's message queue", async () => this.queued(w.id, caller) > 0 && "Follow-up messages are still queued or unconfirmed.");
-    await source("check watches", async () => await this.deps.facts.watches(caller) > 0 && "You're waiting for PR checks.");
-    await source("questions asked of you", async () => await this.deps.facts.asked(caller) > 0 && "A question asked of you has no answer yet.");
-    await source("Needs you", async () => { const ask = await this.deps.facts.inboxAsk(caller); return !!ask && `You have an open ask in Needs you: ${ask.slice(0, 80)}`; });
-    await source("background jobs", async () => await this.deps.facts.runningJobs(caller) > 0 && "A background job of yours is still running.");
-    if (agent.pendingPermissions?.length) out.push("A permission prompt of yours is waiting.");
-    if (agent.status === "error") out.push("Your session is in an error state.");
-    if (Number(agent.backgroundWork?.count ?? 0) > 0) out.push("Background work of yours is still registered: a shell, monitor, heartbeat or watch.");
-    if (phase === "promote" && (running(agent.status) || agent.activeTurn)) out.push("The old lead isn't idle.");
-    await source("your subagents", async () => (await this.deps.host.subagents(caller)).some(s => running(s.status)) && "A subagent of yours is still running.");
-    await source("child agents", async () => (await this.deps.host.agents()).some(a => a.labels["paseo.parent-agent-id"] === caller && !a.archivedAt && (running(a.status) || Number(a.backgroundWork?.count ?? 0) > 0)) && "An agent you started is still working.");
-    await source("finish callbacks", async () => await finishCallbacks(this.deps.paseoHome, caller) > 0 && "A finish callback is still outstanding.");
-    await source("pull request watches", async () => await changeRequestWatches(this.deps.paseoHome, caller) > 0 && "A Paseo pull request watch would still message you.");
-    await source("heartbeats and schedules", async () => {
-      const reply = await this.deps.host.schedules() as { schedules?: unknown; error?: unknown } | null;
-      if (!reply || reply.error || !Array.isArray(reply.schedules)) throw new Error("Paseo didn't list its schedules");
-      let mine = 0;
-      for (const s of reply.schedules as { status?: unknown; target?: { type?: unknown; agentId?: unknown } }[]) {
-        const type = s.target?.type;
-        if (type !== "agent" && type !== "new-agent") throw new Error("a schedule has a target this version doesn't know");
-        if (type === "agent" && s.target!.agentId === caller && s.status !== "completed") mine++;
-      }
-      return mine > 0 && `${mine} heartbeat${mine === 1 ? "" : "s"} or schedule${mine === 1 ? "" : "s"} still target${mine === 1 ? "s" : ""} you. Delete ${mine === 1 ? "it" : "them"} first.`;
+    /** Follow-up's own: loaded here, and read again with no await right before the role moves. */
+    const mine = (what: string, load: () => Promise<Now<string | null | false>>) => source(what, async () => {
+      const now = await load();
+      const again = () => { try { const reason = now(); return reason ? [reason] : []; } catch (error) { return [unreadable(what, error)]; } };
+      own.push(again);
+      return again();
     });
-    await source("session timers", async () => {
-      const timers = await sessionTimers(this.deps.directory, caller);
-      if (!timers) return "Follow-up's Claude hook hasn't reported your session timers yet. It does when a turn ends.";
-      if (timers.unknown || timers.count === null) return "Your session timers changed or weren't reported. They are read again when this turn ends.";
-      if (timers.count > 0) return "A session timer (CronCreate, ScheduleWakeup or /loop) is still scheduled. Delete it first.";
-      // Paseo lists background work only for Claude versions it can follow, so Claude's own count must agree.
-      if (timers.background === null) return "Claude didn't report its background work when the last turn ended.";
-      if (timers.background > 0) return "Claude still had background work running when the last turn ended.";
-      return phase === "promote" && timers.at < since && "Your session timers weren't reported after the turn that asked.";
-    });
-    await source("the folder's scheduled tasks", async () => await durableTimers(agent.cwd) && "This folder has durable Claude scheduled tasks.");
-    await source("Session Guard and compaction", async () => await this.deps.host.paused(caller) && "Session Guard or a compaction holds your session.");
-    return out;
+    const counted = (n: Promise<Now<number>>, reason: string) => n.then(now => () => now() > 0 && reason);
+    const blockers = await Promise.all([
+      mine("Follow-up's message queue", async () => () => this.queued(w.id, caller) > 0 && "Follow-up messages are still queued or unconfirmed."),
+      mine("check watches", () => counted(this.deps.facts.watches(caller), "You're waiting for PR checks.")),
+      mine("questions asked of you", () => counted(this.deps.facts.asked(caller), "A question asked of you has no answer yet.")),
+      mine("Needs you", async () => { const now = await this.deps.facts.inboxAsk(caller); return () => { const ask = now(); return !!ask && `You have an open ask in Needs you: ${ask.slice(0, 80)}`; }; }),
+      mine("background jobs", () => counted(this.deps.facts.runningJobs(caller), "A background job of yours has no exit receipt, so it may still be running.")),
+      mine("outside runs", () => counted(this.deps.facts.outsideAsks(w, agent.cwd), "An outside run still has an ask open, or an answer on its way.")),
+      mine("messages Paseo holds", async () => () => !this.proofs.get(caller)?.ok && HANDOFF_HELD_BLOCKER),
+      source("your session", async () => {
+        const now = await this.deps.host.agent(caller);
+        if (!now || now.archivedAt || now.workspaceId !== w.id) return "Paseo doesn't show you as a live agent of this workspace.";
+        const out = profileBlockers(c.record, now, c.env, c.allowed);
+        if (!Array.isArray(now.pendingPermissions)) out.push("Paseo didn't report your permission prompts.");
+        else if (now.pendingPermissions.length) out.push("A permission prompt of yours is waiting.");
+        if (now.status === "error") out.push("Your session is in an error state.");
+        if (Number(now.backgroundWork?.count ?? 0) > 0) out.push("Background work of yours is still registered: a shell, monitor, heartbeat or watch.");
+        if (promotion && (running(now.status) || now.activeTurn)) out.push("The old lead isn't idle.");
+        if (promotion && now.lastUserMessageAt && !(Date.parse(now.lastUserMessageAt) <= promotion.endedAt)) out.push("A message reached the old lead after its turn ended.");
+        if ((now.title ?? null) !== (agent.title ?? null)) out.push("Your title changed during the check.");
+        return out;
+      }),
+      source("the successor", async () => {
+        if (!promotion || !c.record || !c.env) return null;
+        const now = await this.deps.host.agent(promotion.successor);
+        return now ? this.compare(promotion.successor, { record: c.record, agent, env: c.env, allowed: c.allowed }, successorRecord, now) : "Paseo doesn't show the successor.";
+      }),
+      source("your subagents", async () => (await this.deps.host.subagents(caller)).some(s => !SETTLED_SUBAGENT.has(s.status)) && "A subagent of yours is still running."),
+      source("child agents", async () => (await this.deps.host.agents()).some(a => a.labels["paseo.parent-agent-id"] === caller && !a.archivedAt && (running(a.status) || Number(a.backgroundWork?.count ?? 0) > 0)) && "An agent you started is still working."),
+      source("finish callbacks", async () => await finishCallbacks(this.deps.paseoHome, caller) > 0 && "A finish callback is still outstanding."),
+      source("pull request watches", async () => await changeRequestWatches(this.deps.paseoHome, caller) > 0 && "A Paseo pull request watch would still message you."),
+      source("heartbeats and schedules", async () => {
+        const reply = await this.deps.host.schedules() as { schedules?: unknown; error?: unknown } | null;
+        if (!reply || reply.error || !Array.isArray(reply.schedules)) throw new Refusal("Paseo didn't list its schedules");
+        let count = 0;
+        for (const s of reply.schedules as { status?: unknown; target?: { type?: unknown; agentId?: unknown } }[]) {
+          const type = s.target?.type;
+          if (type !== "agent" && type !== "new-agent") throw new Refusal("a schedule has a target this version doesn't know");
+          if (type === "agent" && s.target!.agentId === caller && s.status !== "completed") count++;
+        }
+        return count > 0 && `${count} heartbeat${count === 1 ? "" : "s"} or schedule${count === 1 ? "" : "s"} still target${count === 1 ? "s" : ""} you. Delete ${count === 1 ? "it" : "them"} first.`;
+      }),
+      source("session timers", async () => {
+        const timers = await sessionTimers(this.deps.directory, caller);
+        if (!timers) return "Follow-up's Claude hook hasn't reported your session timers yet. It does when a turn ends.";
+        if (timers.unknown || timers.count === null) return "Your session timers changed or weren't reported. They are read again when this turn ends.";
+        if (timers.count > 0) return "A session timer (CronCreate, ScheduleWakeup or /loop) is still scheduled. Delete it first.";
+        // Paseo lists background work only for Claude versions it can follow, so Claude's own count must agree.
+        if (timers.background === null) return "Claude didn't report its background work when the last turn ended.";
+        if (timers.background > 0) return "Claude still had background work running when the last turn ended.";
+        // The Stop hook writes its report as the turn ends, a little before Paseo's turn-end event reaches the worker.
+        return !!promotion && timers.at < promotion.since && "Your session timers weren't reported after the turn that asked.";
+      }),
+      source("the folder's scheduled tasks", async () => await durableTimers(agent.cwd) && "This folder has durable Claude scheduled tasks."),
+      source("Session Guard and compaction", async () => await this.deps.host.paused(caller) && "Session Guard or a compaction holds your session, or a compaction's continuation never arrived."),
+    ]);
+    return { blockers: blockers.flat(), again: () => own.flatMap(read => read()) };
   }
 
   // ---- promotion --------------------------------------------------------------------------------------------------
@@ -373,45 +549,85 @@ export class MainHandoff {
   }
   private disarm(handoffId: string): void { const handle = this.waiting.get(handoffId); if (handle !== undefined) { this.timers.clear(handle); this.waiting.delete(handoffId); } }
 
-  /** The old lead stayed idle through the quiet window: check everything again, then move the role in one write. */
+  /**
+   * The old lead stayed idle through the quiet window: check everything again, then move the role. The checks end with
+   * what Paseo and the files say; from the last of those reads to the write nothing is awaited. A write of Follow-up's
+   * own in progress at that moment means checking again.
+   */
   private promote(workspaceId: string, handoffId: string, endedAt: number): Promise<void> {
     return this.lane(workspaceId, async () => {
-      if (this.stopped) return;
-      const h = (await this.deps.store.snapshot()).workspaces.find(w => w.id === workspaceId)?.handoff;
-      if (!h || h.id !== handoffId || h.state !== "verified") return;
-      try {
-        // The Stop hook writes its report as the turn ends, a little before Paseo's turn-end event reaches the worker.
-        const c = await this.check(h.from, "promote", Date.parse(h.updatedAt));
-        if (c.blockers.length || c.workspace?.id !== workspaceId) throw new Error(c.blockers.join(" ") || "You're no longer this workspace's main agent.");
-        if (c.agent!.lastUserMessageAt && Date.parse(c.agent!.lastUserMessageAt) > endedAt) throw new Error("A message reached the old lead after its turn ended.");
-        if (!sameValue(h.inputs.envKeys, Object.keys(c.env!).sort()) || h.inputs.modeId !== c.record!.config!.modeId || h.inputs.model !== (c.record!.config?.model ?? null) || h.inputs.thinkingOptionId !== (c.record!.config?.thinkingOptionId ?? null)) throw new Error("The old lead's settings changed since the successor was made.");
-        const differences = await this.verify(h.successor, { record: c.record!, env: c.env!, allowed: c.allowed });
-        if (differences.length) throw new Error(differences.join(" "));
-        const at = this.iso();
-        await this.deps.store.mutateWorkspace(workspaceId, w => {
-          const x = w.handoff;
-          if (this.stopped || !x || x.id !== handoffId || x.state !== "verified") throw new Error("The handoff changed.");
-          if (w.mainAgentId !== x.from || (w.mainGeneration ?? 0) !== x.generation) throw new Error("The main agent changed.");
-          const blockers = workspaceBlockers(w, x.from);
-          if (blockers.length) throw new Error(blockers.join(" "));
-          if (this.queued(w.id, x.from)) throw new Error("A Follow-up message was queued.");
-          setMainAgent(w, x.successor, "handoff", this.now(), { by: `agent:${x.from}`, reason: x.reason });
-          supersede(w, x.from, x.id, at);
-          restore(w, x.successor);
-          w.completion = null; w.declaration = null;
-          Object.assign(x, { state: "promoted", promotedGeneration: w.mainGeneration, updatedAt: at, note: null });
-        });
-        // The role has moved: a failed write keeps retrying (the store's own), and the briefing is queued either way.
-        await this.deps.store.flush().catch(error => console.warn(`[follow-up] after a handoff: ${message(error)}`));
-        const now = (await this.deps.store.snapshot()).workspaces.find(w => w.id === workspaceId)!;
-        this.held.add(handoffId);
-        this.enqueueBriefing(workspaceId, now.handoff!, false);
-        await this.queue?.persist();
-        await this.deps.promoted?.(workspaceId, h.from, h.successor).catch(error => console.warn(`[follow-up] after a handoff: ${message(error)}`));
-      } catch (error) {
-        await this.stop(workspaceId, handoffId, message(error));
+      for (let attempt = 1; ; attempt++) {
+        if (this.stopped) return;
+        const h = (await this.deps.store.snapshot()).workspaces.find(w => w.id === workspaceId)?.handoff;
+        if (!h || h.id !== handoffId || h.state !== "verified") return;
+        const agents = [h.from, h.successor];
+        for (const id of agents) this.stirring.set(id, false);
+        try {
+          const c = await this.check(h.from, { successor: h.successor, since: Date.parse(h.updatedAt), endedAt });
+          if (c.blockers.length || c.workspace?.id !== workspaceId) throw new Refusal(c.blockers.join(" ") || "You're no longer this workspace's main agent.");
+          const config = c.record!.config!;
+          const settings: Handoff["inputs"] = { provider: "claude", cwd: c.record!.cwd, title: c.record!.title ?? null, modeId: config.modeId!, model: config.model ?? null, thinkingOptionId: config.thinkingOptionId ?? null, envKeys: Object.keys(c.env!).sort() };
+          if (!sameValue(h.inputs, settings)) throw new Refusal("The old lead's settings changed since the successor was made.");
+          // Nothing is awaited from here until the role has moved.
+          const own = c.again();
+          if (own.length) throw new Refusal(own.join(" "));
+          if (agents.some(id => this.stirring.get(id))) throw new Refusal("A turn started while the last checks ran.");
+          if (!handoffAllowedNow(this.deps.directory, workspaceId)) throw new Refusal("Hand off main is off.");
+          const at = this.iso();
+          const moved = this.deps.store.commitNow(workspaceId, w => {
+            const x = w.handoff;
+            if (this.stopped || !x || x.id !== handoffId || x.state !== "verified") throw new Refusal("The handoff changed.");
+            if (w.mainAgentId !== x.from || (w.mainGeneration ?? 0) !== x.generation) throw new Refusal("The main agent changed.");
+            const blockers = workspaceBlockers(w, x.from);
+            if (blockers.length) throw new Refusal(blockers.join(" "));
+            setMainAgent(w, x.successor, "handoff", this.now(), { by: `agent:${x.from}`, reason: x.reason });
+            supersede(w, x.from, x.id, at);
+            restore(w, x.successor);
+            w.completion = null; w.declaration = null;
+            Object.assign(x, { state: "promoted", promotedGeneration: w.mainGeneration, updatedAt: at, note: null });
+          });
+          if (moved) { this.unsettled.add(handoffId); await this.settle(workspaceId, handoffId); return; }
+          if (attempt >= COMMIT_TRIES) throw new Refusal("Follow-up's own state kept changing. Call hand_off_main again.");
+        } catch (error) {
+          await this.stop(workspaceId, handoffId, why(error, "Follow-up hit an error while checking. Nothing moved."));
+          return;
+        } finally { for (const id of agents) this.stirring.delete(id); }
+        await this.deps.store.idle();
       }
     });
+  }
+
+  /**
+   * The role changed in memory. Nothing that follows from it happens until it is on disk: the briefing, the messages
+   * that waited, the old lead's flag. A save that fails is tried again on a timer.
+   */
+  private async settle(workspaceId: string, handoffId: string, attempt = 0): Promise<void> {
+    try {
+      await this.deps.store.flush();
+      const state = await this.deps.store.snapshot();
+      const w = state.workspaces.find(w => w.id === workspaceId);
+      const h = w?.handoff;
+      this.unsettled.delete(handoffId);
+      if (w && h && h.id === handoffId && h.state === "promoted" && w.mainAgentId === h.successor) {
+        this.held.add(handoffId);
+        if (!h.deliveredAt && !this.queue?.get(handoffItemId(workspaceId, handoffId))) this.enqueueBriefing(workspaceId, h, false);
+        await this.queue?.persist();
+        if (!this.told.has(handoffId)) {
+          this.told.add(handoffId);
+          await this.deps.promoted?.(workspaceId, h.from, h.successor).catch(error => warn("couldn't tidy up after a handoff", error));
+        }
+      }
+      await this.observe(state);
+      this.queue?.release(HANDOFF_HOLD);
+    } catch (error) {
+      warn("couldn't save a change of main agent yet; trying again", error);
+      this.later(`settle:${handoffId}`, attempt, () => this.lane(workspaceId, () => this.settle(workspaceId, handoffId, attempt + 1)));
+    }
+  }
+
+  private later(key: string, attempt: number, work: () => Promise<void>): void {
+    if (this.stopped || this.retries.has(key)) return;
+    this.retries.set(key, this.timers.set(() => { this.retries.delete(key); void this.track(work()); }, HANDOFF_RETRY_MS[Math.min(attempt, HANDOFF_RETRY_MS.length - 1)]!));
   }
 
   private enqueueBriefing(workspaceId: string, h: Handoff, mayHaveLeft: boolean): void {
@@ -427,28 +643,45 @@ export class MainHandoff {
     await this.deps.store.mutateWorkspace(workspaceId, w => {
       const h = w.handoff;
       if (h?.id === handoffId && (h.state === "creating" || h.state === "verified")) Object.assign(h, { state: "stopped", note: note.slice(0, 600), updatedAt: this.iso() });
-    }).catch(error => console.warn(`[follow-up] couldn't record a stopped handoff: ${message(error)}`));
+    }).catch(error => warn("couldn't record a stopped handoff", error));
   }
 
   // ---- accept, the briefing, rollback -----------------------------------------------------------------------------
 
-  async accept(caller: string): Promise<Record<string, unknown>> {
+  accept(caller: string): Promise<Record<string, unknown>> { return this.answered(() => this.take(caller)); }
+
+  private async take(caller: string): Promise<Record<string, unknown>> {
     const found = (await this.deps.store.snapshot()).workspaces.find(w => w.handoff?.successor === caller);
-    if (!found) throw new Error("No handoff names you as its successor.");
+    if (!found) throw new Refusal("No handoff names you as its successor.");
     return this.lane(found.id, async () => {
-      const done = await this.deps.store.mutateWorkspace(found.id, w => {
-        const h = w.handoff;
-        if (!h || h.successor !== caller) throw new Error("No handoff names you as its successor.");
-        if (h.state === "accepted" && w.mainAgentId === caller && w.mainGeneration === h.promotedGeneration) return { from: h.from, already: true };
-        if (h.state !== "promoted") throw new Error(`There's nothing to accept: the handoff is ${h.state.replace("_", " ")}${h.note ? ` (${h.note})` : ""}.`);
-        if (w.mainAgentId !== caller || w.mainGeneration !== h.promotedGeneration || !w.enable_tracking || w.archived) throw new Error("The main agent changed since the handoff. Nothing to accept.");
-        Object.assign(h, { state: "accepted", briefing: null, updatedAt: this.iso() });
-        return { from: h.from, already: false };
-      });
-      await this.deps.store.flush();
-      await this.observe(await this.deps.store.snapshot());
-      return { accepted: true, previousMainAgentId: done.from, ...(done.already ? { alreadyAccepted: true } : {}), next: "You are the main agent. Carry on from the briefing; call workspace_status for the workspace's record and sync_workspace before you end your turn." };
+      const stands = (w: Workspace) => w.mainAgentId === caller && w.mainGeneration === w.handoff?.promotedGeneration && w.enable_tracking && !w.archived;
+      const now = (await this.deps.store.snapshot()).workspaces.find(w => w.id === found.id);
+      const h = now?.handoff;
+      if (!now || !h || h.successor !== caller) throw new Refusal("No handoff names you as its successor.");
+      const already = h.state === "accepted" && now.mainAgentId === caller && now.mainGeneration === h.promotedGeneration;
+      if (!already) {
+        if (h.state !== "promoted") throw new Refusal(`There's nothing to accept: the handoff is ${h.state.replace("_", " ")}${h.note ? ` (${h.note})` : ""}.`);
+        if (!stands(now)) throw new Refusal("The main agent changed since the handoff. Nothing to accept.");
+        if (this.unsettled.has(h.id)) throw new Refusal("The handoff isn't saved yet, so there's nothing to accept yet. Wait for the \"Follow-up handoff\" message.");
+        if (!await this.received(found.id, h)) throw new Refusal("Follow-up can't see the briefing in your chat yet, so nothing was accepted. It arrives as a message starting \"Follow-up handoff\"; call accept_handoff after reading it.");
+        await this.deps.store.mutateWorkspace(found.id, w => {
+          const x = w.handoff;
+          if (!x || x.id !== h.id || x.state !== "promoted" || !stands(w)) throw new Refusal("The main agent changed since the handoff. Nothing to accept.");
+          Object.assign(x, { state: "accepted", briefing: null, deliveredAt: x.deliveredAt ?? this.iso(), updatedAt: this.iso() });
+          this.unsettled.add(x.id);
+        });
+      }
+      if (this.unsettled.has(h.id)) await this.settle(found.id, h.id);
+      if (this.unsettled.has(h.id)) throw new Refusal("Follow-up couldn't save your accept yet. It keeps trying; call accept_handoff again to confirm.");
+      return { accepted: true, previousMainAgentId: h.from, ...(already ? { alreadyAccepted: true } : {}), next: "You are the main agent. Carry on from the briefing; call workspace_status for the workspace's record and sync_workspace before you end your turn." };
     });
+  }
+
+  /** Whether the briefing is in the successor's own chat: a queued send, or a call from another turn, doesn't show that. */
+  private async received(workspaceId: string, h: Handoff): Promise<boolean> {
+    const ids = new Set([stableMessageId(`handoff:${h.id}`), ...(this.queue?.get(handoffItemId(workspaceId, h.id))?.sentIds ?? [])]);
+    for (const id of ids) if (await this.deps.host.arrived(h.successor, id, h.updatedAt, `${HANDOFF_PREFIX}${h.id}`).catch(() => null) === true) return true;
+    return false;
   }
 
   /** The queue's `handoff` channel and the main-role rules for every other send. */
@@ -459,9 +692,12 @@ export class MainHandoff {
   }
 
   private async resolveBriefing(item: QueueItem): Promise<Resolution> {
-    const w = (await this.deps.store.snapshot()).workspaces.find(w => w.id === item.ref.workspaceId);
+    let w: Workspace | undefined;
+    try { w = (await this.deps.store.snapshot()).workspaces.find(w => w.id === item.ref.workspaceId); }
+    catch { return { defer: "Follow-up couldn't read the handoff" }; }
     const h = w?.handoff;
     if (!w || !h || h.id !== item.ref.handoffId) return { cancel: "The handoff is gone." };
+    if (this.unsettled.has(h.id)) return { defer: HANDOFF_HOLD };
     if (h.state === "accepted") return { settled: "sent" };
     if (h.state !== "promoted" || w.mainAgentId !== h.successor) return { cancel: `The handoff ended${h.note ? `: ${h.note}` : "."}` };
     let agent: HandoffAgent | null;
@@ -472,39 +708,69 @@ export class MainHandoff {
   }
 
   /** A receipt is recorded. Only a successor that can't take messages gives the role back; silence never does. */
-  private async projectBriefing(item: QueueItem): Promise<void> {
+  private async projectBriefing(item: QueueItem, attempt = 0): Promise<void> {
     const { workspaceId, handoffId } = item.ref;
     if (!workspaceId || !handoffId) return;
     if (item.state === "sent") {
-      await this.deps.store.mutateWorkspace(workspaceId, w => { if (w.handoff?.id === handoffId && !w.handoff.deliveredAt) w.handoff.deliveredAt = item.envelope?.at ?? this.iso(); });
+      await this.deps.store.mutateWorkspace(workspaceId, w => { if (w.handoff?.id === handoffId && !w.handoff.deliveredAt) w.handoff.deliveredAt = item.envelope?.at ?? this.iso(); })
+        .catch(error => { warn("couldn't record the briefing's receipt yet; trying again", error); this.later(`sent:${handoffId}`, attempt, () => this.projectBriefing(item, attempt + 1)); });
     } else if (item.state === "failed" && item.gone || item.state === "cancelled" && item.reason === SUCCESSOR_GONE) await this.rollback(workspaceId, handoffId, item.state === "failed" ? SUCCESSOR_LOST : SUCCESSOR_GONE);
   }
 
-  private async rollback(workspaceId: string, handoffId: string, why: string): Promise<void> {
-    const h = (await this.deps.store.snapshot()).workspaces.find(w => w.id === workspaceId)?.handoff;
-    if (!h || h.id !== handoffId || h.state !== "promoted") return;
-    // Not knowing is not "gone": the handoff stays promoted, and the next start (or a Retry of the briefing) asks again.
-    let old: HandoffAgent | null;
-    try { old = await this.deps.host.agent(h.from); }
-    catch (error) { console.warn(`[follow-up] couldn't give the main role back yet: ${message(error)}`); return; }
-    await this.deps.store.mutateWorkspace(workspaceId, w => {
-      const x = w.handoff;
-      // Anyone else's change since (the developer's, another claim) wins.
-      if (!x || x.id !== handoffId || x.state !== "promoted" || w.mainAgentId !== x.successor || w.mainGeneration !== x.promotedGeneration) return;
-      // Over: nothing to hold for or give back, so Follow-up's ordinary succession takes it from here.
-      if (!old || old.archivedAt || old.workspaceId !== w.id) { Object.assign(x, { state: "ended", briefing: null, note: `${why} The old lead is gone too, so the role stays.`, updatedAt: this.iso() }); return; }
-      setMainAgent(w, x.from, "rollback", this.now(), { reason: `The handoff failed: ${why}` });
-      restore(w, x.from);
-      supersede(w, x.successor, x.id, this.iso());
-      Object.assign(x, { state: "rolled_back", briefing: null, note: why, updatedAt: this.iso() });
-    });
-    await this.deps.store.flush();
-    await this.observe(await this.deps.store.snapshot());
+  private rollback(workspaceId: string, handoffId: string, reason: string): Promise<void> {
+    return this.lane(workspaceId, () => this.giveBack(workspaceId, handoffId, reason, 0));
+  }
+
+  /** Gives the role back to the old lead. Whatever can't be read or saved now is tried again on a timer. */
+  private async giveBack(workspaceId: string, handoffId: string, reason: string, attempt: number): Promise<void> {
+    const again = () => this.later(`back:${handoffId}`, attempt, () => this.lane(workspaceId, () => this.giveBack(workspaceId, handoffId, reason, attempt + 1)));
+    try {
+      for (let tries = 1; tries <= COMMIT_TRIES; tries++) {
+        if (this.stopped) return;
+        const h = (await this.deps.store.snapshot()).workspaces.find(w => w.id === workspaceId)?.handoff;
+        if (!h || h.id !== handoffId || h.state !== "promoted" || h.deliveredAt) return;
+        // The developer's Retry put the briefing back on its way: what happens to it decides again.
+        const retried = () => { const item = this.queue?.get(handoffItemId(workspaceId, handoffId)); return reason === SUCCESSOR_LOST && !!item && item.state !== "failed" && item.state !== "cancelled"; };
+        // Not knowing is not "gone": the handoff stays promoted until Paseo answers.
+        const [old, successor] = await Promise.all([this.deps.host.agent(h.from), this.deps.host.agent(h.successor)]);
+        if (reason === SUCCESSOR_GONE && successor && !successor.archivedAt) {
+          // It is back: the briefing goes after all, once the cancelled copy has left the queue.
+          if (this.queue?.list().items.some(i => i.id === handoffItemId(workspaceId, handoffId))) again();
+          else this.enqueueBriefing(workspaceId, h, true);
+          return;
+        }
+        const done = this.deps.store.commitNow(workspaceId, w => {
+          const x = w.handoff;
+          // Anyone else's change since (the developer's, another claim) wins.
+          if (!x || x.id !== handoffId || x.state !== "promoted" || x.deliveredAt || retried() || w.mainAgentId !== x.successor || w.mainGeneration !== x.promotedGeneration) return false;
+          this.unsettled.add(handoffId);
+          // Over: nothing to hold for or give back, so Follow-up's ordinary succession takes it from here.
+          if (!old || old.archivedAt || old.workspaceId !== w.id) { Object.assign(x, { state: "ended", briefing: null, note: `${reason} The old lead is gone too, so the role stays.`, updatedAt: this.iso() }); return true; }
+          setMainAgent(w, x.from, "rollback", this.now(), { reason: `The handoff failed: ${reason}` });
+          restore(w, x.from);
+          supersede(w, x.successor, x.id, this.iso());
+          Object.assign(x, { state: "rolled_back", briefing: null, note: reason, updatedAt: this.iso() });
+          return true;
+        });
+        if (done) { if (done.value) await this.settle(workspaceId, handoffId); return; }
+        await this.deps.store.idle();
+      }
+      again();
+    } catch (error) {
+      warn("couldn't give the main role back yet; trying again", error);
+      again();
+    }
   }
 
   readonly guard: QueueGuard = {
-    // Only a workspace that has handed off (or is about to) fences its sends; everywhere else nothing changes.
-    token: async key => { const w = (await this.deps.store.snapshot()).workspaces.find(w => w.id === key); return w?.handoff ? String(w.mainGeneration ?? 0) : ""; },
+    ready: async () => { await this.deps.store.snapshot(); },
+    // Only workspaces that have handed off (or are about to) fence sends; with none, the token never changes.
+    token: () => {
+      const state = this.deps.store.peek();
+      if (!state) return "unread";
+      return state.workspaces.flatMap(w => w.handoff ? [`${w.id}:${w.mainGeneration ?? 0}:${this.unsettled.has(w.handoff.id) ? "unsaved" : ""}`] : []).join(" ");
+    },
+    sending: agentId => this.sending(agentId),
     route: async (item: QueueItem, target: Target) => {
       if (item.kind === "handoff") return { target };
       const workspaces = (await this.deps.store.snapshot()).workspaces;
@@ -517,9 +783,11 @@ export class MainHandoff {
         redirected ||= !!lead;
         return lead ?? r;
       }))];
+      // Nothing goes to either side of a change of role that isn't saved yet.
+      const unsaved = (r: string) => workspaces.some(w => w.handoff && this.unsettled.has(w.handoff.id) && (w.handoff.from === r || w.handoff.successor === r));
       const waits = (r: string) => workspaces.some(w => w.handoff?.state === "promoted" && w.handoff.successor === r && w.mainAgentId === r);
-      if (recipients[0] && waits(recipients[0])) return { hold: HANDOFF_HOLD };
-      recipients = recipients.filter(r => !waits(r));
+      if (recipients[0] && (unsaved(recipients[0]) || waits(recipients[0]))) return { hold: HANDOFF_HOLD };
+      recipients = recipients.filter(r => !waits(r) && !unsaved(r));
       const same = recipients.length === target.recipients.length && recipients.every((r, i) => r === target.recipients[i]);
       return { target: same ? target : { ...target, recipients }, ...(redirected ? { behindTurn: true } : {}) };
     },
@@ -536,7 +804,7 @@ export class MainHandoff {
     return run;
   }
   private track(work: Promise<void>): Promise<void> {
-    const run = work.catch(error => console.warn(`[follow-up] hand off main: ${message(error)}`));
+    const run = work.catch(error => warn("an event couldn't be handled", error));
     this.running.add(run);
     void run.finally(() => this.running.delete(run));
     return run;

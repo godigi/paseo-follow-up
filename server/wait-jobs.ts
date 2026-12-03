@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, writeFile, rename, lstat, readdir } from "node:fs/promises";
+import { mkdir, readFile, writeFile, rename, lstat } from "node:fs/promises";
+import { lstatSync, readdirSync, readFileSync, type Stats } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { runnerSource } from "./wait-runner-source";
@@ -97,22 +98,26 @@ export class WaitJobs {
   }
 
   /**
-   * How many of the agent's jobs may still be running: started, no exit receipt, and inside their time limit (a runner
-   * killed outright never writes one). Hand off main refuses while any is (shared/handoff.ts). Throws when unreadable.
+   * How many of the agent's jobs may still be running: started, with no exit receipt, however long ago (without
+   * timeout(1) the runner runs a command unbounded, and one killed outright never writes a receipt: only a receipt says
+   * a job ended). Hand off main refuses while any is (shared/handoff.ts). Synchronous, so it can be read again right
+   * before the role moves. Throws when anything can't be read or a receipt isn't one the runner writes.
    */
-  async running(agentId: string, now = Date.now()): Promise<number> {
+  running(agentId: string): number {
     if (!/^[a-z0-9_-]{1,128}$/i.test(agentId)) throw new Error("Invalid agent identity");
+    const stat = (path: string): Stats | null => { try { return lstatSync(path); } catch (error) { if (missing(error)) return null; throw error; } };
     let count = 0;
     for (const root of [this.directory, ...(this.legacyDirectory ? [this.legacyDirectory] : [])]) {
       const mine = join(root, "jobs", agentId);
-      const ids = await readdir(mine).catch(error => { if (missing(error)) return [] as string[]; throw error; });
+      let ids: string[];
+      try { ids = readdirSync(mine); } catch (error) { if (missing(error)) continue; throw error; }
       for (const id of ids) {
-        const path = join(mine, id);
-        if (await lstat(join(path, "result.json")).then(() => true, error => { if (missing(error)) return false; throw error; })) continue;
-        const started = await lstat(join(path, "started")).catch(error => { if (missing(error)) return null; throw error; });
-        if (!started) continue;
-        const limit = Number(await readFile(join(path, "timeout"), "utf8").catch(() => "")) || MAX_JOB_TIMEOUT_SECONDS;
-        if (now - started.mtimeMs < (limit + 600) * 1000) count++;
+        const receipt = join(mine, id, "result.json");
+        const done = stat(receipt);
+        if (done) {
+          if (!done.isFile() || done.size > 16384) throw new Error("Invalid wait job record");
+          resultSchema.parse(JSON.parse(readFileSync(receipt, "utf8")));
+        } else if (stat(join(mine, id, "started"))) count++;
       }
     }
     return count;

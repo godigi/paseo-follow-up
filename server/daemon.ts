@@ -240,14 +240,20 @@ export async function pages<T>(fetch: (cursor?: string) => Promise<{ entries: T[
   }
   throw new Error("Workspace observation exceeded page limit");
 }
-async function compactionPending(agentId: string): Promise<boolean> {
+/**
+ * Whether Smart Session's queue still owes the agent something: a /compact to send, or a continuation after one it sent.
+ * `waited`: how long a sent one's continuation counts (repairs stop waiting after 5 min; Hand off main never does, since
+ * only `resumedAt` says it came).
+ */
+export const compactionOwed = (items: readonly any[], agentId: string, waited = Infinity, now = Date.now()): boolean =>
+  items.some(item => item.agentId === agentId && (["pending", "sending"].includes(item.state) || (item.state === "sent" && item.continueAfterCompaction && !item.resumedAt && !(now - Date.parse(item.createdAt) >= waited))));
+async function compactionPending(agentId: string, waited = 300_000): Promise<boolean> {
   // Read again only when the file changed (observe-reads-shared-files-once-per-tick); a missing queue is none.
   const queue = await readSharedJson(join(paseoHome, "plugin-data/smart-session/compactions.json"), (raw: any) => {
     if (raw?.version !== 1 || !Array.isArray(raw.items)) throw new Error("Compaction queue unavailable");
     return raw as { items: any[] };
   });
-  if (!queue) return false;
-  return queue.items.some((item: any) => item.agentId === agentId && (["pending", "sending"].includes(item.state) || (item.state === "sent" && Date.now() - Date.parse(item.createdAt) < 300_000 && item.continueAfterCompaction && !item.resumedAt)));
+  return !!queue && compactionOwed(queue.items, agentId, waited);
 }
 /** Smart Session delivered a /compact to this agent just before `endedAt` (shared/status.ts compactionDelivered). */
 export async function compactionJustDelivered(agentId: string, endedAt: number): Promise<boolean> {
@@ -696,7 +702,7 @@ export class PaseoGateway implements Gateway {
    * active turn). Session Guard pauses and pending permission prompts defer it; an unavailable agent falls back to the
    * next. DeliveryDeferred means nothing was sent (safe to retry); any other error came after the message went out.
    */
-  async deliverTo(target: { workspaceId: string | null; recipients: string[] }, text: string, messageId: string, by?: string, images?: { data: string; mimeType: string }[], queued?: boolean): Promise<Delivered> {
+  async deliverTo(target: { workspaceId: string | null; recipients: string[] }, text: string, messageId: string, by?: string, images?: { data: string; mimeType: string }[], queued?: boolean, fence?: () => void): Promise<Delivered> {
     let attempted = false;
     return this.connect(async client => {
       for (const id of target.recipients) {
@@ -708,7 +714,6 @@ export class PaseoGateway implements Gateway {
         if (guarded) throw new DeliveryDeferred("waiting for Session Guard to resume the agent");
         if (a.pendingPermissions.length) throw new DeliveryDeferred("waiting for the agent's permission prompt");
         if (conversationGone(a.lastError)) throw new ConversationGone(id, a.lastError!);
-        attempted = true;
         await beforeSend(id, messageId, by).catch(() => undefined);
         // Paseo 0.17.2+ answers with a receipt (queued behind the turn, or the behavior a provider fell back to); kept on
         // the queue item and its record. 0.17.1 and older answer nothing, and nothing changes.
@@ -716,6 +721,9 @@ export class PaseoGateway implements Gateway {
         // A recipient that can't take images gets the words and a line saying so, never a send that fails on every try.
         const support = images?.length ? imageSupport(a as { provider?: string | null }) : null;
         const words = support && !support.ok ? text + imagesLeftOff(images!.length, support) : text;
+        // The last look at who leads, with no await between it and the send (a main agent changed: nothing goes).
+        fence?.();
+        attempted = true;
         // A handoff briefing waits behind a running turn (nonAgentMessageQueue, required before a handoff), never steers it.
         try { receipt = await client.sendMessage(id, words, { messageId, activeTurnBehavior: queued ? "queue" : "steer", ...(images?.length && support?.ok ? { images } : {}) }); }
         catch (error) { if (conversationGone(error)) throw new ConversationGone(id, error instanceof Error ? error.message : String(error)); throw error; }
@@ -845,7 +853,8 @@ export class PaseoGateway implements Gateway {
         return client.scheduleList();
       }),
       create: options => this.connect(client => client.createAgent({ ...options, labels: {} })),
-      paused: async agentId => !!this.guard.waiting(await this.guard.read(), { agentIds: [agentId] }) || this.compacting(agentId),
+      paused: async agentId => !!this.guard.waiting(await this.guard.read(), { agentIds: [agentId] }) || await this.compacting(agentId) || compactionPending(agentId, Infinity),
+      arrived: (agentId, messageId, since, marker) => this.arrivedMessage(agentId, messageId, since, marker),
     };
   }
   /** The Done label, sent only when it changes (once per workspace after a restart). */

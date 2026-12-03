@@ -3,7 +3,7 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { MESSAGE_STUCK_MS, PASEO_UNREACHABLE, PROBE_MS, PROBE_SLOW_MS, PROBE_BACKOFF_AFTER_MS, envelopeText, ambiguousDelay, GONE_REASON, QUEUE_ATTEMPT_MS, QUEUE_CAP_MS, QUEUE_QUIET_MS, QUEUE_RECENT, neverLeftDelay, queueFileSchema, queueItemSchema, type QueueFile, type QueueItem, type QueueItemInput, type NewQueueItem, type QueueKind, type DeliveryReceipt, deliveryReceipt } from "../shared/queue";
-import { ConversationGone, DeliveryDeferred, idRefused, realTimers, stableMessageId, withDeadline, type Timers } from "./delivery";
+import { ConversationGone, DeliveryDeferred, RoleMoved, idRefused, realTimers, stableMessageId, withDeadline, type Timers } from "./delivery";
 import { WriteBehind, type WriteHealth } from "./write-behind";
 import type { Workspace } from "../shared/model";
 import type { ImageRef } from "../shared/images";
@@ -47,22 +47,29 @@ export interface Channel {
   companions?(key: string, target: Target): Promise<NewQueueItem[]>;
 }
 /**
- * Main-role rules applied to every fresh send (Hand off main, server/handoff.ts). `token` is the workspace's main-role
- * generation: one that changed between resolving an item and sending it resolves again. `route` redirects a lead that
- * handed its role on to the current main, or holds the item while a new main hasn't accepted.
+ * Main-role rules applied to every fresh send (Hand off main, server/handoff.ts). `token` says, with no await, which
+ * main roles stand: one that changed between resolving an item and the very call that sends it resolves it again.
+ * `route` redirects a lead that handed its role on to the current main, or holds the item while a new main hasn't
+ * accepted. `sending` is told of every message about to go straight into an agent's chat, and then whether it did.
  */
 export interface QueueGuard {
-  token(key: string): Promise<string>;
+  ready(): Promise<void>;
+  token(): string;
   /** `behindTurn`: this send waits behind the recipient's running turn instead of steering it. */
   route(item: QueueItem, target: Target): Promise<{ target: Target; behindTurn?: boolean } | { hold: string }>;
+  sending(agentId: string): (reached: boolean) => void;
 }
-export const MAIN_CHANGED_REASON = "the main agent changed; checking who it goes to";
+export const MAIN_CHANGED_REASON = new RoleMoved().message;
+const UNSAVED_REASON = "Follow-up couldn't save the message; it tries again";
 /** A send that left: who got it, and Paseo's receipt (0.17.2+; null before). */
 export type Delivered = { to: string; receipt: DeliveryReceipt | null };
 /** How messages reach Paseo. PaseoGateway in the worker; fakes in tests. */
 export interface Courier {
-  /** Sends to the first available recipient and returns it. DeliveryDeferred: nothing was sent. `queued`: wait behind a running turn, never steer it. */
-  deliverTo(target: Target, text: string, messageId: string, by?: string, images?: { data: string; mimeType: string }[], queued?: boolean): Promise<string | Delivered>;
+  /**
+   * Sends to the first available recipient and returns it. DeliveryDeferred: nothing was sent. `queued`: wait behind a
+   * running turn, never steer it. `fence`: called with no await before the send itself; it throws when nothing may go.
+   */
+  deliverTo(target: Target, text: string, messageId: string, by?: string, images?: { data: string; mimeType: string }[], queued?: boolean, fence?: () => void): Promise<string | Delivered>;
   /** Whether `messageId` is in the agent's chat since `since` (`marker`: the text to look for where ids aren't kept). Null: unknown. */
   arrived(agentId: string, messageId: string, since: string, marker: string): Promise<boolean | null>;
   /** Connect-only: whether Paseo answers, on the worker's one connection, without reading or waking any agent. */
@@ -123,8 +130,8 @@ export class MessageQueue {
   private loaded = false;
   readonly writer: WriteBehind<QueueFile>;
   guard: QueueGuard | null = null;
-  /** Each resolved item's workspace token, compared again right before its envelope goes. */
-  private tokens = new Map<string, string>();
+  /** queue.json was there and couldn't be read: what it held is unknown for as long as this worker runs. */
+  unreadable = false;
   /** Sends that went out (tests and the harness count them). */
   sends = 0;
   private images: QueueImages | null;
@@ -144,7 +151,7 @@ export class MessageQueue {
   async load(): Promise<void> {
     let file: QueueFile = { version: 1, items: [], recent: [], migrations: [] };
     try { file = queueFileSchema.parse(JSON.parse(await readFile(join(this.directory, QUEUE_FILE), "utf8"))); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.warn(`[follow-up] queue.json unreadable, starting empty: ${error instanceof Error ? error.message : String(error)}`); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") { this.unreadable = true; console.warn(`[follow-up] queue.json unreadable, starting empty: ${error instanceof Error ? error.message : String(error)}`); } }
     for (const item of file.items) {
       if (item.state === "sending") Object.assign(item, { state: "uncertain", reason: "Follow-up reloaded mid-send", nextAt: this.iso() });
       else if (item.state === "failed" && !item.gone) Object.assign(item, item.envelope ? { state: "uncertain", reason: UNKNOWN_REASON, nextAt: this.iso() } : { state: "queued", reason: null, nextAt: this.iso() });
@@ -284,9 +291,11 @@ export class MessageQueue {
     const now = this.now();
     const due = [...this.items.values()].filter(i => i.key === key && (this.dueAt(i) ?? Infinity) <= now);
     const ready: { item: QueueItem; target: Target }[] = [];
+    // The main roles as they stood before anything here was resolved.
+    if (this.guard) await this.guard.ready();
+    const token = this.guard?.token() ?? "";
     for (const item of due) {
       if (this.stopped) return;
-      const token = this.guard ? await this.guard.token(item.key) : "";
       let target = await this.prepare(item);
       if (target && this.guard) {
         const routed = await this.guard.route(item, target);
@@ -294,7 +303,6 @@ export class MessageQueue {
         if ("hold" in routed) { item.behindTurn = true; await this.neverLeft(item, routed.hold); continue; }
         if (routed.behindTurn) item.behindTurn = true;
         target = routed.target;
-        this.tokens.set(item.id, token);
       }
       if (target) ready.push({ item, target });
     }
@@ -317,7 +325,7 @@ export class MessageQueue {
         }
       }
       group.items.sort((x, y) => (x.priority === y.priority ? 0 : x.priority === "now" ? -1 : 1) || x.createdAt.localeCompare(y.createdAt));
-      await this.send(group.items, group.target);
+      await this.send(group.items, group.target, token);
     }
   }
   /** Resolves one item. Returns where it goes, or null when it settled, was cancelled, waits, or arrived already. */
@@ -364,49 +372,60 @@ export class MessageQueue {
    * A lone item keeps its own messageId; several share one derived from their ids (stableMessageId), so a resend after
    * the chat showed it missing is the same message again.
    */
-  private async send(items: QueueItem[], target: Target): Promise<void> {
+  private async send(items: QueueItem[], target: Target, token: string): Promise<void> {
     const base = items.length === 1 ? items[0]!.messageId : stableMessageId(`envelope:${items.map(i => i.id).join("|")}`);
     // A messageId Paseo refused for good (a stuck receipt) is replaced by one derived from it, the same on every resend.
     const generation = Math.max(...items.map(i => i.generation));
     const messageId = generation ? stableMessageId(`${base}:${generation}`) : base;
     const at = this.iso();
     const before = items.map(i => ({ envelope: i.envelope, sentIds: i.sentIds }));
+    // Never sent before under this id: a confirmation then comes from this very send, not from a receipt Paseo kept.
+    const first = items.every(i => !i.sentIds.includes(messageId)) && !this.recent.some(i => i.sentIds.includes(messageId));
     for (const item of items) Object.assign(item, { state: "sending", envelope: { messageId, to: null, at }, nextAt: null, sentIds: item.sentIds.includes(messageId) ? item.sentIds : [...item.sentIds, messageId].slice(-50) });
-    await this.saveNow();
+    /** Nothing left: the items are as they were, and wait for `reason`. */
+    const undo = async (reason: string, now: boolean) => {
+      for (const [i, item] of items.entries()) {
+        Object.assign(item, before[i]);
+        await this.neverLeft(item, reason);
+        if (now) item.nextAt = this.iso();
+      }
+      this.save();
+    };
+    // A handoff's briefing that can't be saved is tried again: nothing else would ever look at one left `sending`.
+    try { await this.saveNow(); }
+    catch (error) { if (!items.some(i => i.kind === "handoff")) throw error; await undo(UNSAVED_REASON, false); return; }
     for (const item of items) await this.project(item);
     if (this.stopped) return;
     const by = items.find(i => i.by === "developer")?.by ?? items.find(i => i.by)?.by;
     // Every part's pasted images ride the envelope, read from their files for this send (a resend reads them again).
     const refs = items.flatMap(i => i.images);
     const images = refs.length && this.images ? await this.images.read(refs) : [];
-    // The main agent changed since these were resolved: nothing is sent, and they resolve again.
-    if (this.guard) for (const item of items) {
-      const token = this.tokens.get(item.id);
-      if (token === undefined || token === await this.guard.token(item.key)) continue;
-      for (const [i, moved] of items.entries()) {
-        this.tokens.delete(moved.id);
-        Object.assign(moved, before[i]);
-        await this.neverLeft(moved, MAIN_CHANGED_REASON);
-        moved.nextAt = this.iso();
-      }
-      this.save();
-      return;
-    }
-    for (const item of items) this.tokens.delete(item.id);
+    // A main agent changed since these were resolved: nothing is sent, and they resolve again. The courier asks once
+    // more with no await before its own send.
+    const guard = this.guard;
+    const fence = guard ? () => { if (guard.token() !== token) throw new RoleMoved(); } : undefined;
+    if (guard && guard.token() !== token) { await undo(MAIN_CHANGED_REASON, true); return; }
+    const queued = items.some(i => i.kind === "handoff" || i.behindTurn);
+    const text = envelopeText(items.map(i => i.text));
+    const marks = (guard ? target.recipients : []).map(id => [id, guard!.sending(id)] as const);
+    const told = (reached: string | null) => { for (const [id, mark] of marks.splice(0)) mark(id === reached); };
     try {
       this.sends++;
-      const queued = items.some(i => i.kind === "handoff" || i.behindTurn);
-      const text = envelopeText(items.map(i => i.text));
-      const delivery = queued ? this.courier.deliverTo(target, text, messageId, by, images.length ? images : undefined, true)
+      const delivery = fence ? this.courier.deliverTo(target, text, messageId, by, images.length ? images : undefined, queued, fence)
+        : queued ? this.courier.deliverTo(target, text, messageId, by, images.length ? images : undefined, true)
         : this.courier.deliverTo(target, text, messageId, by, ...(images.length ? [images] as const : []));
       const sent = await withDeadline(delivery, this.attemptMs * this.scale, "Paseo didn't confirm the message in time", this.timers);
+      // Straight into the chat: not queued behind a turn, and no slash command (Paseo sends nothing it held with one).
+      told(first && !queued && !text.trimStart().startsWith("/") && (typeof sent === "string" || sent.receipt?.deliveryStatus !== "queued") ? typeof sent === "string" ? sent : sent.to : null);
       // A stopped worker writes nothing: the next one owns queue.json and reads this send back as uncertain.
       if (this.stopped) return;
       const { to, receipt: real } = typeof sent === "string" ? { to: sent, receipt: null } : sent;
       const receipt = real ?? harnessReceipt(this.directory);
       for (const item of items) { if (item.envelope) item.envelope.to = to; item.receipt = receipt; await this.settle(item, "sent", null, to); }
     } catch (error) {
+      told(null);
       if (this.stopped) return;
+      if (error instanceof RoleMoved) { await undo(MAIN_CHANGED_REASON, true); return; }
       for (const item of items) {
         if (error instanceof DeliveryDeferred) { item.envelope = null; await this.neverLeft(item, error.message); continue; }
         if (error instanceof ConversationGone) { Object.assign(item, { state: "failed", nextAt: null, gone: error.agentId, reason: GONE_REASON }); await this.project(item); continue; }
@@ -419,7 +438,8 @@ export class MessageQueue {
         if (idRefused(error) && item.generation === generation) item.generation++;
         await this.project(item);
       }
-      if (!(error instanceof DeliveryDeferred)) console.warn(`[follow-up] message to ${target.recipients.join(", ")} not confirmed: ${error instanceof Error ? error.message : String(error)}`);
+      // A handoff's error text is never repeated (server/handoff-files.ts Refusal).
+      if (!(error instanceof DeliveryDeferred)) console.warn(`[follow-up] message to ${target.recipients.join(", ")} not confirmed${items.some(i => i.kind === "handoff") ? "" : `: ${error instanceof Error ? error.message : String(error)}`}`);
       this.save();
     }
   }

@@ -55,11 +55,27 @@ async function hooks(event, extra) {
 }
 
 let second = false;
+let interrupted = false;
 async function turn(text) {
+  interrupted = false;
   write({ type: "system", subtype: "init", session_id: session, uuid: randomUUID(), cwd: process.cwd(), tools: [], mcp_servers: [], model, permissionMode, apiKeySource: "none", slash_commands: [], output_style: "default", skills: [], plugins: [], claude_code_version: "2.1.333" });
   const calls = [];
   const use = async (name, input) => { const reply = await call(name, input).catch(error => ({ isError: true, text: String(error) })); calls.push({ name, ...reply }); return reply; };
-  if (text.includes("HANDOFF-NOW") || text.includes("TRY-PLAN")) {
+  if (text.includes("SLOW-LONG")) {
+    // A turn long enough to be stopped; a stopped one ends as Claude's does, with no Stop hook.
+    for (let i = 0; i < 300 && !interrupted; i++) await sleep(100);
+    if (interrupted) {
+      await appendFile(join(config, "fake-receipts.jsonl"), JSON.stringify({ agentId: process.env.PASEO_AGENT_ID, text, calls, interrupted }) + "\n");
+      write({ type: "result", subtype: "error_during_execution", is_error: true, session_id: session, uuid: randomUUID(), duration_ms: 10, duration_api_ms: 10, num_turns: 1, stop_reason: null, total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, modelUsage: {}, permission_denials: [], errors: [] });
+      return;
+    }
+  } else if (text.includes("REGISTER-PR")) {
+    await use("follow_register_pr", { repo: "example/app", number: 7, stack: "synthetic" });
+  } else if (text.includes("SET-TIMER")) {
+    await use("follow_update_obligation", { title: "Synthetic release probe", status: "waiting", trigger: { event: "at", inMinutes: 1 } });
+  } else if (text.includes("Synthetic release probe")) {
+    await use("follow_update_obligation", { title: "Synthetic release probe", status: "done", evidence: "Synthetic: it arrived." });
+  } else if (text.includes("HANDOFF-NOW") || text.includes("TRY-PLAN")) {
     const input = { briefing: "Synthetic briefing: keep the fictional checklist moving.", reason: "Context is large" };
     const dry = await use("follow_hand_off_main", input);
     const planId = (() => { try { return JSON.parse(dry.text).planId; } catch { return null; } })();
@@ -88,6 +104,7 @@ createInterface({ input: process.stdin }).on("line", line => {
     if (initialize && message.request.mcpServers) servers = { ...servers, ...message.request.mcpServers };
     if (message.request?.subtype === "mcp_set_servers") servers = { ...servers, ...message.request.servers };
     if (message.request?.subtype === "set_permission_mode") permissionMode = message.request.mode;
+    if (message.request?.subtype === "interrupt") interrupted = true;
     const response = initialize ? { commands: [], agents: [], output_style: "default", available_output_styles: ["default"], models: [{ value: "haiku", displayName: "Haiku", description: "Synthetic" }], account: {}, claude_code_version: "2.1.333", mcp_servers_applied: true } : {};
     write({ type: "control_response", response: { subtype: "success", request_id: message.request_id, response } });
   } else if (message.type === "user") {
