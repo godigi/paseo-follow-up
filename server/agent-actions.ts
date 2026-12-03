@@ -15,8 +15,8 @@ import { recoveryBatch } from "../shared/follow-up";
 import { prLink, type PrLink } from "../shared/presentation";
 import { flagHeadline, workspaceHeadline } from "../shared/headline";
 import { resolveUntil, sectionOf, type InboxRow } from "../shared/inbox";
-import { activeNeeds, isDeveloperAsk, isDeveloperAskKey, needKey, needsYou } from "../shared/attention";
-import { bringBackAsks, laterAsks, rowLaterAsks, type RowLaterChange } from "../shared/ask-later";
+import { activeNeeds, isDeveloperAsk, isDeveloperAskKey, needKey, needsInLater, needsYou } from "../shared/attention";
+import { applyAskLater, bringBackAsks, laterAsks, rowLaterAsks, undoAsks, type RowLaterChange } from "../shared/ask-later";
 import type { Pr, State, Workspace } from "../shared/model";
 import { configuredReviewers, reviewerLoginSchema, noReviewers, resolveReviewers, reviewerConfig, reviewerLabel, withoutAuthor, type ReviewerEntry } from "../shared/reviewers";
 import { findWorkspace } from "./engine";
@@ -89,7 +89,7 @@ export function rowLaterWriter(store: Pick<Store, "snapshot" | "mutateWorkspace"
     for (const change of changes) {
       const w = (await store.snapshot()).workspaces.find(w => w.enable_tracking && !w.archived && w.mainAgentId === change.agentId);
       if (!w || !rowLaterAsks(w, change, now())) continue;
-      await store.mutateWorkspace(w.id, current => { const next = rowLaterAsks(current, change, now()); if (next) current.askLater = next; });
+      await store.mutateWorkspace(w.id, current => { const next = rowLaterAsks(current, change, now()); if (next) applyAskLater(current, next); });
     }
   };
 }
@@ -99,7 +99,7 @@ const clip = (text: string, max: number) => text.length > max ? `${text.slice(0,
 
 /** The developer's control panel switches (Auto-send, Resume, Retry). The button and the agent tool share it. */
 /** `timeZone`: where a snooze's "tonight"/"tomorrow" are (the developer's, from their client; the host's without one). */
-export function controlWorkspace(state: State, input: { workspaceId: string; enable_auto_sends?: boolean; clearHold?: boolean; retryBatchId?: string; retryTask?: string; taskAuto?: { key: string; auto: boolean }; mainAgentId?: string; snooze?: { until: string } | null; snoozeKeys?: string[] }, now = Date.now(), timeZone?: string | null, actor: Actor = DEVELOPER): Workspace {
+export function controlWorkspace(state: State, input: { workspaceId: string; enable_auto_sends?: boolean; clearHold?: boolean; retryBatchId?: string; retryTask?: string; taskAuto?: { key: string; auto: boolean }; mainAgentId?: string; snooze?: { until: string; at?: string } | null; snoozeKeys?: string[]; undoSnooze?: string }, now = Date.now(), timeZone?: string | null, actor: Actor = DEVELOPER): Workspace {
   const w = findWorkspace(state, input.workspaceId);
   if (!w.enable_tracking || w.archived) throw new Error("Activate this workspace before changing follow-up controls.");
   if (input.mainAgentId && input.mainAgentId !== w.mainAgentId) {
@@ -107,12 +107,20 @@ export function controlWorkspace(state: State, input: { workspaceId: string; ena
     setMainAgent(w, input.mainAgentId, "developer", now);
   }
   if (input.enable_auto_sends !== undefined) { if (input.enable_auto_sends) turnAutoSendOn(w, now); else w.enable_auto_sends = false; }
-  // Later on a workspace's own Needs-you row, and Bring back now (null). Questions and unsent or failed answers move
-  // only on the developer's own Later (every-open-question-keeps-its-workspace-in-needs-you).
+  // Later on a workspace's own Needs-you row, Bring back now (null) and Undo. Questions and unsent or failed answers
+  // move only on the developer's own Later (every-open-question-keeps-its-workspace-in-needs-you), and each move takes
+  // only the items the clicked row showed (`snoozeKeys`).
   const developer = isDeveloperActor(actor);
   const picked = input.snoozeKeys;
-  if (input.snooze === null) {
-    if (developer && w.askLater?.length) w.askLater = bringBackAsks(w, picked ?? null);
+  if (input.undoSnooze !== undefined) {
+    if (developer) {
+      const back = undoAsks(w, input.undoSnooze, picked ?? null);
+      if (back) applyAskLater(w, back);
+      if (w.snooze && w.snooze.at === input.undoSnooze) w.snooze = w.snooze.was ? { ...w.snooze.was } : null;
+    }
+  } else if (input.snooze === null) {
+    const back = developer ? bringBackAsks(w, picked ?? null) : null;
+    if (back) applyAskLater(w, back);
     if (!picked || picked.some(k => !isDeveloperAskKey(k))) w.snooze = null;
   } else if (input.snooze) {
     const until = resolveUntil(input.snooze.until, new Date(now), timeZone);
@@ -121,9 +129,17 @@ export function controlWorkspace(state: State, input: { workspaceId: string; ena
     const targets = picked ? items.filter(i => picked.includes(i.key)) : items;
     if (!targets.length) throw new Error("Nothing needs you on this workspace, so there's nothing to put off.");
     const others = targets.some(i => !isDeveloperAsk(i));
-    if (developer && targets.some(isDeveloperAsk)) w.askLater = laterAsks(w, targets.map(i => i.key), until, now);
+    const at = input.snooze.at ?? new Date(now).toISOString();
+    const inLater = needsInLater(w, items, now);
+    if (developer && targets.some(isDeveloperAsk)) { const next = laterAsks(w, targets.map(i => i.key), until, now, at); if (next) applyAskLater(w, next); }
     else if (!developer && !others) throw new Error("Only questions and answers need the developer here, and only their own Later puts those off. Nothing was changed.");
-    if (others) w.snooze = { until, at: new Date(now).toISOString(), keys: items.map(needKey), by: actorBy(actor) };
+    if (others) {
+      // Only what the row showed goes to Later: a need that turned up just before the click stays in Needs you.
+      const except = picked ? items.filter(i => !isDeveloperAsk(i) && !picked.includes(i.key) && !inLater.has(i.key)).map(needKey) : [];
+      const prior = w.snooze;
+      w.snooze = { until, at, keys: items.map(needKey), by: actorBy(actor), ...(except.length ? { except } : {}),
+        was: prior ? { until: prior.until, at: prior.at, keys: [...prior.keys], ...(prior.by ? { by: prior.by } : {}), ...(prior.except ? { except: [...prior.except] } : {}) } : null };
+    }
   }
   if (input.clearHold) w.hold = null;
   if (input.retryTask) {

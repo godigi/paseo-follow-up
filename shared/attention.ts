@@ -242,12 +242,20 @@ export const isDeveloperAsk = (i: Pick<NeedItem, "kind">) => i.kind === "questio
 /** The same, from an item's key (a row's `owns`, follow.control `snoozeKeys`). */
 export const isDeveloperAskKey = (key: string) => key.startsWith("question:") || key.startsWith("answer:");
 
-type Later = Pick<Workspace, "snooze" | "askLater" | "prs">;
-/** Whether a Later's time still stands: its time hasn't come, no need turned up that "next event" wasn't set over, or its PR is still open. */
-export function laterStands(l: { until: string; seen?: readonly string[] }, known: readonly string[], w: Pick<Workspace, "prs">, now: number): boolean {
-  if (l.until === "next-event") { const seen = new Set(l.seen ?? []); return known.every(k => seen.has(k)); }
-  if (l.until.startsWith("pr:")) { const state = w.prs.find(p => p.key === l.until.slice(3))?.snapshot?.state; return state !== "MERGED" && state !== "CLOSED"; }
-  return Date.parse(l.until) > now;
+type Later = Pick<Workspace, "snooze" | "askLater" | "askLaterSeen" | "prs">;
+/** Whether any of these needs (needKey) isn't among those a Later was set over. */
+export function newNeed(known: readonly string[], seen: readonly string[]): boolean {
+  const over = new Set(seen);
+  return known.some(k => !over.has(k));
+}
+/**
+ * Whether a Later's end still lies ahead: its time hasn't come, its PR is still open, or, for "next event", no need has
+ * turned up that it wasn't set over (`turnedUp`). Coverage found ended is dropped for good (shared/ask-later.ts endLater).
+ */
+export function laterStands(until: string, turnedUp: () => boolean, w: Pick<Workspace, "prs">, now: number): boolean {
+  if (until === "next-event") return !turnedUp();
+  if (until.startsWith("pr:")) { const state = w.prs.find(p => p.key === until.slice(3))?.snapshot?.state; return state !== "MERGED" && state !== "CLOSED"; }
+  return Date.parse(until) > now;
 }
 
 /**
@@ -257,19 +265,21 @@ export function laterStands(l: { until: string; seen?: readonly string[] }, know
  *   question shows beside a covered one, and no other snooze (an agent's, one saved before records named who set it)
  *   hides it.
  * - Anything else is under the workspace's Later while every need on the list was there when it was set: a new one ends
- *   it for all of them.
+ *   it for all of them. One that was there but that the clicked row didn't show (`except`) was never put off.
  */
 export function needsInLater(w: Later, items: readonly NeedItem[], now: number): Map<string, string> {
   const out = new Map<string, string>();
   if (!items.length || !w.snooze && !w.askLater?.length) return out;
   const known = items.map(needKey);
   const records = new Map((w.askLater ?? []).filter(r => r.by === "developer").map(r => [r.key, r]));
+  let fresh: boolean | undefined;
+  const turnedUp = () => fresh ??= newNeed(known, w.askLaterSeen ?? []);
   const z = w.snooze;
-  const covered = z ? new Set(z.keys) : null;
-  const standing = !!z && (z.until === "next-event" || Date.parse(z.until) > now) && known.every(k => covered!.has(k));
+  const standing = !!z && (z.until === "next-event" || Date.parse(z.until) > now) && !newNeed(known, z.keys);
+  const except = new Set(z?.except);
   items.forEach((i, at) => {
-    if (isDeveloperAsk(i)) { const r = records.get(known[at]!); if (r && laterStands(r, known, w, now)) out.set(i.key, r.until); }
-    else if (standing) out.set(i.key, z!.until);
+    if (isDeveloperAsk(i)) { const r = records.get(known[at]!); if (r && laterStands(r.until, turnedUp, w, now)) out.set(i.key, r.until); }
+    else if (standing && !except.has(known[at]!)) out.set(i.key, z!.until);
   });
   return out;
 }
@@ -527,7 +537,7 @@ export function doneFoldWords(merged: number, closed: number): { show: string; h
   return { show: merged && closed ? `${n} more: ${merged} merged, ${closed} closed` : `${n} more ${what}`, hide: `Hide ${what}`, spoken: `${n} ${what} PR${n === 1 ? "" : "s"}` };
 }
 /** "2 of 6 PRs merged, 3 need you, 1 to fix": counts that say where the work stands. */
-export function headline(w: Workspace, now = Date.now()): HeadlinePart[] {
+export function headline(w: Workspace, now = Date.now(), needs?: number): HeadlinePart[] {
   const bar = stackBar(w);
   const parts: HeadlinePart[] = [];
   const state = summary(w, now);
@@ -539,7 +549,7 @@ export function headline(w: Workspace, now = Date.now()): HeadlinePart[] {
       : [{ text: done("shipped"), tone: "success" }];
   }
   parts.push({ text: bar.total ? prCountText(bar) : "No PRs registered yet" });
-  const need = needsYou(w, now).length;
+  const need = needs ?? activeNeeds(w, now).length;
   if (need) parts.push({ text: `${need} need${need === 1 ? "s" : ""} you`, tone: "warning" });
   // A PR whose only open condition waits on a person (a-human-only-outcome-is-a-human-item) isn't the agent's to fix.
   const personOnly = (p: Pr) => !p.snapshot?.conflict && !p.snapshot?.failedChecks?.length && !!w.heldTasks?.some(h => h.held === "person" && h.task.target === p.key);

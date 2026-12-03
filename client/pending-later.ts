@@ -6,7 +6,7 @@
  * the client's copy shows it (at most `CONFIRMED_KEEP_MS`); a refusal drops it. Memory only.
  */
 import { rowLaterAsks, type RowLaterChange } from "../shared/ask-later";
-import { needsYou } from "../shared/attention";
+import { needKey, needsYou } from "../shared/attention";
 import type { Workspace } from "../shared/model";
 
 export const CONFIRMED_KEEP_MS = 30_000;
@@ -24,11 +24,10 @@ export function subscribePendingLater(listener: () => void) { listeners.add(list
 /** Hold the move before its request. Does nothing when the row shows no question or answer it would move. */
 export function holdLater(w: Workspace, change: RowLaterChange, now = Date.now()): void {
   let held = change;
+  // The needs there at the click: a "next event" Later drawn ahead ends on a newer one, as the worker's record does.
+  if (change.change === "later") held = { ...change, seen: needsYou(w, now).map(needKey) };
   if (change.change === "undo") held = { ...change, at: (w.askLater ?? []).filter(r => r.row === change.agentId).map(r => r.at).sort().at(-1) };
-  const next = rowLaterAsks(w, held, now);
-  if (!next) return;
-  // The keys the move covers, so it is the same move however the copy changes under it.
-  if (held.change === "later") held = { ...held, keys: next.filter(r => r.row === held.agentId && r.at === held.at).map(r => r.key.slice(0, r.key.indexOf("|"))) };
+  if (!rowLaterAsks(w, held, now)) return;
   commit({ ...entries, [keyOf(w.id, change.agentId)]: { change: held } });
 }
 export function confirmLater(workspaceId: string, agentId: string): void {
@@ -45,7 +44,7 @@ export function withPendingLater<W extends { id: string }>(w: W, pending: Readon
   for (const k in pending) {
     if (!k.startsWith(`${w.id}/`)) continue;
     const next = rowLaterAsks(out as unknown as Workspace, pending[k]!.change, now);
-    if (next) out = { ...out, askLater: next };
+    if (next) out = { ...out, ...next };
   }
   return out;
 }
@@ -53,10 +52,12 @@ export function withPendingLater<W extends { id: string }>(w: W, pending: Readon
 /** Whether the worker's copy already reads as the move makes it. */
 function shows(w: Workspace, change: RowLaterChange): boolean {
   const records = w.askLater ?? [];
+  const over = (k: string) => records.find(r => r.key.startsWith(`${k}|`));
   if (change.change === "later") return (change.keys ?? []).every(k => {
-    const record = records.find(r => r.key.startsWith(`${k}|`));
+    const record = over(k);
     return record ? record.until === change.until : !needsYou(w).some(i => i.key === k);
   });
+  if (change.change === "back" && change.keys) return !change.keys.some(over);
   return !records.some(r => r.row === change.agentId && (change.change !== "undo" || r.at === change.at));
 }
 /** Drops the confirmed moves this worker's copy shows. Read from the worker's copy, never the overlaid one. */

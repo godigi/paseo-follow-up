@@ -192,8 +192,10 @@ export const batchSchema = z.object({
    */
   movedOn: z.object({ at: z.string(), why: z.enum(["changed", "gone", "retried", "duplicate"]), reason: z.string() }).optional(),
 });
-/** When a developer's Later over one need ends: an ISO time, "next-event" (a need not in `seen`) or "pr:<repo#n>". */
-const laterStampSchema = z.object({ until: z.string(), at: z.string(), seen: z.array(z.string()).optional(), /** The agent row whose Later set it. */ row: z.string().optional() });
+/** When a developer's Later over one need ends: an ISO time, "next-event" (a need not in `askLaterSeen`) or "pr:<repo#n>". */
+const laterStampSchema = z.object({ until: z.string(), at: z.string(), /** The agent row whose Later set it. */ row: z.string().optional() });
+/** A workspace's Later (`Workspace.snooze`). `except`: needs there when it was set that the clicked row didn't show. */
+const snoozeStampSchema = z.object({ until: z.string(), at: z.string(), keys: z.array(z.string()), by: z.string().optional(), except: z.array(z.string()).optional() });
 /** The developer's Later over one question or answer: the need it covers (`key`, needKey), who set it, and what it replaced (`was`, for Undo). */
 export const askLaterSchema = laterStampSchema.extend({ key: z.string(), by: z.literal("developer"), was: laterStampSchema.nullable().optional() });
 export type AskLater = z.infer<typeof askLaterSchema>;
@@ -213,15 +215,21 @@ export const workspaceSchema = z.object({
   enable_tracking: z.boolean().default(false), enable_auto_sends: z.boolean().default(false), hold: z.string().nullable(), archived: z.boolean(),
   /**
    * Later on a workspace-only Needs-you row (no inbox flag to snooze): `until` an ISO time or "next-event", over the
-   * needs it was set on (`keys`, needKey). A new need or the time ends it (needsInLater). Null: not snoozed. `by`: who
-   * set it ("developer" or "agent:<id>"). It never hides a question or an answer: only `askLater` does.
+   * needs there when it was set (`keys`, needKey). A new need or the time ends it, for good (endLater). Null: not
+   * snoozed. `by`: who set it ("developer" or "agent:<id>"). `was`: the Later it replaced, for Undo. It never hides a
+   * question or an answer: only `askLater` does.
    */
-  snooze: z.object({ until: z.string(), at: z.string(), keys: z.array(z.string()), by: z.string().optional() }).nullable().optional(),
+  snooze: snoozeStampSchema.extend({ was: snoozeStampSchema.nullable().optional() }).nullable().optional(),
   /**
    * The developer's own Later over their questions and unsent or failed answers, one record per need
    * (every-open-question-keeps-its-workspace-in-needs-you, shared/ask-later.ts). Nothing else puts a question in Later.
    */
   askLater: z.array(askLaterSchema).optional(),
+  /**
+   * The needs (needKey) the "next event" records of `askLater` were set over, kept once however many records there are:
+   * a need not in it ends them all, for good (endLater).
+   */
+  askLaterSeen: z.array(z.string()).optional(),
   /**
    * Needs-you items the developer dismissed (dismissing-anything-in-needs-you-sends-the-agent-nothing): the item's key
    * and its print (shared/attention.ts dismissPrint), what it said, when and by whom. An item stays hidden while its

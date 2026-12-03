@@ -6,6 +6,7 @@ import { withoutWithdrawnAsks, type InboxRow } from "../shared/inbox";
 import type { Question } from "../shared/questions";
 import { withSettledBrief } from "../shared/optimistic-answers";
 import { confirmLater, dropLater, holdLater } from "./pending-later";
+import { mainRowAsks } from "../shared/home";
 import type { RowLaterChange } from "../shared/ask-later";
 import type { Workspace } from "../shared/model";
 import { onNoReviewRepos, setHandedBackPrs } from "../shared/pr-workflow";
@@ -147,14 +148,33 @@ export function createInboxStore(client: PluginClientContext) {
   const moveAsks = (agentIds: readonly string[], change: (row: InboxRow) => Omit<RowLaterChange, "agentId"> | null) => {
     const held: { workspaceId: string; agentId: string }[] = [];
     for (const r of view().rows) {
-      if (!agentIds.includes(r.agentId) || !r.workspaceId) continue;
-      const w = workspaceOf?.(r.workspaceId) as Workspace | undefined;
-      const move = w?.mainAgentId === r.agentId ? change(r) : null;
+      if (!agentIds.includes(r.agentId)) continue;
+      const w = mainOf(r);
+      const move = w ? change(r) : null;
       if (!move) continue;
       holdLater(w!, { ...move, agentId: r.agentId });
       held.push({ workspaceId: w!.id, agentId: r.agentId });
     }
     return { confirm: () => { for (const h of held) confirmLater(h.workspaceId, h.agentId); }, drop: () => { for (const h of held) dropLater(h.workspaceId, h.agentId); } };
+  };
+  /** The workspace this row's agent is main agent of, as the client holds it. */
+  const mainOf = (r: InboxRow): Workspace | null => {
+    const w = r.workspaceId ? workspaceOf?.(r.workspaceId) as Workspace | undefined : undefined;
+    return w?.mainAgentId === r.agentId ? w : null;
+  };
+  /**
+   * The questions and answers each of these main agent rows shows, for the move to cover and nothing else: what the
+   * surface passed (`shown`, the keys it drew), else the row as this client holds it at the click (⌘K).
+   */
+  const asksShown = (agentIds: readonly string[], shown: Record<string, string[]> | undefined): Record<string, string[]> => {
+    const out: Record<string, string[]> = {};
+    for (const r of view().rows) {
+      if (!agentIds.includes(r.agentId)) continue;
+      const w = mainOf(r);
+      const keys = shown?.[r.agentId] ?? (w ? mainRowAsks(w, !!r.snooze, Date.now()) : null);
+      if (keys) out[r.agentId] = keys;
+    }
+    return out;
   };
 
   const labelOf = (agentIds: string[]) => agentIds.length === 1 ? titleOf(agentIds[0]) : `${agentIds.length} agents`;
@@ -217,7 +237,8 @@ export function createInboxStore(client: PluginClientContext) {
       for (const id of agentIds) inflight.add(id);
       try { await signOffNow(agentIds, options); } finally { for (const id of agentIds) inflight.delete(id); }
     },
-    async snooze(requested: string[], until: string) {
+    /** `shown`: per agent, the question and answer keys the surface drew for it; the Later covers those and no others. */
+    async snooze(requested: string[], until: string, shown?: Record<string, string[]>) {
       const agentIds = requested.filter(id => !inflight.has(id));
       if (!agentIds.length) return;
       for (const id of agentIds) inflight.add(id);
@@ -226,23 +247,25 @@ export function createInboxStore(client: PluginClientContext) {
         const flagged = (data?.rows ?? []).filter(r => agentIds.includes(r.agentId) && r.needs);
         const prev = Object.fromEntries(flagged.map(r => [r.agentId, r.snooze]));
         const at = new Date().toISOString();
-        const asks = moveAsks(flagged.map(r => r.agentId), r => ({ change: "later", until, at, again: !!r.snooze }));
+        const askKeys = asksShown(flagged.map(r => r.agentId), shown);
+        const asks = moveAsks(flagged.map(r => r.agentId), r => ({ change: "later", until, at, keys: askKeys[r.agentId] ?? [] }));
         patch(agentIds, r => ({ ...r, snooze: { until, at } }));
         if (flagged.length) recent = { kind: "later", agentIds: flagged.map(r => r.agentId), label: labelOf(flagged.map(r => r.agentId)), at: Date.now(), batch: false, until, prev };
         emit();
-        await act({ action: "snooze", agentIds, until }).then(asks.confirm, error => { asks.drop(); throw error; });
+        await act({ action: "snooze", agentIds, until, askKeys }).then(asks.confirm, error => { asks.drop(); throw error; });
       } finally { for (const id of agentIds) inflight.delete(id); }
       refresh();
     },
     /** Bring back now: the rows leave Later for Needs you at once; the daemon confirms on the next read. */
-    async unsnooze(requested: string[]) {
+    async unsnooze(requested: string[], shown?: Record<string, string[]>) {
       const agentIds = requested.filter(id => !inflight.has(id));
       if (!agentIds.length) return;
       for (const id of agentIds) inflight.add(id);
       try {
-        const asks = moveAsks(agentIds, r => r.snooze ? { change: "back" } : null);
+        const askKeys = asksShown(agentIds, shown);
+        const asks = moveAsks(agentIds, r => r.snooze ? { change: "back", ...(askKeys[r.agentId] ? { keys: askKeys[r.agentId] } : {}) } : null);
         patch(agentIds, r => r.needs ? { ...r, snooze: null } : r);
-        await act({ action: "unsnooze", agentIds }).then(asks.confirm, error => { asks.drop(); throw error; });
+        await act({ action: "unsnooze", agentIds, askKeys }).then(asks.confirm, error => { asks.drop(); throw error; });
       } finally { for (const id of agentIds) inflight.delete(id); }
       refresh();
     },

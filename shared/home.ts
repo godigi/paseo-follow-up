@@ -2,7 +2,7 @@ import { CHECKS_NOT_STARTED, PR_CHECKING_WORD, checksState } from "./pr-status";
 import { finishedTask } from "./finished";
 import type { ArchiveFacts } from "./row-menu";
 import { sendingOf, type Sending } from "./sending";
-import { isDeveloperAsk, isDeveloperAskKey, laterWake, liveLine, needsInLater, needsYou, prTone, stackOrder, type NeedItem, type PrTone } from "./attention";
+import { activeNeeds, isDeveloperAsk, isDeveloperAskKey, laterWake, liveLine, needsInLater, needsYou, prTone, stackOrder, type NeedItem, type PrTone } from "./attention";
 import { activity, type Activity } from "./activity";
 import { followUpObligations, recoveryBatch } from "./follow-up";
 import { sayNew, rowWord, flagHeadline, HEADLINE_ICON, HEADLINE_TONE, HEADLINE_WORD, workspaceHeadline, withoutBriefQuestions, type Headline, type HeadlineKey, type HeadlineTone } from "./headline";
@@ -342,6 +342,41 @@ function splitNeeds(w: Workspace, now: number): Split {
   return { all, later, active: all.filter(i => !later.has(i.key)), put: all.filter(i => later.has(i.key)) };
 }
 const keysOf = (items: readonly NeedItem[]) => items.map(i => i.key);
+/** Another root agent's row keeps the workspace's items besides its questions and answers. */
+const otherItems = (p: Split) => p.all.filter(i => !isDeveloperAsk(i));
+/** The main agent's row: in Needs you, all but the asks the developer put in Later; in Later, those asks and the rest. */
+const mainItems = (p: Split, snoozed: boolean) => snoozed ? [...p.put.filter(isDeveloperAsk), ...otherItems(p)] : p.all.filter(i => !(isDeveloperAsk(i) && p.later.has(i.key)));
+/** What the main agent's pill speaks for: its row's items while its flag is in Needs you, else what counts now. */
+export function mainAgentNeeds(w: Workspace, row: Pick<InboxRow, "needs" | "snooze"> | null, now: number): NeedItem[] {
+  return row?.needs && !row.snooze ? mainItems(splitNeeds(w, now), false) : activeNeeds(w, now);
+}
+/** The questions and answers the main agent's row shows, by key: what a Later or Bring back now on it covers. */
+export const mainRowAsks = (w: Workspace, snoozed: boolean, now: number): string[] => keysOf(mainItems(splitNeeds(w, now), snoozed).filter(isDeveloperAsk));
+/** The Needs-you items a row shows: its own (Workstream.owns), never the rest of its workspace's. With no row, all. */
+export function rowNeeds(items: readonly NeedItem[], s: Pick<Workstream, "owns"> | null | undefined): NeedItem[] {
+  if (!s?.owns) return [...items];
+  const own = new Set(s.owns);
+  return items.filter(i => own.has(i.key));
+}
+/**
+ * The row the workspace view's More menu reads: Home's selected row where it speaks for itself (an agent's flag or
+ * Later, a workspace's own row, one added for its questions), else the workspace's own row over what the view shows
+ * (the side panel, the tab, a running agent's pane): what counts now, or what is in Later when that is all there is.
+ */
+export function viewRow(w: Workspace, row: Workstream | null | undefined, now: number): Workstream {
+  if (row && (row.purpose !== "agent" || row.group === "needs" || row.group === "older" || row.group === "later")) return row;
+  const all = needsYou(w, now);
+  const later = needsInLater(w, all, now);
+  const mine = rowNeeds(all, row);
+  const active = mine.filter(i => !later.has(i.key));
+  const put = !active.length && !!mine.length;
+  return { key: `ws:${w.id}`, agentId: w.mainAgentId, workspaceId: w.id, title: row?.title ?? w.title, agent: null, word: null, line: "", purpose: "workspace",
+    group: put ? "later" : "needs", wakeAt: put ? laterWake(later, mine) : null, owns: keysOf(put ? mine : active) } as unknown as Workstream;
+}
+/** An agent row's Later or Bring back now, as the inbox takes it (`askKeys`): the questions and answers the row shows. */
+export function shownAsks(s: Pick<Workstream, "agentId" | "purpose" | "owns">): Record<string, string[]> | undefined {
+  return s.agentId && s.purpose === "agent" && s.owns ? { [s.agentId]: s.owns.filter(isDeveloperAskKey) } : undefined;
+}
 
 /** The Home group of a tracked workspace without an agent row: the order buildHome uses below. */
 export function trackedGroup(w: Workspace, now: number): HomeGroupId {
@@ -424,10 +459,8 @@ export function buildHome(input: { rows: InboxRow[]; tracked: Workspace[]; paseo
     const base = { key: `agent:${row.agentId}`, agentId: row.agentId, workspaceId: row.workspaceId, title: t.primary, agent: t.agent, project: project(row.workspaceId), readyToArchive: false, purpose: "agent" as const };
     const main = !!w && w.mainAgentId === row.agentId;
     const p = w ? split(w) : null;
-    /** The workspace's items besides its questions and answers: another root agent's row keeps them. */
-    const others = p ? p.all.filter(i => !isDeveloperAsk(i)) : [];
-    /** The main agent's: everything but the asks the developer put in Later. */
-    const mine = p ? p.all.filter(i => !(isDeveloperAsk(i) && p.later.has(i.key))) : [];
+    const others = p ? otherItems(p) : [];
+    const mine = p ? mainItems(p, false) : [];
     if (section === "needs") {
       // The workspace's items go with its main agent's flag; another root agent's flag stands on its own.
       const items = main ? withoutBriefQuestions(mine, row) : [];
@@ -445,7 +478,7 @@ export function buildHome(input: { rows: InboxRow[]; tracked: Workspace[]; paseo
     } else if (section === "later") {
       const h = flagHeadline({ ...row, snooze: null }, now);
       // The main agent's row in Later shows the asks the developer put there; the others stay in Needs you below.
-      const put = main ? [...p!.put.filter(isDeveloperAsk), ...others] : others;
+      const put = main ? mainItems(p!, true) : others;
       out.push(make({ ...base, group: "later", tier: null, icon: "AlarmClock", tone: "muted", word: h ? rowWord(h) : null,
         line: h && sayNew(h.line, { chip: prChip(w)?.label }) !== rowWord(h) ? sayNew(h.line, { chip: prChip(w)?.label }) : "", badges: [], pr: prChip(w), at: row.needs?.since ?? null, wakeAt: row.snooze?.until ?? null,
         ...(w ? { owns: keysOf(put) } : {}) }));

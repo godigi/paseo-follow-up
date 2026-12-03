@@ -7,7 +7,7 @@ import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { activeNeeds, needsInLater, needsYou } from "../shared/attention";
 import { rowLaterAsks } from "../shared/ask-later";
-import { buildHome, flagAgentOf, homeCounts, nextAgent, nextNeeds, type HomeModel, type Workstream } from "../shared/home";
+import { buildHome, flagAgentOf, homeCounts, nextAgent, nextNeeds, shownAsks, type HomeModel, type Workstream } from "../shared/home";
 import { deckCards, groupIn, park, startSession, sync, type DeckCard } from "../shared/catch-up";
 import { digestLine, workstreams } from "../shared/overseer";
 import { pillState } from "../shared/headline";
@@ -221,7 +221,7 @@ test("an outside run's asks are the developer's asks too", () => {
   assert.equal(deck([running(MAIN)], w)[0]!.key, `ws:${W}|${"questionId" in id ? id.questionId : ""}`);
 });
 
-test("#287: a pending Done check keeps Messages and Send now; a dismissed repair stays dismissed; nothing else leaks", () => {
+test("a pending Done check keeps Messages and Send now; a dismissed repair stays dismissed; nothing else leaks", () => {
   const done = { id: "b-done", state: "pending", attempts: 0, createdAt: at(10), sentAt: null, settledAt: null, activityAt: null, result: null,
     tasks: [{ key: "completion:done", kind: "completion", target: W, title: "Declare Done", fingerprint: "f" }] };
   const withDone = ops({ questions: [question("Q3")], batches: [done as never], runtimeBusy: true });
@@ -320,14 +320,17 @@ async function worker(t: TestContext, dir?: string) {
   const inbox = testStore(Inbox, root, { enabled: async () => ({ enable_inbox: true, enable_inbox_pr_closed: true }), directory, sources: { ledger: async () => [], defer: async () => false, session: async () => false, schedule: async () => false }, guard: async () => null, graceMs: 5, now: () => NOW, rowLater: rowLaterWriter(store, () => NOW) });
   if (!dir) await inbox.store.mutate(s => { s.importedAt = at(0); s.lastSeen = at(1); s.primedAt = at(0); s.notifiedAt = at(0); s.entries[MAIN] = { ...newEntry(MAIN), needs: flag(5) }; });
   const read = async () => { const rows = (await inbox.list()).rows; const w = (await store.snapshot()).workspaces[0]!; return { rows, w, model: home(rows, w) }; };
+  /** What the developer's click on the main agent's row sends along: the questions and answers it shows. */
+  const shows = async () => shownAsks((await read()).model.byKey.get(`agent:${MAIN}`)!);
+  const move = async (action: "snooze" | "unsnooze", until?: string, actor = DEVELOPER) => inbox.act({ action, agentIds: [MAIN], ...(until ? { until } : {}), askKeys: await shows() }, actor);
   const agentTools = new AgentActions({ store, inbox, prActions: {} as never, engine: {} as never, reviewersFor: () => [], now: () => NOW } as unknown as AgentActionDeps);
-  return { root, store, inbox, read, agentTools, restart: async () => { await inbox.store.flush(); await store.flush(); return worker(t, root); } };
+  return { root, store, inbox, read, shows, move, agentTools, restart: async () => { await inbox.store.flush(); await store.flush(); return worker(t, root); } };
 }
 
 test("the developer's Later on the main agent's row covers the questions it shows, through sign-off, restart and new ones", async t => {
   const f = await worker(t);
   assert.deepEqual(owners((await f.read()).model), [`agent:${MAIN}`]);
-  await f.inbox.act({ action: "snooze", agentIds: [MAIN], until: at(600) }, DEVELOPER);
+  await f.move("snooze", at(600));
   let { w, model } = await f.read();
   assert.deepEqual(w.askLater!.map(r => [r.key.split("|")[0], r.by, r.until, r.row]), [["question:Q3", "developer", at(600), MAIN]]);
   assert.equal(homeCounts(model).needs, 0);
@@ -338,7 +341,7 @@ test("the developer's Later on the main agent's row covers the questions it show
   ({ model } = await f.read());
   assert.deepEqual(model.byKey.get(`ws:${W}`)!.owns, ["question:Q4"]);
   // Re-timing the Later row moves only what it covers.
-  await f.inbox.act({ action: "snooze", agentIds: [MAIN], until: at(900) }, DEVELOPER);
+  await f.move("snooze", at(900));
   ({ w, model } = await f.read());
   assert.deepEqual(w.askLater!.map(r => [r.key.split("|")[0], r.until]), [["question:Q3", at(900)]]);
   await f.inbox.act({ action: "undo", agentIds: [MAIN] }, DEVELOPER);
@@ -357,13 +360,13 @@ test("the developer's Later on the main agent's row covers the questions it show
 
 test("Bring back now, a flag that ends a next-event Later, and an agent's snooze", async t => {
   const f = await worker(t);
-  await f.inbox.act({ action: "snooze", agentIds: [MAIN], until: at(600) }, DEVELOPER);
-  await f.inbox.act({ action: "unsnooze", agentIds: [MAIN] }, agentActor("orchestrator"));
+  await f.move("snooze", at(600));
+  await f.move("unsnooze", undefined, agentActor("orchestrator"));
   assert.equal((await f.read()).w.askLater!.length, 1, "an agent can't bring back what the developer put off");
-  await f.inbox.act({ action: "snooze", agentIds: [MAIN], until: at(600) }, DEVELOPER);
-  await f.inbox.act({ action: "unsnooze", agentIds: [MAIN] }, DEVELOPER);
+  await f.move("snooze", at(600));
+  await f.move("unsnooze");
   assert.deepEqual((await f.read()).w.askLater, []);
-  await f.inbox.act({ action: "snooze", agentIds: [MAIN], until: "next-event" }, DEVELOPER);
+  await f.move("snooze", "next-event");
   assert.equal(homeCounts((await f.read()).model).needs, 0);
   await f.inbox.apply([{ agentId: MAIN, event: { type: "turn_end", outcome: "completed", detail: "Finished" } }]);
   const woke = await f.read();
@@ -380,7 +383,7 @@ test("Bring back now, a flag that ends a next-event Later, and an agent's snooze
 
 test("a flag that breaks a timed Later leaves the covered question in Later", async t => {
   const f = await worker(t);
-  await f.inbox.act({ action: "snooze", agentIds: [MAIN], until: at(600) }, DEVELOPER);
+  await f.move("snooze", at(600));
   await f.inbox.permissionRequested({ id: MAIN, workspaceId: W, parentAgentId: null }, { id: "p1", title: "Run the migration?" });
   const { model } = await f.read();
   assert.equal(model.byKey.get(`agent:${MAIN}`)!.group, "needs");
@@ -389,10 +392,10 @@ test("a flag that breaks a timed Later leaves the covered question in Later", as
 
 test("the client's row Later takes the row's questions with it on the click, and a refusal lets go", () => {
   const w = one();
-  holdLater(w, { agentId: MAIN, change: "later", until: at(600), at: at(180) }, NOW);
+  holdLater(w, { agentId: MAIN, change: "later", until: at(600), at: at(180), keys: ["question:Q3"] }, NOW);
   const held = withPendingLater(w, pendingLater(), NOW);
   assert.equal(homeCounts(home([row(MAIN, { needs: flag(5), snooze: { until: at(600), at: at(180) } })], held)).needs, 0, "no row of its own flashes up");
-  settleLater({ ...w, askLater: rowLaterAsks(w, { agentId: MAIN, change: "later", until: at(600), at: at(181) }, NOW)! } as Workspace);
+  settleLater({ ...w, ...rowLaterAsks(w, { agentId: MAIN, change: "later", until: at(900), at: at(181), keys: ["question:Q3"] }, NOW)! } as Workspace);
   assert.equal(Object.keys(pendingLater()).length, 1, "unconfirmed: kept");
   dropLater(W, MAIN);
   assert.equal(withPendingLater(w, pendingLater(), NOW), w);

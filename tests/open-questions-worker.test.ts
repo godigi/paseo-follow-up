@@ -43,11 +43,16 @@ test("the developer's Later on a question, through the real worker, survives Ref
   await worker.call("follow.control", { workspaceId: FIXTURE.workspaceId, snooze: { until: tomorrow }, snoozeKeys: [`question:${FIXTURE.questionId}`] });
   assert.deepEqual(await covered(), [[`question:${FIXTURE.questionId}`, "developer", tomorrow, null]]);
   assert.equal((await get()).snooze ?? null, null, "a row of questions alone sets no workspace snooze");
+  // A restart with the workspace row's coverage left in place keeps it.
+  await worker.stop(); running = false;
+  worker = start(); running = true;
+  await worker.call("follow.list", {});
+  assert.deepEqual(await covered(), [[`question:${FIXTURE.questionId}`, "developer", tomorrow, null]], "a restart keeps the workspace row's Later");
   await worker.call("follow.control", { workspaceId: FIXTURE.workspaceId, snooze: null, snoozeKeys: [`question:${FIXTURE.questionId}`] });
   assert.deepEqual(await covered(), []);
 
   // The main agent's row.
-  await worker.call("follow.inbox-act", { action: "snooze", agentIds: [FIXTURE.agentId], until: tomorrow });
+  await worker.call("follow.inbox-act", { action: "snooze", agentIds: [FIXTURE.agentId], until: tomorrow, askKeys: { [FIXTURE.agentId]: [`question:${FIXTURE.questionId}`] } });
   const mine = [[`question:${FIXTURE.questionId}`, "developer", tomorrow, FIXTURE.agentId]];
   await until(async () => (await covered()).length === 1);
   assert.deepEqual(await covered(), mine);
