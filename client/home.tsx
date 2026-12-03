@@ -21,7 +21,7 @@ import { useQuery } from "@tanstack/react-query";
 import { browserStatusRpc, controlRpc, inboxBriefRpc, sendRpc } from "../shared/contracts";
 import { isDeveloperAsk, laterWake, needsInLater, needsYou } from "../shared/attention";
 import { briefAsks, briefCardShown, liveBrief } from "../shared/brief";
-import { briefPane, flagAgentOf, rowFor, followUpLog, lastWorkdayEnd, nextNeeds, paneButtons, prChipSpoken, sameText, sinceLabel, type HomeGroupId, type HomeModel, type LogLine, type Workstream } from "../shared/home";
+import { briefPane, flagAgentOf, rowFor, rowNeeds, shownAsks, followUpLog, lastWorkdayEnd, nextNeeds, paneButtons, prChipSpoken, sameText, sinceLabel, type HomeGroupId, type HomeModel, type LogLine, type Workstream } from "../shared/home";
 import { age, backLabel, snoozeUntil, type InboxRow } from "../shared/inbox";
 import { errorText } from "../shared/errors";
 import { prLinksByNumber } from "../shared/presentation";
@@ -495,7 +495,7 @@ function DetailSendNow({ s, theme, compact, deps }: { s: Workstream; theme: Them
   </View>;
 }
 
-function DetailPane({ s, model, theme, compact, deps, openFull, signOffNext, ask, onBack, openAgent, navigation }: {
+export function DetailPane({ s, model, theme, compact, deps, openFull, signOffNext, ask, onBack, openAgent, navigation }: {
   s: Workstream; model: HomeModel; theme: Theme; compact: boolean; deps: HomeDeps;
   /** Home's navigation: the workspace view's links, and Open on the view's tab. */
   navigation?: PluginScreenProps["navigation"];
@@ -534,7 +534,9 @@ function DetailPane({ s, model, theme, compact, deps, openFull, signOffNext, ask
   const [laterOpen, setLaterOpen] = useKept(`home:${s.key}:later`, false);
   const [busy, setBusy] = useState<string | null>(null);
   const b = flagAgent ? liveBrief(brief.data?.brief) : null;
-  const asks = w ? needsYou(w) : [];
+  // The pane shows what its row owns, never the rest of the workspace's items (rowNeeds).
+  const workspaceNeeds = w ? needsYou(w) : [];
+  const asks = rowNeeds(workspaceNeeds, s);
   const items = asks.map(i => i.kind);
   // Say it once: when a Needs-you row already carries the row's line (a question's title or detail), skip the headline.
   const echoed = !!s.line && asks.some(i => sameText(i.title, s.line) || ("detail" in i && sameText(i.detail, s.line)));
@@ -555,6 +557,14 @@ function DetailPane({ s, model, theme, compact, deps, openFull, signOffNext, ask
   };
   const respond = (p: Permission, response: { behavior: "allow" | "deny"; selectedActionId?: string; message?: string }) =>
     run(`perm:${p.id}`, () => agent.handle!.respondToPermission({ requestId: p.id, response: response as never }), response.behavior === "allow" ? "Allowed" : "Denied");
+  // The reply goes to the row's agent. A row added for a workspace's asks has no flag's handle (`agent`), and its
+  // reply clears nothing: the questions stay until they're answered.
+  const paseo = usePaseo();
+  const reply = async (text: string, images?: { data: string; mimeType: string }[]) => {
+    await paseo.agents.ref(s.agentId!).send(text, images?.length ? { images } : undefined);
+    inbox.refresh();
+  };
+  const replyHint = s.purpose === "asks" ? null : undefined;
   const color = glyphColor(s, c, compact);
 
   // A snoozed row says when it comes back and offers Bring back now, on every width.
@@ -562,12 +572,14 @@ function DetailPane({ s, model, theme, compact, deps, openFull, signOffNext, ask
   // same way, over what the row shows.
   const bringBack = async (keys: string[]) => { await control({ workspaceId: w!.id, snooze: null, snoozeKeys: keys }); live.refresh(); };
   const wsSnooze = !row?.needs && w && s.purpose !== "agent" && s.group === "later" && s.wakeAt ? { until: s.wakeAt, keys: s.owns ?? [] } : null;
-  const later = row?.needs && row.snooze ? { until: row.snooze.until, back: () => inbox.unsnooze([s.agentId!]) }
+  // The agent row's Later and Bring back now cover the questions and answers it shows (shownAsks).
+  const laterAgent = (until: string) => void inbox.snooze([s.agentId!], until, shownAsks(s));
+  const later = row?.needs && row.snooze ? { until: row.snooze.until, back: () => inbox.unsnooze([s.agentId!], shownAsks(s)) }
     : wsSnooze ? { until: wsSnooze.until, back: () => bringBack(wsSnooze.keys) } : null;
   // Workspace Later under an agent flag: the agent's row shows, and the workspace's own items stay put off until their
   // time (the developer chose that; a new item still breaks it). Said in the pane so it isn't hidden (docs/needs-you.md).
   // Its questions in Later have a Later row of their own.
-  const inLater = w ? needsInLater(w, asks, Date.now()) : new Map<string, string>();
+  const inLater = w ? needsInLater(w, workspaceNeeds, Date.now()) : new Map<string, string>();
   const underItems = row?.needs && s.purpose === "agent" ? asks.filter(i => !isDeveloperAsk(i) && inLater.has(i.key)) : [];
   const wsUnder = underItems.length ? { until: laterWake(inLater, underItems)!, keys: underItems.map(i => i.key) } : null;
   const laterText = later ? `Later ${laterLabel(later.until, Date.now())}` : "";
@@ -620,7 +632,7 @@ function DetailPane({ s, model, theme, compact, deps, openFull, signOffNext, ask
     </View>
     {laterOpen && <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
       {laterChoices(new Date(), tr).map(([k, label]) =>
-        <Button key={k} testID={`${MOVE_TEST_IDS.later}-${k}`} theme={theme} compact={compact} kind="ghost" title={label} onPress={() => { setLaterOpen(false); void inbox.snooze([s.agentId!], snoozeUntil(k, new Date())); }} />)}
+        <Button key={k} testID={`${MOVE_TEST_IDS.later}-${k}`} theme={theme} compact={compact} kind="ghost" title={label} onPress={() => { setLaterOpen(false); laterAgent(snoozeUntil(k, new Date())); }} />)}
     </View>}
   </View>;
 
@@ -654,7 +666,7 @@ function DetailPane({ s, model, theme, compact, deps, openFull, signOffNext, ask
   </View>;
   const laterModal = compact && <Modal title={tr("moves.laterSheet")} open={laterSheet} onOpenChange={setLaterSheet}>
     <Modal.Content contentContainerStyle={{ paddingVertical: 8 }}>
-      {laterTimes.map(([k, label]) => <Pressable key={k} testID={`${MOVE_TEST_IDS.later}-${k}`} accessibilityRole="button" onPress={() => { setLaterSheet(false); void inbox.snooze([s.agentId!], snoozeUntil(k, new Date())); }}
+      {laterTimes.map(([k, label]) => <Pressable key={k} testID={`${MOVE_TEST_IDS.later}-${k}`} accessibilityRole="button" onPress={() => { setLaterSheet(false); laterAgent(snoozeUntil(k, new Date())); }}
         style={({ pressed }) => ({ minHeight: 48, justifyContent: "center", paddingHorizontal: 16, backgroundColor: pressed ? c.surface2 : "transparent" })}>
         <Text style={t.body}>{label}</Text>
       </Pressable>)}
@@ -685,7 +697,7 @@ function DetailPane({ s, model, theme, compact, deps, openFull, signOffNext, ask
   // It draws at once from the list copy and fills detail in place when the read lands (the-view-draws-before-its-read).
   const viewed = full ?? shown;
   if (s.workspaceId && viewed) {
-    const view = <WorkspaceView theme={theme} layout={{ compact, platform: Platform.OS === "web" ? "web" : Platform.OS === "ios" ? "ios" : "android" }} host={NO_HOST} navigation={navigation}
+    const view = <WorkspaceView row={s} theme={theme} layout={{ compact, platform: Platform.OS === "web" ? "web" : Platform.OS === "ios" ? "ios" : "android" }} host={NO_HOST} navigation={navigation}
       workspace={viewed} partial={!full && partial} place="home" folds={folds} resize={null} openSettings={deps.openSettings} openOverview={deps.openHome} openView={deps.openPanel} dockSide={deps.dockSide} sources={deps.sources} inbox={inbox}
       ask={inBlock && b ? { brief: b, card: <BriefCard {...({ embedded: true, bare: true, item: { data: b }, theme, layout: { compact }, agentId: s.agentId, deps: deps.briefDeps } as unknown as Parameters<typeof BriefCard>[0])} /> } : null}
       onSent={() => inbox.refresh()}
@@ -706,17 +718,14 @@ function DetailPane({ s, model, theme, compact, deps, openFull, signOffNext, ask
         </View>}
         {laterOpen && <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
           {laterChoices(new Date(), tr).map(([k, label]) =>
-            <Button key={k} testID={`${MOVE_TEST_IDS.later}-${k}`} theme={theme} compact={compact} kind="ghost" title={label} onPress={() => { setLaterOpen(false); void inbox.snooze([s.agentId!], snoozeUntil(k, new Date())); }} />)}
+            <Button key={k} testID={`${MOVE_TEST_IDS.later}-${k}`} theme={theme} compact={compact} kind="ghost" title={label} onPress={() => { setLaterOpen(false); laterAgent(snoozeUntil(k, new Date())); }} />)}
         </View>}
         {laterBlock}
       </View>}
       dock={compact && s.agentId ? ({ yields, typingInContent }) => !typingInContent && <View nativeID={TOAST_ANCHOR} style={[{ borderTopWidth: 1, borderTopColor: c.border, backgroundColor: c.surface0 }, bottomInset(compact)]}>
         {!yields && moves}
         {!yields && laterBlock && <View style={{ paddingHorizontal: 12, paddingTop: 8 }}>{laterBlock}</View>}
-        <ReplyBox theme={theme} compact={compact} agentName={s.title} placeholder="Reply to the agent" target={{ kind: "agent", agentId: s.agentId! }} onSend={async (text, images) => {
-          await agent.handle!.send(text, images?.length ? { images } : undefined);
-          inbox.refresh();
-        }} />
+        <ReplyBox theme={theme} compact={compact} agentName={s.title} placeholder="Reply to the agent" hint={replyHint} target={{ kind: "agent", agentId: s.agentId! }} onSend={reply} />
       </View> : undefined} />;
     return <DismissReveal.Provider value="always">{view}{laterModal}</DismissReveal.Provider>;
   }
@@ -724,10 +733,7 @@ function DetailPane({ s, model, theme, compact, deps, openFull, signOffNext, ask
   return <DismissReveal.Provider value="always"><DockedPane compact={compact} header={header} style={{ backgroundColor: c.surface0 }} contentContainerStyle={{ padding: compact ? 16 : 20, gap: 16, paddingBottom: 24 }}
     dock={({ yields, typingInContent }) => s.agentId && !typingInContent && <View nativeID={compact ? TOAST_ANCHOR : undefined} style={[{ borderTopWidth: 1, borderTopColor: c.border, backgroundColor: c.surface0 }, bottomInset(compact)]}>
       {!yields && moves}
-      <ReplyBox theme={theme} compact={compact} agentName={s.title} placeholder={compact ? "Reply to the agent" : undefined} target={{ kind: "agent", agentId: s.agentId }} onSend={async (text, images) => {
-        await agent.handle!.send(text, images?.length ? { images } : undefined);
-        inbox.refresh();
-      }} />
+      <ReplyBox theme={theme} compact={compact} agentName={s.title} placeholder={compact ? "Reply to the agent" : undefined} hint={replyHint} target={{ kind: "agent", agentId: s.agentId }} onSend={reply} />
     </View>}>
       {agent.permissions.map(p => <PermissionBlock key={p.id} p={p} theme={theme} compact={compact} busy={busy === `perm:${p.id}`} primary={plan.primary === "allow"} onRespond={r => void respond(p, r)} />)}
       {showBrief ? inBlock ? null : <BriefCard {...({ embedded: true, snoozed: !!later, item: { data: b }, theme, layout: { compact }, agentId: s.agentId, deps: deps.briefDeps } as unknown as Parameters<typeof BriefCard>[0])} />
@@ -735,7 +741,7 @@ function DetailPane({ s, model, theme, compact, deps, openFull, signOffNext, ask
         : row?.needs && !agent.permissions.length && !b ? <Text style={compact ? t.ask : [t.body, { fontSize: 15, lineHeight: 21, fontWeight: "600" }]}>{s.line || s.word || "Needs you"}</Text>
         : !row?.needs && s.line ? <Text style={t.body}>{s.line}</Text> : null}
       {!row?.needs && s.sendNow && <DetailSendNow s={s} theme={theme} compact={compact} deps={deps} />}
-      {w && <NeedsYouBlock workspace={w} theme={theme} compact={compact} now={Date.now()} style={{ marginHorizontal: 0, marginTop: 0 }}
+      {w && <NeedsYouBlock workspace={w} only={s.owns} theme={theme} compact={compact} now={Date.now()} style={{ marginHorizontal: 0, marginTop: 0 }}
         brief={inBlock ? b : null} briefCard={inBlock && <BriefCard {...({ embedded: true, bare: true, item: { data: b }, theme, layout: { compact }, agentId: s.agentId, deps: deps.briefDeps } as unknown as Parameters<typeof BriefCard>[0])} />}
         actions={{ openPr: (key, intent) => setSheet({ key, intent }), openQuestion: setQuestion, openAgent: () => openFull(s) }} />}
       {w && <YourQuestionsCard workspaceId={w.id} mainAgentId={w.mainAgentId} theme={theme} compact={compact} style={{ marginHorizontal: 0, marginTop: 0 }}

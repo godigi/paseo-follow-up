@@ -1,5 +1,5 @@
 import { MOVE_TEST_IDS } from "./move-testids";
-import { allQuestions, ownerPillShows, withoutOwnerItems } from "../shared/outside-run";
+import { ownerPillShows, withoutOwnerItems } from "../shared/outside-run";
 import { useKept } from "./kept";
 import { useState, useSyncExternalStore } from "react";
 import { browserKey } from "./keys";
@@ -10,11 +10,11 @@ import { useQuery } from "@tanstack/react-query";
 import { useRpc, type PluginButtonContentProps, type PluginButtonIconProps, type PluginButtonRegistration, type PluginClientContext } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { browserStatusRpc } from "../shared/contracts";
-import { activeNeeds, needsYou, type NeedItem } from "../shared/attention";
+import { isDeveloperAsk, type NeedItem } from "../shared/attention";
+import { mainAgentNeeds } from "../shared/home";
 import { briefQuestionIds, echoedItems, HEADLINE_ICON, todoLine, HEADLINE_TONE, pillState, todoLabel, withoutBriefQuestions, type PillState } from "../shared/headline";
 import { snoozeUntil, type InboxRow } from "../shared/inbox";
 import { laterChoices } from "../shared/row-menu";
-import { isOpen as questionOpen } from "../shared/questions";
 import type { ListWorkspace } from "../shared/list";
 import { Button, errorText, text, type Theme } from "./kit";
 import { headlineColor, withAlpha } from "./theme";
@@ -42,10 +42,10 @@ export function targets(rows: InboxRow[], workspaces: ListWorkspace[], now: numb
   for (const row of rows) if (row.workspaceId) out.set(row.agentId, { agentId: row.agentId, workspaceId: row.workspaceId, row, workspace: null, items: [] });
   for (const w of workspaces) {
     if (!w.mainAgentId) continue;
-    // A workspace Later hides its needs from the pill too, until its time or a new need.
-    // the-pill-leaves-an-owners-asks-to-its-own-pill: while the owner's pill shows in this chat, not here too.
-    const items = withoutOwnerItems(activeNeeds(w, now), w);
     const known = out.get(w.mainAgentId);
+    // What is in Later stays out of the pill, as Home's rows have it (mainAgentNeeds).
+    // the-pill-leaves-an-owners-asks-to-its-own-pill: while the owner's pill shows in this chat, not here too.
+    const items = withoutOwnerItems(mainAgentNeeds(w, known?.row ?? null, now), w);
     if (known && known.workspaceId === w.id) { known.workspace = w; known.items = items; }
     else if (!known && items.length) out.set(w.mainAgentId, { agentId: w.mainAgentId, workspaceId: w.id, row: null, workspace: w, items });
   }
@@ -62,7 +62,7 @@ function useTarget(deps: Deps, agentId: string, workspaceId: string) {
   const now = Date.now();
   const row = deps.inbox.rows().find(r => r.agentId === agentId) ?? null;
   const w = deps.live.get(workspaceId) ?? null;
-  const items = w && w.mainAgentId === agentId ? withoutOwnerItems(activeNeeds(w, now), w) : [];
+  const items = w && w.mainAgentId === agentId ? withoutOwnerItems(mainAgentNeeds(w, row, now), w) : [];
   const target: Target = { agentId, workspaceId, row, workspace: w, items };
   return { target, state: stateFor(target, deps.inbox.recent(), now, deps.inbox.doneWindow(agentId)), now };
 }
@@ -173,10 +173,17 @@ export function PillPopover(props: PluginButtonContentProps & { deps: Deps }) {
   const row = target.row;
   const flagged = state?.mode === "flag";
   const running = !!row && ["running", "initializing"].includes(row.status);
-  // The flagged brief's own decision is its ask above; don't repeat it as Q1 in the stepper or the count.
-  const asked = briefQuestionIds(row);
-  const asking = !!w && allQuestions(w).some(q => questionOpen(q) && !q.outside?.answeredThere && !asked.has(q.id));
-  const items = w ? withoutBriefQuestions(needsYou(w, now), row) : [];
+  // The flagged brief's own decision is its ask above; don't repeat it as Q1 in the stepper or the count. A brief that
+  // doesn't headline (its row is in Later) says nothing, so its questions are the popover's to show.
+  const headlining = flagged ? row : null;
+  const asked = briefQuestionIds(headlining);
+  // The same selection as Home's rows: never recomputed from the whole workspace (a covered question stays out).
+  const mine = w ? mainAgentNeeds(w, row, now) : [];
+  const only = new Set(mine.map(i => i.key));
+  const items = withoutBriefQuestions(mine, headlining);
+  const asking = items.some(i => i.kind === "question");
+  // What Later here covers: the questions and answers this popover shows.
+  const shown = main && w ? { [agentId]: mine.filter(isDeveloperAsk).map(i => i.key) } : undefined;
   const done = (work: () => void) => { props.close(); work(); };
   const headline = state && state.mode !== "undo" ? state.headline : null;
   // an-ask-outranks-a-pr-flag: while the workspace has something to act on, the popover leads with it and Sign off
@@ -187,14 +194,14 @@ export function PillPopover(props: PluginButtonContentProps & { deps: Deps }) {
   // say-it-once: a to-do that only repeats the headline keeps its controls, not its title.
   const echoed = flagged ? echoedItems(items, headline, row) : new Set<string>();
   // The count is said once (todoLine): the header's meta when the ask leads, else the section header when items show.
-  const countText = todoLabel(items.length ? items : withoutBriefQuestions(target.items, row));
+  const countText = todoLabel(items.length ? items : withoutBriefQuestions(target.items, headlining));
 
   // 3. The workspace's own items, only when there are some: above Sign off while they are the ask (askFirst), else below it.
   const workspaceSection = w && (asking || items.length > 0) && <View style={{ gap: 8, paddingTop: flagged && !askFirst ? 12 : 0, borderTopWidth: flagged && !askFirst ? 1 : 0, borderTopColor: c.border }}>
     {count.section && <Text style={touch ? t.section : [t.small, { fontWeight: "600" }]}>In this workspace · {todoLabel(items)}</Text>}
     {asking
-      ? <QuestionStepper workspace={w} theme={props.theme} compact={touch} bodyMaxHeight={touch ? undefined : 200} onDetails={setQuestion} onAnswered={() => deps.live.refresh()} />
-      : <NeedsYouList workspace={w} theme={props.theme} compact={touch} flush untitled={echoed}
+      ? <QuestionStepper workspace={w} only={only} theme={props.theme} compact={touch} bodyMaxHeight={touch ? undefined : 200} onDetails={setQuestion} onAnswered={() => deps.live.refresh()} />
+      : <NeedsYouList workspace={w} only={only} theme={props.theme} compact={touch} flush untitled={echoed}
         actions={{ after: () => deps.live.refresh(), openPr: (key, intent) => setSheet({ key, intent }), openQuestion: setQuestion }} />}
     {asking && items.some(i => i.kind !== "question" && !echoed.has(i.key)) && <Text numberOfLines={2} style={t.small}>Also: {items.filter(i => i.kind !== "question" && !echoed.has(i.key)).map(i => i.title).join(" · ")}</Text>}
     {full && <PrSheet workspace={full} prKey={sheet?.key ?? null} intent={sheet?.intent ?? null} theme={props.theme} compact={touch} browserReady={browser.data?.ready ?? false} onClose={() => { setSheet(null); deps.live.refresh(); }} />}
@@ -245,7 +252,7 @@ export function PillPopover(props: PluginButtonContentProps & { deps: Deps }) {
       {/* Later's choices wrap onto a second line where they don't fit (nothing-hides-past-the-edge), phones included. */}
       <View testID={MOVE_TEST_IDS.later} style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: touch ? 8 : 6 }}>
         <Text style={[t.meta, { marginRight: 2 }]}>{tr("moves.later")}</Text>
-        {laterChoices(new Date(), tr).map(([id, title]) => <Chip key={id} testID={`${MOVE_TEST_IDS.later}-${id}`} title={touch && id === "hour" ? tr("laterChoices.hourShort") : title} laterLabel={tr("moves.later")} theme={props.theme} compact={touch} onPress={() => done(() => void deps.inbox.snooze([agentId], snoozeUntil(id, new Date())))} />)}
+        {laterChoices(new Date(), tr).map(([id, title]) => <Chip key={id} testID={`${MOVE_TEST_IDS.later}-${id}`} title={touch && id === "hour" ? tr("laterChoices.hourShort") : title} laterLabel={tr("moves.later")} theme={props.theme} compact={touch} onPress={() => done(() => void deps.inbox.snooze([agentId], snoozeUntil(id, new Date()), shown))} />)}
       </View>
     </View>}
 

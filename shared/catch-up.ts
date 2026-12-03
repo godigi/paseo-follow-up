@@ -61,7 +61,8 @@ export function deckCards({ model, rows, items, answers }: Source): DeckCard[] {
     if (brief && !linked && BRIEF_CARD_KINDS.includes(brief.kind ?? "")) out.push({ key: `${s.key}|brief`, kind: "brief", s });
     // An answer to read: the lowest tier (Q172 C=a), after everything else the workstream asks.
     const answered = (s.workspaceId && answers ? answers(s.workspaceId) : []).filter(a => !read.has(a.id));
-    if (out.length === before && !linked && s.tier !== ANSWER_TIER) out.push({ key: `${s.key}|finished`, kind: "finished", s });
+    // Only an agent's flag can read "Finished" with a Sign off: a row with no flag of its own never deals that card.
+    if (out.length === before && !linked && row?.needs && s.tier !== ANSWER_TIER) out.push({ key: `${s.key}|finished`, kind: "finished", s });
     for (const a of answered) { read.add(a.id); out.push({ key: `${s.key}|${a.id}`, kind: "answer", s, requestId: a.id, ...(a.ask ? { ask: a.ask } : {}) }); }
   });
   return out;

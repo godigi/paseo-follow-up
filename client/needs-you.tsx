@@ -9,9 +9,9 @@ import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useRpc } from "@getpaseo/plugin/client";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { answerQuestionRpc, checkPrActionRpc, controlRpc, queueActionRpc, sendRpc } from "../shared/contracts";
-import { agentName, laterWake, needsInLater, needsYou, workspaceSnoozed, type NeedItem } from "../shared/attention";
+import { agentName, laterWake, needsInLater, needsYou, type NeedItem } from "../shared/attention";
 import { laterLabel } from "./inbox";
-import { sameText } from "../shared/home";
+import { rowNeeds, sameText } from "../shared/home";
 import type { ListWorkspace as Workspace } from "../shared/list";
 import { Button, Card, CardRow, Chip, PrLinkButton, errorText, text, type Theme } from "./kit";
 import type { Colors } from "./theme";
@@ -61,7 +61,7 @@ export type NeedActions = {
 };
 
 /** The developer's queue: one row per decision, each with its single action inline. `rows`: the block's rows (no questions); default every item. */
-export function NeedsYouList({ workspace: w, theme, compact, actions, now = Date.now(), flush = false, rows, untitled }: { workspace: Workspace; theme: Theme; compact: boolean; actions: NeedActions; now?: number; flush?: boolean; rows?: readonly NeedItem[]; /** say-it-once: rows whose title the headline above already says; they keep their controls. */ untitled?: ReadonlySet<string> }) {
+export function NeedsYouList({ workspace: w, theme, compact, actions, now = Date.now(), flush = false, rows, only, untitled }: { workspace: Workspace; theme: Theme; compact: boolean; actions: NeedActions; now?: number; flush?: boolean; rows?: readonly NeedItem[]; /** The item keys the surface selected; without `rows`, no other item is drawn. */ only?: ReadonlySet<string>; /** say-it-once: rows whose title the headline above already says; they keep their controls. */ untitled?: ReadonlySet<string> }) {
   const c = theme.colors; const t = text(c, compact);
   useReviewerSettings();
   const toast = useToast();
@@ -110,7 +110,7 @@ export function NeedsYouList({ workspace: w, theme, compact, actions, now = Date
   const reviewerControl = useReviewerButtons(w);
   // a-clicked-row-holds-its-place: a row clicked here keeps its spot (with its outcome) after the next read drops it,
   // so a run of clicks down the list lands on the rows aimed at. A surface passing `rows` held them itself (the block).
-  const held = useHeldNeeds(w.id, rows ? [] : needsYou(w, now));
+  const held = useHeldNeeds(w.id, rows ? [] : needsYou(w, now).filter(i => !only || only.has(i.key)));
   const items = rows ?? held;
   const mergeControl = useMergeButtons(w);
   const dismiss = useDismiss();
@@ -253,8 +253,9 @@ function QuestionState({ workspace: w, questionId, theme }: { workspace: Workspa
  * a question becomes that question's section, carrying the brief's context; a brief that points at none keeps its own
  * card (`briefCard`, drawn bare inside the frame). Questions answer in place through follow.answer-question.
  */
-export function NeedsYouBlock({ workspace: w, theme, compact, actions, now, brief = null, briefCard = null, style, fold = false, permissions = null }: {
+export function NeedsYouBlock({ workspace: w, only, theme, compact, actions, now, brief = null, briefCard = null, style, fold = false, permissions = null }: {
   workspace: Workspace; theme: Theme; compact: boolean; actions: NeedActions; now: number;
+  /** The item keys of the row this block is the pane of (Workstream.owns); absent (the panel, the tab): every item. */ only?: readonly string[];
   /** The agent's open brief this surface shows, or null. */ brief?: Pick<Brief, "questionIds" | "context" | "kind" | "moves"> | null;
   /** That brief's own card, drawn when it points at no open question. */ briefCard?: ReactNode; style?: StyleProp<ViewStyle>;
   /** The workspace panel's section: it folds (client/fold.tsx), and folded its header names the first ask. */ fold?: boolean;
@@ -263,9 +264,16 @@ export function NeedsYouBlock({ workspace: w, theme, compact, actions, now, brie
 }) {
   useReviewerSettings(); // re-renders on a No review change, so the block's rows and count drop the asks at once
   // Held before grouping: a clicked reviewers row keeps its place, and the brief it folds stays folded.
-  const live = needsYou(w, now);
+  const whole = needsYou(w, now);
+  const live = rowNeeds(whole, only ? { owns: [...only] } : null);
   const all = useHeldNeeds(w.id, live);
-  const block = needsYouBlock(all, brief && briefCard ? brief : null, allQuestions(w));
+  // What is in Later stays out of Needs you. With something else still asking, it is listed under its own Later line,
+  // uncounted; when it is all there is, the whole block reads Later. Either way its moves still work.
+  const inLater = needsInLater(w, whole, now);
+  const put = all.filter(i => inLater.has(i.key));
+  const allPut = !!put.length && put.length === all.length;
+  const block = needsYouBlock(allPut ? all : all.filter(i => !inLater.has(i.key)), brief && briefCard ? brief : null, allQuestions(w));
+  const rest = put.length && !allPut ? needsYouBlock(put, null) : null;
   // The count is the rows still open or still in flight; a held row whose request is done is drawn as a receipt, not
   // counted. Mid-run the number matches the rows on screen; once every held row is done the card says so.
   const held = all.filter(i => !live.includes(i));
@@ -275,18 +283,32 @@ export function NeedsYouBlock({ workspace: w, theme, compact, actions, now, brie
   const asked = !count && held.length > 0 && held.every(i => i.kind === "reviewers");
   // An accordion: one question open at a time (the block's first by default); its header closes it again.
   const [openId, setOpenId] = useState<string | null | undefined>(undefined);
-  if (!block.count && !asks) return null; // held rows keep the block drawn after its last ask is done
+  if (!block.count && !rest && !asks) return null; // held rows keep the block drawn after its last ask is done
   // In Later the block stays (its moves still work) but reads Later, without the attention border.
-  const wake = workspaceSnoozed(w, all, now) ? laterWake(needsInLater(w, all, now), all) : null;
+  const wake = allPut ? laterWake(inLater, put) : null;
   const later = wake ? laterLabel(wake, now) : null;
+  const questionRows = (cards: typeof block.cards, first: boolean) => <PagedRows items={cards} theme={theme} compact={compact} noun="questions" row={card => {
+    if (card.kind === "brief") return <View key="brief" style={{ borderTopWidth: 1, borderTopColor: theme.colors.border }}>{briefCard}</View>;
+    // One question open at a time across the block; the first that asks starts open, nothing in Later does.
+    const open = openId === undefined ? first && card.expanded : openId === card.questionId;
+    return <QuestionAsk key={card.questionId} workspace={w} questionId={card.questionId} context={card.brief ? brief?.context ?? null : null} theme={theme} compact={compact} now={now} openAgent={actions.openAgent}
+      open={open} onToggle={() => setOpenId(open ? null : card.questionId)} />;
+  }} />;
   return <Card theme={theme} compact={compact} icon={later ? "AlarmClock" : asked ? "Check" : "CircleAlert"} title={later ? `Later ${later}` : asked ? "Reviewers requested" : "Needs you"} tone={later || !count ? "plain" : "attention"} count={count || undefined} style={style}
     fold={fold ? { id: "needs", summary: asks ? "Wants your OK" : firstAsk(block, w), label: `${count || block.count} open` } : undefined}>
     {!!asks && permissions!.node}
-    <PagedRows items={block.cards} theme={theme} compact={compact} noun="questions" row={card => card.kind === "brief"
-      ? <View key="brief" style={{ borderTopWidth: 1, borderTopColor: theme.colors.border }}>{briefCard}</View>
-      : <QuestionAsk key={card.questionId} workspace={w} questionId={card.questionId} context={card.brief ? brief?.context ?? null : null} theme={theme} compact={compact} now={now} openAgent={actions.openAgent}
-        open={openId === undefined ? card.expanded : openId === card.questionId} onToggle={() => setOpenId(id => (id === undefined ? (card.expanded ? card.questionId : null) : id) === card.questionId ? null : card.questionId)} />} />
+    {questionRows(block.cards, true)}
     <NeedsYouList workspace={w} theme={theme} compact={compact} actions={actions} now={now} rows={block.rows} />
+    {rest && <>
+      <CardRow theme={theme} compact={compact}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <Icon name="AlarmClock" size={compact ? 14 : 12} color={theme.colors.foregroundMuted} />
+          <Text style={text(theme.colors, compact).meta}>{`Later ${laterLabel(laterWake(inLater, put)!, now)}`}</Text>
+        </View>
+      </CardRow>
+      {questionRows(rest.cards, false)}
+      <NeedsYouList workspace={w} theme={theme} compact={compact} actions={actions} now={now} rows={rest.rows} />
+    </>}
   </Card>;
 }
 

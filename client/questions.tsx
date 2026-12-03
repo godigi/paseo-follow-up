@@ -442,12 +442,12 @@ export function QuestionSheet({ workspace: w, questionId, theme, compact, onClos
 }
 
 /** The pill steps through open questions ("1 of 3") and answers them without leaving the chat. */
-export function QuestionStepper({ workspace: w, theme, compact, openAgent, onAnswered, onDetails, bodyMaxHeight }: { workspace: ListWorkspace; theme: Theme; compact: boolean; openAgent?: (agentId: string) => void; onAnswered?: () => void; onDetails?: (id: string) => void; bodyMaxHeight?: number }) {
+export function QuestionStepper({ workspace: w, only, theme, compact, openAgent, onAnswered, onDetails, bodyMaxHeight }: { workspace: ListWorkspace; /** The Needs-you item keys the surface selected: it steps through those questions alone. */ only?: ReadonlySet<string>; theme: Theme; compact: boolean; openAgent?: (agentId: string) => void; onAnswered?: () => void; onDetails?: (id: string) => void; bodyMaxHeight?: number }) {
   const c = theme.colors; const t = text(c);
   // An answer on its way reads as answered (the overlaid workspace, answering-is-optimistic), so the pill steps on at
   // once; one that failed is open again and comes back as Not sent.
   // An outside run's asks too, once the pill's copy keeps them (no owner pill in this chat); one answered there is not open.
-  const open = allQuestions(w).filter(q => isOpen(q) && !q.outside?.answeredThere).sort((a, b) => Number(questionState(b) === "stopped") - Number(questionState(a) === "stopped"));
+  const open = allQuestions(w).filter(q => isOpen(q) && !q.outside?.answeredThere && (!only || only.has(`question:${q.id}`))).sort((a, b) => Number(questionState(b) === "stopped") - Number(questionState(a) === "stopped"));
   const [index, setIndex] = useState(0);
   const dismiss = useDismiss();
   if (!open.length) return null;

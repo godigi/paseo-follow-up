@@ -301,11 +301,13 @@ export function pillState(input: {
   now: number;
 }): PillState {
   const { row, recent, now } = input;
-  const items = withoutBriefQuestions(input.items, row);
   // Done waits on its toast, so the Action brief is still open on the daemon: the developer's move owns the pill for
   // as long as the toast does (the store clears it when the toast ends), not a fixed 6 s.
   if (row && input.done) return { mode: "undo", label: "Done" };
-  const flag = row ? flagHeadline(row, now, items, input.run) : null;
+  const unasked = withoutBriefQuestions(input.items, row);
+  const flag = row ? flagHeadline(row, now, unasked, input.run) : null;
+  // The brief says its own questions only while it headlines: on a row in Later or signed off nothing else would.
+  const items = flag ? unasked : input.items;
   if (flag) return { mode: "flag", headline: flag, todo: items.length };
   if (row && recent && recent.agentIds.includes(row.agentId) && now - recent.at < UNDO_MS) return { mode: "undo", label: recent.kind === "later" ? "Later" : "Signed off" };
   const work = workspaceHeadline(items);

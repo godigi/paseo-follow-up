@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef } from "react";
+import type { RpcInput } from "@getpaseo/plugin";
 import { usePaseo, useRpc } from "@getpaseo/plugin/client";
 import { copyText, useToast } from "@getpaseo/plugin/client/ui";
 import { useQueryClient } from "@tanstack/react-query";
@@ -6,7 +7,7 @@ import { controlRpc, sendRpc, setFollowSettingsRpc, workspaceAboutRpc } from "..
 import { needsYou } from "../shared/attention";
 import { snoozeUntil, wakeLabel } from "../shared/inbox";
 import { rowMenu, type LaterChoice, type RowMenuItem } from "../shared/row-menu";
-import { flagAgentOf, type Workstream } from "../shared/home";
+import { flagAgentOf, shownAsks, type Workstream } from "../shared/home";
 import { aboutKey } from "./about";
 import { openRename } from "./rename";
 import { openReportSheet } from "./report-issue";
@@ -15,6 +16,17 @@ import { confirmRemoval, dropRemoval, hideNow, restoreNow } from "./pending-remo
 import { cardRemoval, type ShownCard } from "../shared/optimistic-removals";
 import type { HomeSources } from "./home-data";
 import { textNow } from "./i18n";
+
+/**
+ * Later on a workspace's own row (the row menu, Catch up): over exactly what the row shows, with the same Undo bar as
+ * an agent's Later, whose Undo gives each item back what it had, with its own end (follow.control undoSnooze).
+ */
+export async function laterWorkspaceRow(d: { control: (input: RpcInput<typeof controlRpc>) => Promise<unknown>; inbox: HomeSources["inbox"]; live: HomeSources["live"] }, s: Workstream, until: string): Promise<void> {
+  const workspaceId = s.workspaceId!, snoozeKeys = s.owns, at = new Date().toISOString();
+  const after = () => { d.live.refresh(); d.inbox.refresh?.(); };
+  await d.control({ workspaceId, snooze: { until, at }, snoozeKeys }); after();
+  d.inbox.noteLater(s.title, until, async () => { await d.control({ workspaceId, undoSnooze: at, snoozeKeys }); after(); }, s.key);
+}
 
 /** What the surface showing the menu does for the moves that leave the list (open, answer, ask). */
 export type RowMenuHost = {
@@ -73,19 +85,9 @@ export function useRowMenu(host: RowMenuHost) {
       const arg = item.arg ?? "";
       switch (item.action) {
         // Later and Sign off: the Undo bar already says it and offers Undo; no toast on top.
-        case "later": return runAction({ label: textNow()("moves.later"), run: () => inbox.snooze([s.agentId!], snoozeUntil(arg as LaterChoice, new Date())), success: null }, `later:${s.key}`);
-        case "bring_back": return runAction({ label: "Bring back now", run: () => inbox.unsnooze([s.agentId!]), success: "Back in Needs you" }, `bring_back:${s.key}`);
-        // Workspace Later: the same Undo bar as an agent's Later; Undo puts back whatever workspace snooze this replaced.
-        // Over what the row shows. Undo puts back the time it had, else brings it back.
-        case "later_ws": {
-          const was = s.group === "later" ? s.wakeAt ?? null : null;
-          const snoozeKeys = s.owns;
-          const until = snoozeUntil(arg as LaterChoice, new Date());
-          return runAction({ label: textNow()("moves.later"), run: async () => {
-            await control({ workspaceId, snooze: { until }, snoozeKeys }); after();
-            inbox.noteLater(s.title, until, async () => { await control({ workspaceId, snooze: was && (was === "next-event" || Date.parse(was) > Date.now()) ? { until: was } : null, snoozeKeys }); after(); }, s.key);
-          }, success: null }, `later_ws:${s.key}`);
-        }
+        case "later": return runAction({ label: textNow()("moves.later"), run: () => inbox.snooze([s.agentId!], snoozeUntil(arg as LaterChoice, new Date()), shownAsks(s)), success: null }, `later:${s.key}`);
+        case "bring_back": return runAction({ label: "Bring back now", run: () => inbox.unsnooze([s.agentId!], shownAsks(s)), success: "Back in Needs you" }, `bring_back:${s.key}`);
+        case "later_ws": return runAction({ label: textNow()("moves.later"), run: () => laterWorkspaceRow({ control, inbox, live }, s, snoozeUntil(arg as LaterChoice, new Date())), success: null }, `later_ws:${s.key}`);
         case "bring_back_ws": return runAction({ label: "Bring back now", run: async () => { await control({ workspaceId, snooze: null, snoozeKeys: s.owns }); after(); }, success: "Back in Needs you" }, `bring_back_ws:${s.key}`);
         case "sign_off": return runAction({ label: textNow()("moves.signOff"), run: () => inbox.signOff([s.agentId!]), success: null }, `sign_off:${s.key}`);
         case "answer": return runAction({ label: "Answer", run: async () => openQuestion(s, arg), success: null });

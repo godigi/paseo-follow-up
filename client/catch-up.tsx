@@ -30,6 +30,9 @@ import { bottomInset, Button, errorText, focusSoon, IconButton, SubmitScope, tex
 import { glyphColor } from "./home-list";
 import { useHomeModel, type HomeSources } from "./home-data";
 import { runAction } from "./toast-store";
+import { Spinner } from "./motion";
+import { laterWorkspaceRow } from "./row-actions";
+import { shownAsks } from "../shared/home";
 import { useInbox } from "./inbox";
 import { QuestionBody, QuestionDismissX, type SendReady } from "./questions";
 import { DismissReveal, useDismiss } from "./dismiss";
@@ -321,7 +324,9 @@ export function CatchUp({ theme, compact, deps, navigation, onExit }: { theme: T
     : <DismissReveal.Provider value="always"><CardView key={card.key} card={card} w={w} theme={theme} compact={compact} deps={deps} navigation={navigation} gone={gone} more={more} setMore={setMore}
       request={askFor(context, card)} answer={card.requestId ? context.find(r => r.id === card.requestId) ?? null : null} waiting={!!session.parked[card.s.key]} onAsk={ask}
       sameWorkspace={session.order.filter(k => cardOf(k)?.s.key === card.s.key)}
-      onDone={() => settle("done")} onSkip={skip} onSkipWorkspace={wsLeft > 1 ? skipWs : undefined} wsLeft={wsLeft} onBack={session.pos > 0 ? back : undefined} onLater={() => settle("later")} /></DismissReveal.Provider>;
+      onDone={() => settle("done")} onSkip={skip} onSkipWorkspace={wsLeft > 1 ? skipWs : undefined} wsLeft={wsLeft} onBack={session.pos > 0 ? back : undefined}
+      // Later names its own card: it can be saved after the developer has moved on.
+      onLater={() => { setMore(false); setSession(s => settleCard(s, "later", card.key)); }} onLaterFailed={() => setSession(s => settleCard(s, "skipped", card.key))} /></DismissReveal.Provider>;
 
   const rail = <ScrollView {...({ dataSet: { catchUpRail: "1" } } as object)} contentContainerStyle={{ paddingVertical: 8 }}>
     {railPage.shown.map((k, at) => {
@@ -382,15 +387,15 @@ export function CatchUp({ theme, compact, deps, navigation, onExit }: { theme: T
 function CardView(props: Parameters<typeof CardViewBody>[0]) {
   return <LinkWorkspaceProvider workspaceId={props.card.s.workspaceId ?? props.w?.id}><CardViewBody {...props} /></LinkWorkspaceProvider>;
 }
-function CardViewBody({ card, w, theme, compact, deps, navigation, gone, more, setMore, request, answer, waiting, onAsk, sameWorkspace, onDone, onSkip, onSkipWorkspace, wsLeft, onBack, onLater }: {
+function CardViewBody({ card, w, theme, compact, deps, navigation, gone, more, setMore, request, answer, waiting, onAsk, sameWorkspace, onDone, onSkip, onSkipWorkspace, wsLeft, onBack, onLater, onLaterFailed }: {
   card: DeckCard; w: ListWorkspace | undefined; theme: Theme; compact: boolean; deps: CatchUpDeps; navigation: Nav; gone: boolean; more: boolean; setMore: (v: boolean | ((v: boolean) => boolean)) => void;
   request: ContextRequest | null; /** An `answer` card's question (Your questions). */ answer: ContextRequest | null; waiting: boolean; onAsk: (words: string, images?: ImageUpload[]) => Promise<void>;
-  sameWorkspace: string[]; onDone: () => void; onSkip: () => void; onSkipWorkspace?: () => void; wsLeft: number; onBack?: () => void; onLater: () => void;
+  sameWorkspace: string[]; onDone: () => void; onSkip: () => void; onSkipWorkspace?: () => void; wsLeft: number; onBack?: () => void; onLater: () => void; onLaterFailed: () => void;
 }) {
   const tr = useText();
   const c = theme.colors; const t = text(c, compact);
   const s = card.s;
-  const { workspace: full } = useWorkspace(deps.sources.live, s.workspaceId ?? "");
+  const { workspace: full, failure, refetch } = useWorkspace(deps.sources.live, s.workspaceId ?? "");
   const ws = openRowCopy<ListWorkspace>(w, full);
   const [laterOpen, setLaterOpen] = useKept(`catch-up:${s.key}:later`, false);
   const [ready, setReady] = useState<SendReady | null>(null);
@@ -469,12 +474,19 @@ function CardViewBody({ card, w, theme, compact, deps, navigation, gone, more, s
       <QuestionBody key={q.id} workspace={ws} question={q} theme={theme} compact={compact} inline={false} dismissAt="host"
         openAgent={id => navigation?.openAgent({ agentId: id })} onAnswered={onDone} onSendReady={setReady} dictate moreContext={false} />
     </View>
-    : card.kind === "item" && card.item && full
+    : card.kind === "item" && card.item && ws
     ? <View style={{ borderRadius: 10, borderWidth: 1, borderColor: withAlpha(c.statusWarning, 0.45), overflow: "hidden" }}>
-      <NeedsYouList workspace={full} theme={theme} compact={compact} rows={[card.item]} flush actions={{ after: onDone, openAgent: openChat } as never} />
+      <NeedsYouList workspace={ws} theme={theme} compact={compact} rows={[card.item]} flush actions={{ after: onDone, openAgent: openChat } as never} />
     </View>
     : card.kind === "permission" ? <PermissionCard s={s} theme={theme} compact={compact} onDone={onDone} />
     : card.kind === "brief" ? <BriefAsk s={s} theme={theme} compact={compact} deps={deps} onDismissed={onDone} />
+    // A question or an item still waiting for its workspace is never a finished turn: no Sign off stands in for it.
+    : card.kind !== "finished" ? gone ? null : failure
+      ? <View style={{ gap: 8, alignItems: "flex-start" }}>
+        <Text accessibilityRole="alert" style={t.meta}>{`Couldn't read this workspace: ${failure}`}</Text>
+        <Button theme={theme} compact={compact} icon="RefreshCw" title="Try again" onPress={() => void refetch()} />
+      </View>
+      : <Spinner color={c.foregroundMuted} size={12} label="Reading the workspace" />
     : <View style={{ gap: 10 }}>
       <Text style={compact ? t.ask : [t.body, { fontSize: 15, lineHeight: 21, fontWeight: "600" }]}>{s.line || "The agent finished its turn."}</Text>
       <Text style={t.meta}>Nothing to decide. Sign it off once you've read it, or reply.</Text>
@@ -488,16 +500,22 @@ function CardViewBody({ card, w, theme, compact, deps, navigation, gone, more, s
   // phone's bar or a popover on their button on desktop, never appended below the card.
   const closeMore = () => { setMore(false); if (!compact) focusSoon("catch-up-more"); };
   const moreBlock = more && <MorePanel theme={theme} compact={compact} onClose={closeMore} onAsk={onAsk} target={s.workspaceId ? { kind: "workspace", workspaceId: s.workspaceId } : s.agentId ? { kind: "agent", agentId: s.agentId } : null} />;
-  // Later puts off the row the card came from: an agent's row through the inbox, a workspace's row (and the row added
-  // for its questions) over exactly what it shows.
+  // Later puts off the row the card came from, over exactly what it shows: an agent's row through the inbox, a
+  // workspace's row (and the row added for its questions) through the workspace.
   const control = useRpc(controlRpc);
   const later = (until: string) => {
     setLaterOpen(false);
     if (s.purpose !== "agent" && s.workspaceId && s.owns?.length) {
-      const input = { workspaceId: s.workspaceId, snooze: { until }, snoozeKeys: s.owns };
-      void runAction({ label: tr("moves.later"), run: async () => { await control(input); deps.sources.live.refresh(); }, success: null }, `later_ws:${s.workspaceId}`);
-    } else if (s.agentId) void deps.sources.inbox.snooze([s.agentId], until);
-    onLater();
+      // The deck moves on once the Later is saved: a refused one leaves the card where it is, with Retry on the toast.
+      void runAction({ label: tr("moves.later"), run: () => laterWorkspaceRow({ control, inbox: deps.sources.inbox, live: deps.sources.live }, s, until), success: null }, `later_ws:${s.key}`)
+        .then(saved => { if (saved) onLater(); });
+    } else if (s.agentId) {
+      // The inbox moves the row on the click, so the deck does too; a refused Later brings the card round again.
+      const id = s.agentId;
+      onLater();
+      void runAction({ label: tr("moves.later"), run: () => deps.sources.inbox.snooze([id], until, shownAsks(s)), success: null }, `later:${s.key}`)
+        .then(saved => { if (!saved) onLaterFailed(); });
+    }
   };
   const canLater = !!s.agentId || !!s.owns?.length;
   const laterBlock = laterOpen && <View {...({ dataSet: { catchUpLater: "1" } } as object)} accessibilityRole="menu" accessibilityLabel={tr("moves.later")} style={{ gap: 8 }}>

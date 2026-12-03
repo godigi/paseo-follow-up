@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Platform, View } from "react-native";
 import type { Workspace } from "../shared/model";
-import type { Workstream } from "../shared/home";
+import { viewRow, type Workstream } from "../shared/home";
 import { IconButton, type Theme } from "./kit";
 import { RowMenu, type DomNode, type RowMenuOpen } from "./row-menu";
 import { useRowMenu } from "./row-actions";
@@ -12,8 +12,8 @@ import type { HomeSources } from "./home-data";
  * among it), so there is one menu everywhere, plus Follow-up settings: the header draws no gear of its own beside it. A
  * popover under the button on desktop, the sheet on phones.
  */
-export function PanelMore({ w, sources, theme, compact, openChat, openQuestion, openSettings, showMenu }: {
-  w: Workspace; sources: HomeSources; theme: Theme; compact: boolean;
+export function PanelMore({ w, row, sources, theme, compact, openChat, openQuestion, openSettings, showMenu }: {
+  w: Workspace; /** Home's selected row, where the view is its pane. */ row?: Workstream | null; sources: HomeSources; theme: Theme; compact: boolean;
   /** Open chat: the chat with the view docked beside it (`openRowChat`, invariant 135), never the chat alone. */
   openChat?: (row: Workstream) => void; openQuestion: (questionId: string) => void;
   /** Follow-up settings, listed here in place of the header's own gear (one gear per view). */
@@ -23,10 +23,10 @@ export function PanelMore({ w, sources, theme, compact, openChat, openQuestion, 
 }) {
   const [open, setOpen] = useState<RowMenuOpen | null>(null);
   const anchor = useRef<View>(null);
-  // The workspace's own Home row (`ws:<id>`, its main agent): what the row menu reads.
-  const s = useMemo(() => ({ key: `ws:${w.id}`, agentId: w.mainAgentId, workspaceId: w.id, title: w.title, agent: null, word: null, line: "" }) as unknown as Workstream, [w.id, w.mainAgentId, w.title]);
   const menu = useRowMenu({ sources, overseerOn: false, openFull: x => openChat?.(x), openQuestion: (_x, q) => openQuestion(q), openSettings });
   const show = () => {
+    // What the menu acts on is what the view shows at this click (shared/home.ts viewRow).
+    const s = viewRow(w, row, Date.now());
     const node = anchor.current as unknown as DomNode | null;
     // Anchored at the button's right edge: the menu flips left and lines up under it.
     const r = !compact && Platform.OS === "web" ? node?.getBoundingClientRect?.() as { right?: number; left: number; bottom: number } | undefined : null;

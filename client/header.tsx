@@ -57,8 +57,8 @@ function LiveGlyph({ icon, colors }: { icon: LiveIcon; colors: Colors }) {
   }
 }
 
-export function WorkspaceHeader({ workspace: w, theme, compact, now, onSettings, onRefresh, refreshing, onAuto, autoPending, notice, onOpenPr, resize, hideTitle = false, onHome, more, openAgent, agentLines = false, titleLead, titleTail, actions, forceTitle = false, moves }: {
-  workspace: Workspace; theme: Theme; compact: boolean; now: number; onSettings: (category?: SettingsCategory) => void; onRefresh: () => void; refreshing: boolean; onAuto: (next: boolean) => void; autoPending: boolean; notice: string | null; onOpenPr?: (key: string) => void;
+export function WorkspaceHeader({ workspace: w, needs, theme, compact, now, onSettings, onRefresh, refreshing, onAuto, autoPending, notice, onOpenPr, resize, hideTitle = false, onHome, more, openAgent, agentLines = false, titleLead, titleTail, actions, forceTitle = false, moves }: {
+  workspace: Workspace; /** How many items need the developer on this surface; absent: the workspace's, without what is in Later. */ needs?: number; theme: Theme; compact: boolean; now: number; onSettings: (category?: SettingsCategory) => void; onRefresh: () => void; refreshing: boolean; onAuto: (next: boolean) => void; autoPending: boolean; notice: string | null; onOpenPr?: (key: string) => void;
   /** The place's icon action: the side panel's "Open in a tab", the tab's "Open chat". */
   resize?: { icon: "Maximize2" | "Minimize2" | "MessageSquare"; label: string; onPress: () => void } | null;
   /** The larger view's screen bar already names the workspace. */
@@ -79,7 +79,7 @@ export function WorkspaceHeader({ workspace: w, theme, compact, now, onSettings,
   moves?: ReactNode;
 }) {
   const c = theme.colors; const t = text(c, compact);
-  const parts = headline(w, now);
+  const parts = headline(w, now, needs);
   const live = headerLine(w, now);
   const checked = w.prs.map(p => p.snapshot?.observedAt).filter((v): v is string => !!v).sort().at(-1);
   const stale = !!checked && w.prs.some(p => p.snapshot?.state === "OPEN") && now - Date.parse(checked) > STALE_MS;
