@@ -37,7 +37,7 @@ const steady = <T,>(v: T) => () => v;
 const none: never[] = [];
 const rows = [working]; const tracked = [w]; const listed = none;
 const sources = {
-  inbox: { subscribe: still, version: steady(1), rows: () => rows, enabled: () => true, snooze: async (ids: string[]) => { moves.push(`inbox:${ids.join()}`); }, noteLater: () => {}, recent: () => null },
+  inbox: { subscribe: still, version: steady(1), rows: () => rows, enabled: () => true, snooze: async (ids: string[]) => { moves.push(`inbox:${ids.join()}`); }, noteLater: () => {}, recent: () => null, refresh: () => {} },
   live: { subscribe: still, version: steady(1), get: (id: string) => id === w.id ? w : undefined, all: () => tracked, archived: () => none, refresh: () => {} },
   paseo: { subscribe: still, version: steady(1), all: () => listed, get: () => undefined },
   extras: { subscribe: still, sort: steady("urgency"), priorities: steady(listed), overseer: steady(null), usage: steady({ resources: undefined }), queue: steady({ needs: listed }), compass: steady(undefined), context: steady(listed), refreshContext: async () => {}, askContext: async () => ({}) },

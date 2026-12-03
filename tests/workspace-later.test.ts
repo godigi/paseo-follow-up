@@ -117,8 +117,11 @@ test("one rule for every count: the header dot, the pill and Home skip a workspa
 test("workspace Later is undone from the Undo bar, like agent Later", async () => {
   const source = await readFile("client/row-actions.ts", "utf8");
   const body = source.slice(source.indexOf('case "later_ws"'), source.indexOf('case "bring_back_ws"'));
-  assert.match(body, /noteLater/, "records the Later for the Undo bar");
+  // The row menu and Catch up share one move (laterWorkspaceRow), so the Undo bar is recorded there.
+  assert.match(body, /run: \(\) => laterWorkspaceRow\(/, "the menu's workspace Later is that move");
   assert.match(body, /success: null/, "no toast on top of the bar");
+  const move = source.slice(source.indexOf("export async function laterWorkspaceRow"), source.indexOf("export function useRowMenu"));
+  assert.match(move, /await d\.control\([\s\S]*d\.inbox\.noteLater\([\s\S]*undoSnooze: at/, "records the Later for the Undo bar, whose Undo undoes that click");
 });
 
 // ---------- Later polish: the developer's timezone, the wake column, a workspace Later under an agent flag ----------

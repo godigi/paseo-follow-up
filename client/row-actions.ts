@@ -23,7 +23,7 @@ import { textNow } from "./i18n";
  */
 export async function laterWorkspaceRow(d: { control: (input: RpcInput<typeof controlRpc>) => Promise<unknown>; inbox: HomeSources["inbox"]; live: HomeSources["live"] }, s: Workstream, until: string): Promise<void> {
   const workspaceId = s.workspaceId!, snoozeKeys = s.owns, at = new Date().toISOString();
-  const after = () => { d.live.refresh(); d.inbox.refresh?.(); };
+  const after = () => { d.live.refresh(); d.inbox.refresh(); };
   await d.control({ workspaceId, snooze: { until, at }, snoozeKeys }); after();
   d.inbox.noteLater(s.title, until, async () => { await d.control({ workspaceId, undoSnooze: at, snoozeKeys }); after(); }, s.key);
 }

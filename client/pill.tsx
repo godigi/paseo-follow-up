@@ -10,8 +10,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useRpc, type PluginButtonContentProps, type PluginButtonIconProps, type PluginButtonRegistration, type PluginClientContext } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { browserStatusRpc } from "../shared/contracts";
-import { isDeveloperAsk, type NeedItem } from "../shared/attention";
-import { mainAgentNeeds } from "../shared/home";
+import { activeNeeds, isDeveloperAsk, type NeedItem } from "../shared/attention";
 import { briefQuestionIds, echoedItems, HEADLINE_ICON, todoLine, HEADLINE_TONE, pillState, todoLabel, withoutBriefQuestions, type PillState } from "../shared/headline";
 import { snoozeUntil, type InboxRow } from "../shared/inbox";
 import { laterChoices } from "../shared/row-menu";
@@ -43,9 +42,9 @@ export function targets(rows: InboxRow[], workspaces: ListWorkspace[], now: numb
   for (const w of workspaces) {
     if (!w.mainAgentId) continue;
     const known = out.get(w.mainAgentId);
-    // What is in Later stays out of the pill, as Home's rows have it (mainAgentNeeds).
+    // What is in Later stays out of the pill, until its time or a new need.
     // the-pill-leaves-an-owners-asks-to-its-own-pill: while the owner's pill shows in this chat, not here too.
-    const items = withoutOwnerItems(mainAgentNeeds(w, known?.row ?? null, now), w);
+    const items = withoutOwnerItems(activeNeeds(w, now), w);
     if (known && known.workspaceId === w.id) { known.workspace = w; known.items = items; }
     else if (!known && items.length) out.set(w.mainAgentId, { agentId: w.mainAgentId, workspaceId: w.id, row: null, workspace: w, items });
   }
@@ -62,7 +61,7 @@ function useTarget(deps: Deps, agentId: string, workspaceId: string) {
   const now = Date.now();
   const row = deps.inbox.rows().find(r => r.agentId === agentId) ?? null;
   const w = deps.live.get(workspaceId) ?? null;
-  const items = w && w.mainAgentId === agentId ? withoutOwnerItems(mainAgentNeeds(w, row, now), w) : [];
+  const items = w && w.mainAgentId === agentId ? withoutOwnerItems(activeNeeds(w, now), w) : [];
   const target: Target = { agentId, workspaceId, row, workspace: w, items };
   return { target, state: stateFor(target, deps.inbox.recent(), now, deps.inbox.doneWindow(agentId)), now };
 }
@@ -177,8 +176,8 @@ export function PillPopover(props: PluginButtonContentProps & { deps: Deps }) {
   // doesn't headline (its row is in Later) says nothing, so its questions are the popover's to show.
   const headlining = flagged ? row : null;
   const asked = briefQuestionIds(headlining);
-  // The same selection as Home's rows: never recomputed from the whole workspace (a covered question stays out).
-  const mine = w ? mainAgentNeeds(w, row, now) : [];
+  // The same selection as the pill's label and Home: what counts now, so nothing in Later is put back here.
+  const mine = w ? activeNeeds(w, now) : [];
   const only = new Set(mine.map(i => i.key));
   const items = withoutBriefQuestions(mine, headlining);
   const asking = items.some(i => i.kind === "question");

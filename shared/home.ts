@@ -2,7 +2,7 @@ import { CHECKS_NOT_STARTED, PR_CHECKING_WORD, checksState } from "./pr-status";
 import { finishedTask } from "./finished";
 import type { ArchiveFacts } from "./row-menu";
 import { sendingOf, type Sending } from "./sending";
-import { activeNeeds, isDeveloperAsk, isDeveloperAskKey, laterWake, liveLine, needsInLater, needsYou, prTone, stackOrder, type NeedItem, type PrTone } from "./attention";
+import { isDeveloperAsk, isDeveloperAskKey, laterWake, liveLine, needsInLater, needsYou, prTone, stackOrder, type NeedItem, type PrTone } from "./attention";
 import { activity, type Activity } from "./activity";
 import { followUpObligations, recoveryBatch } from "./follow-up";
 import { sayNew, rowWord, flagHeadline, HEADLINE_ICON, HEADLINE_TONE, HEADLINE_WORD, workspaceHeadline, withoutBriefQuestions, type Headline, type HeadlineKey, type HeadlineTone } from "./headline";
@@ -346,10 +346,6 @@ const keysOf = (items: readonly NeedItem[]) => items.map(i => i.key);
 const otherItems = (p: Split) => p.all.filter(i => !isDeveloperAsk(i));
 /** The main agent's row: in Needs you, all but the asks the developer put in Later; in Later, those asks and the rest. */
 const mainItems = (p: Split, snoozed: boolean) => snoozed ? [...p.put.filter(isDeveloperAsk), ...otherItems(p)] : p.all.filter(i => !(isDeveloperAsk(i) && p.later.has(i.key)));
-/** What the main agent's pill speaks for: its row's items while its flag is in Needs you, else what counts now. */
-export function mainAgentNeeds(w: Workspace, row: Pick<InboxRow, "needs" | "snooze"> | null, now: number): NeedItem[] {
-  return row?.needs && !row.snooze ? mainItems(splitNeeds(w, now), false) : activeNeeds(w, now);
-}
 /** The questions and answers the main agent's row shows, by key: what a Later or Bring back now on it covers. */
 export const mainRowAsks = (w: Workspace, snoozed: boolean, now: number): string[] => keysOf(mainItems(splitNeeds(w, now), snoozed).filter(isDeveloperAsk));
 /** The Needs-you items a row shows: its own (Workstream.owns), never the rest of its workspace's. With no row, all. */
