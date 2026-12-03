@@ -104,6 +104,7 @@ test("only the clock ends a question's Later: new needs, a reviewer setting adde
   setReviewerConfig(emptyReviewerConfig());
   assert.deepEqual(active(clone(put)), []);
   assert.deepEqual(active({ ...put, hold: "Paused after 3 failed sends", prs: [] }), ["hold"]);
+  assert.deepEqual(active({ ...put, prs: [pr({ snapshot: snapshot({ state: "MERGED" }) })] }), [], "its PR merging");
   // Its time comes: it is back, and no later change of setting hides it again.
   const due = clock + 700 * 60_000;
   assert.deepEqual(active(clone(put), due), ["question:Q1"]);
