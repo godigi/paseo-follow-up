@@ -36,6 +36,7 @@ const { PanelWorkspace } = await import("../client/panel");
 const { PillPopover, targets } = await import("../client/pill");
 const { useRowMenu } = await import("../client/row-actions");
 const { createInboxStore } = await import("../client/inbox-store");
+const { contributeInboxCommands } = await import("../client/inbox");
 const { pillState } = await import("../shared/headline");
 const { forgetKept } = await import("../client/kept");
 const { createWebSearchFocus } = await import("../client/search-focus");
@@ -484,4 +485,37 @@ test("Home's pane offers a question's row times only, and a row without one keep
       assert.equal(/Next event/i.test(home.texts()), offers, name);
     } finally { await home.unmount(); }
   }
+});
+
+test("the side panel's More re-times the fresh question, never the covered one, and Bring back names the covered one", async () => {
+  agents([]);
+  const w = covering(acme({ questions: [question("Q1"), question("Q2")] }), ["Q1"], nextWeek());
+  const rows = [row(MAIN, { needs: flag(5), snooze: { until: nextWeek(), at: at(6) } })];
+  const moves: Moves = [];
+  forgetKept?.(); native.rpc.reply = reply(w);
+  const sources = sourcesFor(rows, [listEntry(w) as ListWorkspace], moves) as unknown as { inbox: unknown };
+  const panel = await mount(createElement(PanelWorkspace, { workspaceId: W, workspace: w, sources, inbox: sources.inbox, theme, layout: { compact: true, platform: "android" }, host: { id: "h", label: "h" }, place: "panel", tab: "t",
+    openOverview: () => {}, openSettings: () => {}, navigation: { openAgent: () => {}, openWorkspace: () => {} } }));
+  try {
+    await panel.press(/More actions for this workspace/);
+    await panel.press(/^Later/);
+    assert.ok(panel.names(/^Later: Tomorrow/).length);
+    assert.deepEqual(panel.names(/^Later: Next event/), []);
+    await panel.press(/^Later: Tomorrow/);
+    assert.deepEqual((moves.find(m => m.name === "snooze")!.args[2] as Record<string, { keys: string[] }>)[MAIN]!.keys, tokens(w, ["Q2"]));
+    await panel.press(/More actions for this workspace/);
+    await panel.press(/^Bring back now/);
+    assert.deepEqual((moves.find(m => m.name === "unsnooze")!.args[1] as Record<string, { back: string[] }>)[MAIN]!.back, tokens(w, ["Q1"]));
+  } finally { await panel.unmount(); }
+});
+
+test("Command Center's Later sends the questions the main agent's row shows at the key press", async t => {
+  const f = await worker(t, acme({ questions: [question("Q1")] }));
+  const client = await clientInbox(t, f, () => listEntry(acme()) as ListWorkspace);
+  const commands: { id: string; onSelect: (x: { agent: { id: string } }) => void }[] = [];
+  const off = contributeInboxCommands({ addCommandCenterItem: (item: never) => { commands.push(item); return () => {}; }, addSlashCommand: () => () => {} } as never, client.store, () => {});
+  t.after(off);
+  commands.find(c => c.id === "inbox-later")!.onSelect({ agent: { id: MAIN } });
+  await until(async () => (await f.read()).askLater?.length === 1 && client.sent.some(x => x.action === "snooze"), "the Later to be saved");
+  assert.deepEqual(await f.active(), []);
 });
