@@ -23,7 +23,7 @@ import { liveBrief } from "../shared/brief";
 import { age, snoozeUntil } from "../shared/inbox";
 import { laterChoices } from "../shared/row-menu";
 import { CATCH_UP_RAIL_DEFAULT, CATCH_UP_RAIL_MAX, CATCH_UP_RAIL_MIN } from "../shared/display";
-import { CATCH_UP_KEYS, MODE, catchUpKey, contextFor, keyLabel, deckCards, groupIn, openInWorkspace, park, prevPos, applySwipe, skipWorkspace, swipeLock, swipeOutcome, settle as settleCard, startSession, statsOf, sync, type ContextRequest, type DeckCard, type Outcome, type Session, type Submission } from "../shared/catch-up";
+import { CATCH_UP_KEYS, MODE, catchUpKey, contextFor, keyLabel, deckCards, groupIn, openInWorkspace, park, prevPos, applySwipe, skipWorkspace, swipeLock, swipeOutcome, settle as settleCard, startSession, statsOf, sync, type ContextRequest, type DeckCard, type Outcome, type Session, type Submission, cardLater } from "../shared/catch-up";
 import type { Workspace } from "../shared/model";
 import type { ListWorkspace } from "../shared/list";
 import { bottomInset, Button, errorText, focusSoon, IconButton, SubmitScope, text, type Theme } from "./kit";
@@ -340,6 +340,7 @@ export function CatchUp({ theme, compact, deps, navigation, onExit }: { theme: T
     : <DismissReveal.Provider value="always"><CardView key={card.key} card={card} w={w} theme={theme} compact={compact} deps={deps} navigation={navigation} gone={gone} more={more} setMore={setMore}
       request={askFor(context, card)} answer={card.requestId ? context.find(r => r.id === card.requestId) ?? null : null} waiting={!!session.parked[card.s.key]} onAsk={ask}
       sameWorkspace={session.order.filter(k => cardOf(k)?.s.key === card.s.key)}
+      laterMove={cardLater(card, liveCards)}
       // Every outcome names its own card: a reply can land after the developer has moved on.
       onDone={() => settle("done", card.key)} onSubmitted={() => settle("sending", card.key)} onSkip={skip} onSkipWorkspace={wsLeft > 1 ? skipWs : undefined} wsLeft={wsLeft} onBack={session.pos > 0 ? back : undefined}
       onLater={() => settle("later", card.key)} onLaterFailed={() => setSession(s => settleCard(s, "skipped", card.key))} /></DismissReveal.Provider>;
@@ -403,10 +404,10 @@ export function CatchUp({ theme, compact, deps, navigation, onExit }: { theme: T
 function CardView(props: Parameters<typeof CardViewBody>[0]) {
   return <LinkWorkspaceProvider workspaceId={props.card.s.workspaceId ?? props.w?.id}><CardViewBody {...props} /></LinkWorkspaceProvider>;
 }
-function CardViewBody({ card, w, theme, compact, deps, navigation, gone, more, setMore, request, answer, waiting, onAsk, sameWorkspace, onDone, onSubmitted, onSkip, onSkipWorkspace, wsLeft, onBack, onLater, onLaterFailed }: {
+function CardViewBody({ card, w, theme, compact, deps, navigation, gone, more, setMore, request, answer, waiting, onAsk, sameWorkspace, laterMove, onDone, onSubmitted, onSkip, onSkipWorkspace, wsLeft, onBack, onLater, onLaterFailed }: {
   card: DeckCard; w: ListWorkspace | undefined; theme: Theme; compact: boolean; deps: CatchUpDeps; navigation: Nav; gone: boolean; more: boolean; setMore: (v: boolean | ((v: boolean) => boolean)) => void;
   request: ContextRequest | null; /** An `answer` card's question (Your questions). */ answer: ContextRequest | null; waiting: boolean; onAsk: (words: string, images?: ImageUpload[]) => Promise<void>;
-  sameWorkspace: string[]; onDone: () => void; /** Its ask's answer or Remove went out: not over until accepted. */ onSubmitted: () => void; onSkip: () => void; onSkipWorkspace?: () => void; wsLeft: number; onBack?: () => void; onLater: () => void; onLaterFailed: () => void;
+  sameWorkspace: string[]; /** What this card's Later moves (cardLater). */ laterMove: ReturnType<typeof cardLater>; onDone: () => void; /** Its ask's answer or Remove went out: not over until accepted. */ onSubmitted: () => void; onSkip: () => void; onSkipWorkspace?: () => void; wsLeft: number; onBack?: () => void; onLater: () => void; onLaterFailed: () => void;
 }) {
   const tr = useText();
   const c = theme.colors; const t = text(c, compact);
@@ -516,24 +517,24 @@ function CardViewBody({ card, w, theme, compact, deps, navigation, gone, more, s
   // phone's bar or a popover on their button on desktop, never appended below the card.
   const closeMore = () => { setMore(false); if (!compact) focusSoon("catch-up-more"); };
   const moreBlock = more && <MorePanel theme={theme} compact={compact} onClose={closeMore} onAsk={onAsk} target={s.workspaceId ? { kind: "workspace", workspaceId: s.workspaceId } : s.agentId ? { kind: "agent", agentId: s.agentId } : null} />;
-  // Later puts off the row the card came from, over exactly what it shows: an agent's row through the inbox, a
-  // workspace's row (and the row added for its questions) through the workspace.
+  // Later puts off only what this card shows (cardLater): the agent's row through the inbox, anything else through the
+  // workspace.
   const control = useRpc(controlRpc);
   const later = (until: string) => {
     setLaterOpen(false);
     // One click, one stamp: the toast's Retry repeats it, and its success moves the deck as the first try would.
     const at = new Date().toISOString();
-    if (s.purpose !== "agent" && s.workspaceId && s.owns?.length) {
+    if (laterMove?.via === "workspace") {
       // The deck moves on once the Later is saved: a refused one leaves the card where it is, with Retry on the toast.
-      void runAction({ label: tr("moves.later"), run: () => laterWorkspaceRow({ control, inbox: deps.sources.inbox, live: deps.sources.live }, s, until, at), success: null, onSuccess: onLater }, `later_ws:${s.key}`);
-    } else if (s.agentId) {
+      void runAction({ label: tr("moves.later"), run: () => laterWorkspaceRow({ control, inbox: deps.sources.inbox, live: deps.sources.live }, laterMove.row, until, at), success: null, onSuccess: onLater }, `later_ws:${card.key}`);
+    } else if (laterMove) {
       // The inbox moves the row on the click, so the deck does too; a refused Later brings the card round again.
-      const id = s.agentId;
+      const id = laterMove.row.agentId!;
       onLater();
-      void runAction({ label: tr("moves.later"), run: () => deps.sources.inbox.snooze([id], until, shownAsks(s), at), success: null, onSuccess: onLater, onError: onLaterFailed }, `later:${s.key}`);
+      void runAction({ label: tr("moves.later"), run: () => deps.sources.inbox.snooze([id], until, shownAsks(laterMove.row), at), success: null, onSuccess: onLater, onError: onLaterFailed }, `later:${card.key}`);
     }
   };
-  const canLater = !!s.agentId || !!s.owns?.length;
+  const canLater = !!laterMove;
   const laterBlock = laterOpen && <View {...({ dataSet: { catchUpLater: "1" } } as object)} accessibilityRole="menu" accessibilityLabel={tr("moves.later")} style={{ gap: 8 }}>
     <Text style={[t.small, { fontWeight: "600" }]}>{tr("moves.laterBack")}</Text>
     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>

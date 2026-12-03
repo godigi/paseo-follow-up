@@ -1,3 +1,3 @@
 - A workspace with an open question now stays in Needs you whatever its agents are doing, with its own row if needed, and an answer to one question no longer clears the others.
-- A question goes to Later only until a time, over just what the row showed: a new or re-asked one still shows, and neither an agent's snooze nor an agent's brief hides or brings back what you put off.
+- A question goes to Later only until a time, over just what the row or Catch up card showed: a new or re-asked one still shows, and neither an agent's snooze nor an agent's brief hides or brings back what you put off.
 - Catch up counts an answer once it went through, and brings the card back if it didn't. A question you put in Later before this update can come back once.

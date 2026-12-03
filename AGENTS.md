@@ -2633,7 +2633,7 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    and `INVARIANTS` ([docs/needs-you.md](docs/needs-you.md#open-questions-stay-in-needs-you)).
 
 210. **A question's Later ends only by time** (`a-question-s-later-ends-only-by-time`). A Later covers exactly the ask
-   occurrences the clicked row showed, each until a fixed time. An occurrence (`NeedItem.occurrence`) is the item, when
+   occurrences the clicked row or Catch up card showed, each until a fixed time. An occurrence (`NeedItem.occurrence`) is the item, when
    it was asked, for another plugin's ask what it says, and for an unsent or failed answer the answer and its delivery
    attempt, so a re-asked question, its answer and a new attempt that needs the developer are each new. Every menu
    writes it with one call, `follow.control` `asks`, naming the row, the occurrences and the click's stamp; the worker
@@ -2643,7 +2643,10 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    covered: no new need, flag, setting, merge or restart ends or revives it. Undo gives each ask the Later that click
    replaced, leaves a newer move alone, and a repeated request changes nothing. Every `follow.control` reply is
    strictly newer than any cached copy, on a tied clock too. The agent row's own snooze is unchanged and moves only
-   the agent's flag. **A brief never brings a covered question back** (`a-brief-never-brings-a-covered-question-back`,
+   the agent's flag. **A Catch up card's Later covers that card** (`cardLater`, `shared/catch-up.ts`): a question's or
+   answer's card names that ask alone, taking the main agent's flag along only when its row dealt no other card; any
+   other card moves its row's own Later and no question, and is off where that is nothing. **A brief never brings a
+   covered question back** (`a-brief-never-brings-a-covered-question-back`,
    `rowBesideLater`, `briefBesideLater`): its linked ids are read against open and covered asks; it asks only for the
    rest, and with nothing left it says nothing and the finish it came with no longer flags, while a permission, a
    failure or any other flag stays. **An answer is done once accepted** (`an-answer-is-done-once-accepted`): Catch up

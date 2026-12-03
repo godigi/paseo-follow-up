@@ -5,7 +5,7 @@
 import { z } from "zod";
 import type { HomeModel, Workstream } from "./home";
 import type { InboxRow } from "./inbox";
-import type { NeedItem } from "./attention";
+import { isDeveloperAskKey, occurrenceOf, type NeedItem } from "./attention";
 
 export type CardKind = "permission" | "question" | "item" | "brief" | "finished" | "answer";
 /**
@@ -68,6 +68,21 @@ export function deckCards({ model, rows, items, answers }: Source): DeckCard[] {
     for (const a of answered) { read.add(a.id); out.push({ key: `${s.key}|${a.id}`, kind: "answer", s, requestId: a.id, ...(a.ask ? { ask: a.ask } : {}) }); }
   });
   return out;
+}
+
+/**
+ * What Later on a card moves, or null where it can move nothing (a-question-s-later-ends-only-by-time): only what the
+ * card shows, never a sibling's question. A question's or an answer's card names that occurrence alone. Any other card
+ * moves its row's own Later and no question. `agent`: the agent row's own Later, which a question's card takes along
+ * only where its row dealt no other card (`deck`: the cards dealt now), so a sibling never goes with its flag.
+ */
+export function cardLater(card: Pick<DeckCard, "key" | "s" | "item">, deck: readonly Pick<DeckCard, "key" | "s">[]): { via: "workspace" | "agent"; row: Workstream } | null {
+  const { s, item } = card;
+  const ask = item ? occurrenceOf(item) : null;
+  const row: Workstream = { ...s, askKeys: ask ? [ask] : [], ...(ask ? { owns: [item!.key] } : s.owns ? { owns: s.owns.filter(k => !isDeveloperAskKey(k)) } : {}) };
+  const alone = !deck.some(x => x.key !== card.key && x.s.key === s.key);
+  if (s.workspaceId && (s.purpose === "agent" ? !!ask && !alone : !!s.owns?.length)) return row.owns?.length ? { via: "workspace", row } : null;
+  return s.agentId ? { via: "agent", row } : null;
 }
 
 /** The workstream a card key starts with (`agent:<id>` or `ws:<id>`). A session reads `groupIn`. */

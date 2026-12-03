@@ -329,6 +329,10 @@ Invariant `a-question-s-later-ends-only-by-time`. It is time-only.
   that shows none (a contributor's permission, say) keeps "next event".
 - **The main agent's row** is two things: its flag, snoozed through the inbox as before, and its asks, moved with the
   call above. The questions go first; if either is refused the click puts nothing off.
+- **A Catch up card** covers what it shows (`cardLater`, `shared/catch-up.ts`). A question's or answer's card names
+  that ask alone; the main agent's flag goes with it only when its row dealt no other card. Any other card moves its
+  row's own Later (the agent's flag, or the workspace's other items) and no question; where that is nothing, Later is
+  off.
 - **What changes it.** The clock, Bring back now and Undo. No new need, flag, setting, merge or restart does. Undo
   gives each ask the Later that click replaced and leaves one moved since alone; a request sent again changes nothing.
   Every reply is strictly newer than any copy a client holds.

@@ -519,3 +519,57 @@ test("Command Center's Later sends the questions the main agent's row shows at t
   await until(async () => (await f.read()).askLater?.length === 1 && client.sent.some(x => x.action === "snooze"), "the Later to be saved");
   assert.deepEqual(await f.active(), []);
 });
+
+// ---------- Later on one card covers that card ----------
+
+type Sources = Record<string, any>;
+/** Presses Later then Tomorrow on the card on screen, and returns what was sent: the workspace calls and the inbox's. */
+async function laterOnCard(rows: InboxRow[], w: Workspace, card: RegExp) {
+  agents([]);
+  const moves: Moves = [];
+  forgetKept?.(); native.rpcCalls.length = 0;
+  native.rpc.reply = name => name === "follow.control" ? w : reply(w)(name);
+  const deck = await mount(catchUp(sourcesFor(rows, [listEntry(w) as ListWorkspace], moves)));
+  try {
+    assert.match(deck.texts(), card);
+    await deck.press(/^Later$/);
+    await deck.press(/^Tomorrow/);
+    await deck.settle();
+    return { control: native.rpcCalls.filter(c => c.name === "follow.control").map(c => ({ owner: c.input.asks?.owner as string | undefined, keys: c.input.asks?.keys as string[] | undefined, snoozeKeys: c.input.snoozeKeys as string[] | undefined })),
+      inbox: moves.filter(m => m.name === "snooze").map(m => m.args[2]) };
+  } finally { await deck.unmount(); }
+}
+const two = (patch: Partial<Workspace> = {}) => acme({ questions: [question("Q1"), question("Q2")], ...patch });
+const failedAnswer = (patch: Record<string, unknown> = {}) => ({ choice: "A", at: at(60), by: "developer", delivery: { state: "failed", to: MAIN, messageId: "m1", at: at(61), reason: "The agent is gone." }, ...patch });
+
+test("Later on a question card of the added row names that question alone", async () => {
+  const w = two();
+  const sent = await laterOnCard([running(MAIN)], w, /Q1 · Decide Q1/);
+  assert.deepEqual(sent, { control: [{ owner: `ws:${W}`, keys: tokens(w, ["Q1"]), snoozeKeys: undefined }], inbox: [] });
+});
+
+test("Later on one of the main agent's question cards names that question alone and leaves the agent's flag", async () => {
+  const w = two();
+  const sent = await laterOnCard([row(MAIN, { needs: flag(5) })], w, /Q1 · Decide Q1/);
+  assert.deepEqual(sent, { control: [{ owner: `agent:${MAIN}`, keys: tokens(w, ["Q1"]), snoozeKeys: undefined }], inbox: [] });
+});
+
+test("Later on the main agent's only card is the row's Later, naming the question shown", async () => {
+  const w = acme();
+  const sent = await laterOnCard([row(MAIN, { needs: flag(5) })], w, /Q1 · Decide Q1/);
+  assert.deepEqual(sent, { control: [], inbox: [{ [MAIN]: { workspaceId: W, owner: `agent:${MAIN}`, keys: tokens(w, ["Q1"]) } }] });
+});
+
+test("Later on a card that shows no question puts none off, on an agent's row or a workspace's", async () => {
+  const flagged = await laterOnCard([row(MAIN, { needs: flag(5, "permission") })], two(), /Permission/);
+  assert.deepEqual(flagged, { control: [], inbox: [undefined] });
+  const held = await laterOnCard([], two({ hold: "Paused after 3 failed sends" }), /Follow-up is paused/);
+  assert.deepEqual(held, { control: [{ owner: undefined, keys: undefined, snoozeKeys: ["hold"] }], inbox: [] });
+});
+
+test("Later on an answer card names that answer alone", async () => {
+  const w = acme({ questions: [question("Q1", { answer: failedAnswer() }), question("Q2")] });
+  const answer = occurrencesOf(needsYou(w).filter(i => i.kind === "answer"));
+  const sent = await laterOnCard([running(MAIN)], w, /Your Q1 answer/);
+  assert.deepEqual(sent, { control: [{ owner: `ws:${W}`, keys: answer, snoozeKeys: undefined }], inbox: [] });
+});
