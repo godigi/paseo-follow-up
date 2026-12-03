@@ -218,6 +218,16 @@ function subjectPr(s: BriefSources, kind: BriefContent["kind"], links: { pr: str
 }
 
 /**
+ * Whether an agent's open Review or Action ask is moot (`pr-linked-asks-expire`): it links PRs and every one has merged
+ * or closed (`ended`, shared/inbox.ts endedPrs). Decisions and asks with questions settle through their own lifecycle.
+ */
+export function askExpired(brief: Pick<Brief, "state" | "source" | "kind" | "questionIds" | "links">, ended: ReadonlySet<string>): boolean {
+  if (brief.state !== "open" || brief.source !== "agent" || (brief.kind !== "review" && brief.kind !== "action") || brief.questionIds.length) return false;
+  const prs = brief.links.flatMap(l => l.pr ? [l.pr] : []);
+  return prs.length > 0 && prs.every(key => ended.has(key));
+}
+
+/**
  * §5.2: blocking states win the headline (permission > paused > error) and keep the agent's statement below a divider;
  * otherwise the agent's needs_you, with the facts of the PR it references (subjectPr); a PR event headlines on its own
  * when nothing else exists; otherwise the honest fallback. Never invents an ask.
@@ -402,7 +412,9 @@ export type BriefEvent =
   /** Every question the brief points at is settled, by any path (briefQuestionsEvent): an answer, or null if withdrawn. */
   | { type: "questions"; answers: Record<string, { choice: string; words: string | null } | null>; /** Every unanswered one was dismissed by the developer. */ dismissed?: boolean }
   /** The PR facts a Follow-up card reported no longer hold (shared/inbox.ts FACT_REASONS): its card of these kinds closes. */
-  | { type: "fact_ended"; kinds: BriefKind[] };
+  | { type: "fact_ended"; kinds: BriefKind[] }
+  /** Every PR the agent's open Review or Action links has ended (askExpired): that ask closes. */
+  | { type: "ask_ended"; briefId: string };
 
 /** A bare letter, or an option's label, as the developer's message counts as picking it (§2 Keyboard). */
 export function matchOption(b: Pick<Brief, "decisions">, text: string | null): { decision: BriefDecision; letter: string } | null {
@@ -490,6 +502,11 @@ export function briefStep(prev: Brief | null, event: BriefEvent, now: string): {
       // Only Follow-up's own PR card: an agent's ask, or a card with questions, waits for the developer.
       if (prev?.state !== "open" || prev.source !== "followup" || prev.questionIds.length || !event.kinds.includes(prev.kind)) return keep;
       { const b = collapse(prev, "superseded", RESOLVED.factEnded); return { brief: b, appends: [b] }; }
+    case "ask_ended": {
+      if (prev?.state !== "open" || prev.id !== event.briefId || prev.questionIds.length) return keep;
+      const b = collapse(prev, "superseded", RESOLVED.factEnded);
+      return { brief: b, appends: [b] };
+    }
     case "facts":
       if (prev?.state !== "open" || prev.factsPr !== event.prKey || JSON.stringify(prev.facts) === JSON.stringify(event.facts.slice(0, 3))) return keep;
       { const b = { ...prev, facts: event.facts.slice(0, 3) }; return { brief: b, appends: [b] }; }

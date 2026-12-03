@@ -139,6 +139,8 @@ export type InboxEvent =
   | { type: "pr_closed"; dedupeKey: string; detail: string; prKey: string; merged?: boolean; quiet?: boolean; title?: string }
   /** The outside facts (FACT_REASONS) that still hold for this agent's PRs: a flag whose fact ended is withdrawn. */
   | { type: "facts_live"; live: Reason[] }
+  /** The agent's open ask whose linked PRs all ended (shared/brief.ts askExpired): its finish stops asking. */
+  | { type: "ask_ended"; briefId: string }
   /** `dismissed`: the developer's Dismiss, a sign-off that also remembers the brief's ask so it isn't flagged again. */
   | { type: "sign_off"; seq?: number; muteTurn?: boolean; dismissed?: boolean }
   | { type: "undo" }
@@ -388,6 +390,15 @@ export function reduce(prev: Entry, event: InboxEvent, now: string): Entry {
         e.needs = withoutReasons(e.needs, dead); if (!e.needs) e.snooze = null;
       }
       break;
+    case "ask_ended": {
+      const brief = e.brief;
+      if (brief?.state !== "open" || brief.id !== event.briefId || brief.questionIds.length || !brief.flagged || !e.needs) break;
+      const reasons = e.needs.reasons.filter(r => r.reason !== "finished" || r.at !== brief.at);
+      if (reasons.length === e.needs.reasons.length) break;
+      e.needs = reasons.length ? { ...e.needs, reasons } : null;
+      if (!e.needs) e.snooze = null;
+      break;
+    }
     case "pr_closed": // #10, and a "until this PR merges" snooze wakes here.
       if (!seen(e, event.dedupeKey)) {
         if (e.snooze?.until === `pr:${event.prKey}`) e.snooze = null;
@@ -686,6 +697,20 @@ export function prEndEvent(pr: { key: string; repo: string; number: number; agen
   if (!s?.complete || (s.state !== "MERGED" && s.state !== "CLOSED")) return null;
   const merged = s.state === "MERGED";
   return { type: "pr_closed", dedupeKey: `${pr.key}:${s.state}`, detail: `#${pr.number} ${merged ? "merged" : "closed"}`, prKey: pr.key, merged, ...(s.title ? { title: s.title } : {}), ...(merged && !developerMerges(pr) ? { quiet: true } : {}) };
+}
+
+/** Keys of the PRs known merged or closed: every tracked copy of the PR read it ended (an unread copy keeps it open). */
+export function endedPrs(workspaces: readonly { enable_tracking: boolean; archived: boolean; prs: readonly (Parameters<typeof prEndEvent>[0] & { error: string | null })[] }[]): Set<string> {
+  const ended = new Set<string>();
+  const unknownOrOpen = new Set<string>();
+  for (const w of workspaces) {
+    if (!w.enable_tracking || w.archived) continue;
+    for (const pr of w.prs) {
+      (!pr.error && prEndEvent(pr) ? ended : unknownOrOpen).add(pr.key);
+    }
+  }
+  for (const key of unknownOrOpen) ended.delete(key);
+  return ended;
 }
 
 /**

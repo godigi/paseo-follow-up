@@ -2631,6 +2631,12 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    each restart with local answers, seconds on a busy host. Guarded by `tests/last-known.test.ts`,
    `scripts/screenshots.mjs --only restart` and `INVARIANTS` ([docs/client.md](docs/client.md#a-client-restart)).
 
+210. **PR-linked asks expire** (`pr-linked-asks-expire`). An agent's open Review or Action that links PRs stops
+   asking once every linked PR is known merged or closed: the brief closes as "No longer needed · the PR moved on" and
+   the finish it flagged leaves Needs you. An unread or open PR keeps the ask; a link that is no PR neither blocks nor
+   expires it. Decisions and asks with questions settle through their own lifecycle. Guarded by
+   `tests/ask-expires-with-pr.test.ts` and `INVARIANTS` ([docs/needs-you.md](docs/needs-you.md)).
+
 212. **A waiting obligation names its blocker** (`a-waiting-obligation-names-its-blocker`). A waiting obligation
    can name an agent, CI or a date (`update_obligation.waitingOn`, `shared/waiting.ts`), shown on its task and live
    lines. A wait on the developer becomes a blocked ask in Needs you. A Waiting update that keeps asking the

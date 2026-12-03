@@ -12,7 +12,7 @@ import { BackgroundAgents } from "./background-agents";
 import { deepFreeze } from "./store";
 import { copyOnAccess, detach, peek, type Changes } from "./cow";
 import { z } from "zod";
-import { BRIEF_ORIGINS_MAX, briefOriginSchema, emptyInbox, entrySchema, expired, inboxStateSchema, newEntry, reduce, StaleSignOff, type Entry, type InboxEvent, type InboxRow, type InboxState, type Reason, liveFlag, withoutRunState, FACT_REASONS, prEndEvent, reviewersBriefPr, markNotified, notifiedBefore, prNotice, pruneNotified } from "../shared/inbox";
+import { BRIEF_ORIGINS_MAX, briefOriginSchema, emptyInbox, entrySchema, expired, inboxStateSchema, newEntry, reduce, StaleSignOff, type Entry, type InboxEvent, type InboxRow, type InboxState, type Reason, liveFlag, withoutRunState, FACT_REASONS, endedPrs, prEndEvent, reviewersBriefPr, markNotified, notifiedBefore, prNotice, pruneNotified } from "../shared/inbox";
 import type { State as FollowState, Workspace as FollowWorkspace } from "../shared/model";
 import { reviewersAskStands } from "../shared/attention";
 import { followUpObligations } from "../shared/follow-up";
@@ -21,7 +21,7 @@ import { classify, compactionOnly, finishedReply, turnPrompt, type Sources } fro
 import { isCompactCommand } from "../shared/status";
 import { STALE_BRIEF } from "../shared/errors";
 import type { Question } from "../shared/questions";
-import { briefAnswer, briefAsks, briefAnswers, briefOrigin, briefQuestionsEvent, briefStep, pickBrief, shouldReopen, validPick, type Brief, type BriefEvent, type BriefKind, type BriefSources, type NeedsYouRecord, type PrState } from "../shared/brief";
+import { askExpired, briefAnswer, briefAsks, briefAnswers, briefOrigin, briefQuestionsEvent, briefStep, pickBrief, shouldReopen, validPick, type Brief, type BriefEvent, type BriefKind, type BriefSources, type NeedsYouRecord, type PrState } from "../shared/brief";
 import { OTHER_LABEL, isOther } from "../shared/questions";
 // The brief answer texts live with the brief (shared, so the status invariants build the same message).
 export { briefAnswer, briefAnswers } from "../shared/brief";
@@ -300,6 +300,7 @@ export function autoBrief(event: InboxEvent, prev?: Entry): BriefEvent | null {
     if (!event.live.includes("ci") && !event.live.includes("review")) kinds.push("review");
     return kinds.length ? { type: "fact_ended", kinds } : null;
   }
+  if (event.type === "ask_ended") return { type: "ask_ended", briefId: event.briefId };
   return null;
 }
 /** Session Guard's note and reset time, read defensively: anything unexpected shows as no detail. */
@@ -818,6 +819,14 @@ export class Inbox {
     await this.apply(events);
   }
 
+  /** `pr-linked-asks-expire`: an agent's open Review or Action whose linked PRs have all merged or closed stops asking. */
+  private prAskExpiry(follow: FollowState, entries: Readonly<Record<string, Entry>>): { agentId: string; event: InboxEvent }[] {
+    const open = Object.values(entries).filter(e => e.brief?.state === "open" && e.brief.source === "agent");
+    if (!open.length) return [];
+    const ended = endedPrs(follow.workspaces);
+    return open.flatMap(({ agentId, brief }) => askExpired(brief!, ended) ? [{ agentId, event: { type: "ask_ended" as const, briefId: brief!.id } }] : []);
+  }
+
   /** #8–#10 from Follow-up's own PR observations. The first pass only primes dedupe keys. */
   /** Main agents whose workspace has a working or waiting task: their declared wait (liveFlag `waiting`). */
   private waitingMains = new Set<string>();
@@ -841,6 +850,7 @@ export class Inbox {
         for (const [agentId, e] of Object.entries(s.entries)) s.entries[agentId] = { ...e, seenKeys: e.seenKeys.filter(k => !prNotice(k)) };
         const at = this.iso(); s.primedAt ??= at; s.notifiedAt = at;
       });
+      await this.apply(this.prAskExpiry(follow, (await this.store.snapshot()).entries));
       return;
     }
     // An event whose state the entry already notified changes nothing (reduce dedupes it), and every tick re-derives the
@@ -863,7 +873,10 @@ export class Inbox {
       const card = e.brief?.state === "open" && e.brief.source === "followup";
       return !!e.needs?.reasons.some(r => dead(r.reason)) || card && (e.brief!.kind === "reviewers" ? dead("reviewers") : dead("ci") && dead("review"));
     });
-    await this.apply(stale.map(([agentId, facts]) => ({ agentId, event: { type: "facts_live", live: facts } })));
+    await this.apply([
+      ...stale.map(([agentId, facts]) => ({ agentId, event: { type: "facts_live" as const, live: facts } })),
+      ...this.prAskExpiry(follow, entries),
+    ]);
   }
 
   /** CI red or review threads on an idle agent (#8–9): refresh the open brief's facts, or make an S5 brief. */
