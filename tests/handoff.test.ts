@@ -1179,9 +1179,9 @@ test("a rollback that can't look an agent up is tried again on a timer, with no 
   await returned.f.timers.fire(); await returned.f.deliver();
   await until(() => returned.f.sends.some(s => s.to === returned.successorAgentId), "the briefing goes");
   assert.equal((await returned.f.w()).mainAgentId, returned.successorAgentId);
-  // A Retry that lands while the rollback is still reading Paseo: it stands down too.
+  // A Retry that lands while the rollback is still reading Paseo, and isn't confirmed yet: it stands down too.
   const racing = await stuck("conversation gone");
-  racing.back(); racing.f.delivery.fail = null;
+  racing.back(); racing.f.delivery.fail = () => new Error("socket closed"); racing.f.delivery.arrived = null;
   const read = racing.f.host.agent;
   let pressed = false;
   racing.f.host.agent = async id => {
@@ -1189,7 +1189,8 @@ test("a rollback that can't look an agent up is tried again on a timer, with no 
     return read(id);
   };
   await racing.f.timers.fire(); await racing.f.deliver();
-  assert.equal((await racing.f.w()).mainAgentId, racing.successorAgentId);
+  assert.ok(pressed);
+  assert.deepEqual([(await racing.f.w()).mainAgentId, (await racing.f.w()).handoff!.state, (await racing.f.w()).handoff!.deliveredAt], [racing.successorAgentId, "promoted", null]);
   // The developer's Retry delivers it: the waiting rollback stands down.
   const retried = await stuck("conversation gone");
   retried.back(); retried.f.delivery.fail = null;
