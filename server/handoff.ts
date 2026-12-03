@@ -57,6 +57,7 @@ export type HandoffDeps = {
 
 const PLAN_MS = 2 * 60_000;
 const SUCCESSOR_GONE = "The successor is gone, so it never got the briefing.";
+const SUCCESSOR_LOST = "The successor's conversation is gone.";
 export const handoffItemId = (workspaceId: string, handoffId: string) => `handoff:${workspaceId}:${handoffId}`;
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 const running = (status: string) => status === "running" || status === "initializing";
@@ -145,8 +146,13 @@ export class MainHandoff {
       const h = w.handoff;
       if (!h) continue;
       if (h.state === "creating" || h.state === "verified") await this.stop(w.id, h.id, "Follow-up restarted before the role moved. Call hand_off_main again.");
-      // Promoted, no receipt, and the queue has no copy: the send may have left, so the chat is read before any resend.
-      else if (h.state === "promoted" && !h.deliveredAt && h.briefing && this.queue && !this.queue.get(handoffItemId(w.id, h.id))) this.enqueueBriefing(w.id, h, true);
+      else if (h.state === "promoted" && !h.deliveredAt && h.briefing && this.queue) {
+        // Only a live item counts: a settled copy in the queue's recent history sends nothing.
+        const item = this.queue.list().items.find(i => i.id === handoffItemId(w.id, h.id));
+        // No receipt and nothing queued: the send may have left, so the chat is read before any resend.
+        if (!item) this.enqueueBriefing(w.id, h, true);
+        else if (item.state === "failed" && item.gone) await this.rollback(w.id, h.id, SUCCESSOR_LOST);
+      }
     }
     await this.observe(await this.deps.store.snapshot());
   }
@@ -471,13 +477,13 @@ export class MainHandoff {
     if (!workspaceId || !handoffId) return;
     if (item.state === "sent") {
       await this.deps.store.mutateWorkspace(workspaceId, w => { if (w.handoff?.id === handoffId && !w.handoff.deliveredAt) w.handoff.deliveredAt = item.envelope?.at ?? this.iso(); });
-    } else if (item.state === "failed" && item.gone || item.state === "cancelled" && item.reason === SUCCESSOR_GONE) await this.rollback(workspaceId, handoffId, item.state === "failed" ? "The successor's conversation is gone." : SUCCESSOR_GONE);
+    } else if (item.state === "failed" && item.gone || item.state === "cancelled" && item.reason === SUCCESSOR_GONE) await this.rollback(workspaceId, handoffId, item.state === "failed" ? SUCCESSOR_LOST : SUCCESSOR_GONE);
   }
 
   private async rollback(workspaceId: string, handoffId: string, why: string): Promise<void> {
     const h = (await this.deps.store.snapshot()).workspaces.find(w => w.id === workspaceId)?.handoff;
     if (!h || h.id !== handoffId || h.state !== "promoted") return;
-    // Not knowing is not "gone": the handoff stays promoted, and the next start puts the briefing back and asks again.
+    // Not knowing is not "gone": the handoff stays promoted, and the next start (or a Retry of the briefing) asks again.
     let old: HandoffAgent | null;
     try { old = await this.deps.host.agent(h.from); }
     catch (error) { console.warn(`[follow-up] couldn't give the main role back yet: ${message(error)}`); return; }

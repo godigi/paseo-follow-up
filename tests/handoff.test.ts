@@ -82,12 +82,12 @@ class Host implements HandoffHost {
   };
 }
 
-async function setup(t: { after(fn: () => unknown): void }, o: { workspace?: Partial<Workspace>; config?: unknown; lead?: Patch; noLead?: boolean } = {}) {
+async function setup(t: { after(fn: () => unknown): void }, o: { workspace?: Partial<Workspace>; config?: unknown; lead?: Patch; writeMs?: number } = {}) {
   const root = await tempDir(t as never, "follow-handoff-");
   const directory = join(root, "data"), paseoHome = join(root, "paseo"), cwd = join(root, "repo");
   await mkdir(join(directory, "hook-state"), { recursive: true });
   await mkdir(cwd, { recursive: true });
-  const store = testStore(Store, directory);
+  const store = testStore(Store, directory, o.writeMs ?? 0);
   await store.mutate(s => { s.workspaces.push(workspace({ mainAgentId: "lead", prs: [], contributorAgentIds: ["helper"], ...o.workspace })); });
   const config = o.config === undefined ? CONFIG : o.config;
   if (config !== null) await writeFile(join(directory, HANDOFF_FILE), JSON.stringify(config));
@@ -375,7 +375,9 @@ test("two calls make one successor, and so does a lost reply or a restart after 
 });
 
 test("the intent is on disk before Paseo is asked to create", async t => {
-  const f = await setup(t);
+  // A batching store, as the worker's is: only an explicit flush puts the intent on disk in time.
+  const f = await setup(t, { writeMs: 60_000 });
+  await f.store.flush();
   const create = f.host.create;
   let onDisk: string | null = null;
   f.host.create = async options => { onDisk = await readFile(join(f.directory, "state.json"), "utf8"); return create(options); };
@@ -684,5 +686,34 @@ test("a successor archived before it got the briefing gives the role back; with 
     assert.equal(f.sends.length, 0);
     assert.deepEqual([w.mainAgentId, w.handoff!.state], oldGone ? [successor, "ended"] : ["lead", "rolled_back"]);
     if (oldGone) assert.match(w.handoff!.note!, /old lead is gone too/);
+  }
+});
+
+test("an old lead that can't be looked up isn't taken for gone: the role stays and the next start asks again", async t => {
+  for (const how of ["archived", "conversation gone"] as const) {
+    const f = await setup(t);
+    await f.confirm();
+    const successor = (await f.w()).handoff!.successor;
+    const lookup = f.host.agent;
+    const enqueue = f.queue.enqueue.bind(f.queue);
+    const unreadable = async (id: string) => { if (id === "lead") throw new Error("Paseo didn't answer"); return lookup(id); };
+    f.queue.enqueue = input => {
+      if (input.kind === "handoff") {
+        if (how === "archived") f.host.agentsById.get(successor)!.archivedAt = new Date(clock).toISOString();
+        else f.delivery.fail = to => to === successor ? new ConversationGone(to, "Conversation not found") : null;
+        f.host.agent = unreadable;
+      }
+      return enqueue(input);
+    };
+    await f.endTurn(); await f.quiet(); await f.deliver();
+    const id = handoffItemId("workspace", (await f.w()).handoff!.id);
+    await until(() => !f.queue.list().items.some(i => i.id === id && i.state !== "failed"), "the briefing is decided");
+    await f.handoff.idle();
+    assert.deepEqual([(await f.w()).mainAgentId, (await f.w()).handoff!.state], [successor, "promoted"], how);
+    f.host.agent = lookup; f.queue.enqueue = enqueue;
+    const again = f.make();
+    await again.recover(); await f.queue.idle(); await again.idle();
+    await until(async () => (await f.w()).handoff!.state === "rolled_back", `asked again (${how})`);
+    assert.equal((await f.w()).mainAgentId, "lead", how);
   }
 });
