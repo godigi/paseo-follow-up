@@ -2628,7 +2628,8 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    a question that is open or missing (`withSettledBrief`). 2026-12-02: three open questions, one holding a release,
    were out of Needs you while any root agent ran, and an answer delivered after a flag rose cleared it under a brief
    naming four unanswered ones. Guarded by `tests/open-questions-needs-you.test.ts`,
-   `tests/open-questions-worker.test.ts` and `INVARIANTS` ([docs/needs-you.md](docs/needs-you.md#open-questions-stay-in-needs-you)).
+   `tests/open-questions-background.test.ts`, `tests/open-questions-worker.test.ts`,
+   `tests/open-questions-clicks.test.ts` and `INVARIANTS` ([docs/needs-you.md](docs/needs-you.md#open-questions-stay-in-needs-you)).
 
 ## Bugs
 
