@@ -636,7 +636,9 @@ item, `{ agentId }` for an agent's brief, `undo: true` for Undo); agents use `di
 their own brief, question or workspace; `dismiss_question` stays as the question-only alias).
 
 A dismissed item is pinned to what it is about (`dismissPrint`, `shared/attention.ts`): it stays hidden while that
-holds and comes back by itself when it changes, so a real new problem is never hidden. The record is
+holds and comes back by itself when it changes, so a real new problem is never hidden. An answer is pinned to its
+occurrence, so a new delivery attempt or answer shows (`an-old-dismissal-never-hides-a-new-delivery`); one removed
+under 2.6.0 stays removed for what was there then (`dismissalCovers`). The record is
 `Workspace.dismissed` (key, print, title, when, by whom); a question closes as dismissed instead
 (`server/questions.ts`), and an agent's brief is signed off as dismissed (`Inbox.dismiss`). Dismiss never drops work
 Follow-up holds:
@@ -653,8 +655,8 @@ Follow-up holds:
 | `decision` (a blocked task not yet a question) | Hides the ask; the task stays blocked (its state is the agent's) | A new revision or ask on the task | `dismissedItems` |
 | `hold` (Follow-up is paused) | Hides the ask; Follow-up stays paused and the panel still says so | A different pause reason | `dismissedItems` |
 | `check` (a PR action Follow-up couldn't confirm) | Hides the ask; the action record stays | Its result changing | `dismissedItems` |
-| `answer` (failed, or copied or in chat and not sent) | Hides the ask; the answer and its delivery stay as they are | Its delivery state changing (sent, failed again) | `dismissedItems` |
-| `message` (an undelivered forward or report) | Hides the ask; the queue item keeps retrying, Retry and Cancel stay in the queue | Its state changing (queued to failed) | `dismissedItems` |
+| `answer` (failed, or copied or in chat and not sent) | Hides the ask; the answer and its delivery stay as they are | Its delivery state changing (sent, failed again), a new attempt or a new answer | `dismissedItems` |
+| `message` (an undelivered forward or report) | Hides the ask; the queue item keeps retrying, Retry and Cancel stay in the queue | Its state changing (queued to failed, or failed again after another try) | `dismissedItems` |
 | Nobody's on it: a raised Linear issue (decision Q8) or an urgent Compass ask, no workspace | Hides the row (`follow.dismiss` with `issue`; `linear-queue.json` `dismissed` and `compass.json` `removed`) | A later raise, or a later Compass note on the issue | Nothing: no agent owns it ([morning-brief.md](morning-brief.md#in-the-brief)) |
 
 ## Opening the PR a row names

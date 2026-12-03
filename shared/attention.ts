@@ -18,7 +18,7 @@ import { downstackScan, githubApproved, graphiteReady, isGithubFlow, mergeBlocke
 import { configuredReviewers, noReviewers, reviewersAsk, suggestedReviewers } from "./reviewers";
 import { developerMerges, maintainersWait, whoMerges } from "./pr-workflow";
 import { awaitingSend, isOpen as questionOpen, questionState, type QuestionState } from "./questions";
-import { isOutsideId, outsideQuestions, runOpen } from "./outside-run";
+import { allQuestions, isOutsideId, outsideQuestions, runOpen } from "./outside-run";
 
 /** One colour language for the stack bar, rail nodes and overview bars. */
 export type PrTone = "merged" | "approved" | "danger" | "warning" | "pending" | "draft" | "closed" | "unknown";
@@ -328,8 +328,9 @@ export function asksForReviewers(pr: Pr, w: Pick<Workspace, "prActions">): boole
  * - capped, person: the task's fingerprint (what GitHub shows for it) and why it is held.
  * - send: the batch and its tasks' fingerprints (a new batch, or a task added or changed).
  * - decision: the task's revision and ask. hold: the pause's reason. check: the action and its result.
- * - answer: the delivery state and the answer (failed again after a Retry, copied then put in chat).
- * - message: the queue item and its state (queued past the stuck mark, then failed).
+ * - answer: the occurrence (askMark): the ask, the answer and its delivery attempt (failed again after a Retry, copied
+ *   then put in chat).
+ * - message: the queue item, its state and when it entered it (queued past the stuck mark, then failed; failed again).
  * A question never needs a print: its dismissal closes it (server/questions.ts dismissQuestion).
  */
 export function dismissPrint(i: NeedItem, w: Workspace): string {
@@ -342,13 +343,29 @@ export function dismissPrint(i: NeedItem, w: Workspace): string {
     // An outside ask is keyed by when it was asked too: Remove hides that ask, and a re-ask (new askedAt) comes back.
     case "question": { const q = isOutsideId(i.questionId) ? outsideQuestions(w).find(q => q.id === i.questionId) : undefined; return q ? `${i.questionId}|${q.askedAt}` : i.questionId; }
     case "stuck": return `${i.key}|${i.detail}`;
-    case "answer": { const a = (w.questions ?? []).find(q => q.id === i.questionId)?.answer; return `${i.questionId}|${a?.delivery.state ?? ""}|${a?.at ?? ""}|${a?.choice ?? ""}|${a?.words ?? ""}`; }
+    case "answer": return i.occurrence;
     case "check": return `${i.actionId}|${i.detail}`;
-    case "message": { const m = (w.undelivered ?? []).find(m => m.id === i.itemId); return `${i.itemId}|${m?.state ?? ""}`; }
+    case "message": { const m = (w.undelivered ?? []).find(m => m.id === i.itemId); return `${i.itemId}|${m?.state ?? ""}${m?.at ? `|${m.at}` : ""}`; }
     case "merge": case "reviewers": return `${i.prKey}|${w.prs.find(p => p.key === i.prKey)?.snapshot?.head ?? ""}`;
   }
 }
-/** The developer dismissed this item and it hasn't changed since (dismissPrint). */
+/**
+ * Whether a stored dismissal covers this item as it is now: its print is the item's, or it is an answer's print as 2.6.0
+ * stored it, which didn't name the delivery attempt and, reading only Follow-up's own questions, was blank for another
+ * plugin's. That one covers what was there when it was made, never an answer or an attempt that changed since.
+ */
+export function dismissalCovers(d: NonNullable<Workspace["dismissed"]>[number], i: NeedItem, w: Workspace): boolean {
+  if (d.key !== i.key) return false;
+  if (d.print === dismissPrint(i, w)) return true;
+  if (i.kind !== "answer") return false;
+  const own = (w.questions ?? []).find(q => q.id === i.questionId)?.answer;
+  if (d.print !== `${i.questionId}|${own?.delivery.state ?? ""}|${own?.at ?? ""}|${own?.choice ?? ""}|${own?.words ?? ""}`) return false;
+  const a = allQuestions(w).find(q => q.id === i.questionId)?.answer;
+  return !!a && [a.at, a.delivery.at].every(t => Date.parse(t) <= Date.parse(d.at));
+}
+/** The developer dismissed this item and it hasn't changed since. */
+export const isDismissedItem = (w: Workspace, i: NeedItem) => !!w.dismissed?.some(d => dismissalCovers(d, i, w));
+/** The same by a key and print alone, for an ask that has no item (reviewersAskStands). */
 export const isDismissedNeed = (w: Pick<Workspace, "dismissed">, key: string, print: string) => !!w.dismissed?.some(d => d.key === key && d.print === print);
 /**
  * Whether the reviewers ask for this PR stands: it asks (asksForReviewers) and the developer hasn't dismissed it since
@@ -368,7 +385,7 @@ export const allNeeds = (w: Workspace, now = Date.now()): NeedItem[] => [...allN
 /** What needs the developer, most urgent first, without what they dismissed. Answered once per store snapshot and clock reading (perSnapshot); each caller gets its own array. */
 const needsYouOnce = perSnapshot((w: Workspace, now: number) => {
   const all = allNeedsOnce(w, now);
-  return w.dismissed?.length ? all.filter(i => !isDismissedNeed(w, i.key, dismissPrint(i, w))) : all;
+  return w.dismissed?.length ? all.filter(i => !isDismissedItem(w, i)) : all;
 });
 export const needsYou = (w: Workspace, now = Date.now()): NeedItem[] => [...needsYouOnce(w, now)];
 function computeAllNeeds(w: Workspace, now: number): NeedItem[] {

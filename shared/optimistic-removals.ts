@@ -9,7 +9,7 @@
  * on the click, and a refused Undo hides it again. Home's "Nobody's on it" rows, which have no workspace, use the same
  * entries under `ISSUES` (withPendingIssues).
  */
-import { allNeeds, dismissPrint, type NeedItem } from "./attention";
+import { allNeeds, dismissPrint, isDismissedItem, type NeedItem } from "./attention";
 import { DISMISS_REASON } from "./questions";
 import type { Workspace } from "./model";
 
@@ -99,8 +99,7 @@ export function settledRemovals(w: W, pending: Pending, now = Date.now()): strin
     if (live) return live;
     try {
       const all = allNeeds(w as unknown as Workspace, now);
-      const dismissed = new Map((w.dismissed ?? []).map(d => [d.key, d.print]));
-      live = new Set(all.filter(i => dismissed.get(i.key) !== safePrint(i, w)).map(i => i.key));
+      live = new Set(all.filter(i => !isDismissedItem(w as unknown as Workspace, i)).map(i => i.key));
     } catch { live = new Set(); }
     return live;
   };

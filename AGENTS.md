@@ -946,6 +946,11 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    `findDismissedMatch`); an agent's brief is signed off as dismissed and a `needs_you` restating the same ask
    (`sameAsk`) ends the turn quiet with a note. The agent learns only when it looks (`workspace_status`:
    `dismissedQuestions`, `dismissedItems`, `dismissedAsk`). Per kind: [docs/needs-you.md](docs/needs-you.md#dismiss).
+   **A new delivery is a new item** (`an-old-dismissal-never-hides-a-new-delivery`): an answer's print is its
+   occurrence (invariant 210: the ask, the answer, the delivery attempt, whoever asked), a message's names when it
+   entered its state, and a dismissal 2.6.0 stored for an answer covers only what was there when it was made
+   (`dismissalCovers`, `shared/attention.ts`). 2026-12-03, in review: removing one failed answer hid every later
+   failure under that question, another plugin's above all.
    2026-11-19, Tom: "sometimes a question is not relevant anymore ... I have no reason to waste tokens on telling him
    that again", then "Maybe the dismiss button should be on all "Needs you" actions? ... I want it to be really not
    intrusive". Then, on 2.3.0-beta.2: "This is a destructive action, so maybe we should have a confirmation pop-up?" and

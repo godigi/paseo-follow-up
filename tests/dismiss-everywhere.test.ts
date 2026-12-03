@@ -17,6 +17,9 @@ import { testQueryClient } from "./support/query-client";
 import { Engine, type Gateway, type Runtime } from "../server/engine";
 import { Store } from "../server/store";
 import { dismissItem, dismissedNeeds, undoDismissItem } from "../server/dismiss";
+import { undeliveredEntry } from "../server/message-queue";
+import { settledRemovals } from "../shared/optimistic-removals";
+import { listEntry } from "../shared/list";
 import { activeNeeds, allNeeds, needsYou, reviewersAskStands, type NeedItem } from "../shared/attention";
 import { agentActor, DEVELOPER } from "../shared/actor";
 import { briefStep, collapsedLine, outcomeLabel, type Brief } from "../shared/brief";
@@ -203,4 +206,76 @@ test("the row: every kind draws the x top right, and it sends only follow.dismis
     assert.equal(moved, 1, `${k.kind}: the surface moves on (Catch up settles the card)`);
     r.unmount();
   }
+});
+
+// ---------- a new delivery is never hidden by an old dismissal ----------
+
+const delivery = (state: string, min: number, messageId: string | null = "m1") => ({ state, to: "main-agent", messageId, at: iso(clock + min * 60_000), reason: state === "failed" ? "The agent is gone." : null });
+const answered = (min: number, state = "failed", sentMin = min) => ({ choice: "other", words: "A day", at: iso(clock + min * 60_000), by: "developer" as const, delivery: delivery(state, sentMin) });
+const nativeAnswer = (answer: ReturnType<typeof answered>) => workspace({ hold: "You stopped the main agent.", questions: [{ id: "Q1", title: "Retry window", question: "How long?", options: [], recommend: null, big: null, background: null, links: [], prKey: null, taskId: null, taskRevision: null, askedBy: "main-agent", askedAt: iso(clock - 3_600_000), mode: "work-around", closed: null, answer } as never] });
+const outsideAnswer = (askedAt: string, answer: ReturnType<typeof answered>) => workspace({ hold: "You stopped the main agent.",
+  outsideRun: { plugin: "Progress", title: "Checkout coupons", now: "Ticket 03", done: 2, total: 6, stuck: [], outputs: [], finished: null, agentId: "main-agent", startedAt: iso(clock - 7_200_000), updatedAt: iso(),
+    asks: [{ id: "Q1", title: "Coupon stacking", question: "Can two coupons stack?", options: [], recommend: null, big: null, background: null, mode: "work-around", askedBy: "main-agent", askedAt, answeredThere: null }] },
+  outsideAnswers: [{ questionId: "Progress Q1", askedAt, answer: answer as never, comeback: null }] });
+const FIRST = iso(clock - 3_600_000);
+const answers = (w: Workspace) => needsYou(w, clock).filter(i => i.kind === "answer").map(i => i.key);
+const DELIVERIES = [
+  { name: "Follow-up's own question", key: "answer:Q1", make: (a: ReturnType<typeof answered>) => nativeAnswer(a),
+    /** The print 2.6.0 stored: built from Follow-up's own questions. */
+    old: `Q1|failed|${iso(clock - 600_000)}|other|A day` },
+  { name: "another plugin's question", key: "answer:Progress Q1", make: (a: ReturnType<typeof answered>) => outsideAnswer(FIRST, a),
+    /** The print 2.6.0 stored: it looked among Follow-up's own questions and found nothing. */
+    old: "Progress Q1||||" },
+];
+
+for (const d of DELIVERIES) {
+  const first = answered(-10, "failed", -9);
+  test(`${d.name}: a removed failed answer stays removed, and a new delivery attempt or answer comes through`, () => {
+    const w = d.make(first);
+    dismissItem(w, d.key, DEVELOPER, clock);
+    assert.deepEqual(answers(w), []);
+    assert.deepEqual(answers({ ...d.make(first), dismissed: w.dismissed }), [], "the same attempt read again");
+    assert.deepEqual(answers(listEntry(w) as unknown as Workspace), [], "the client's list copy agrees");
+    assert.deepEqual(answers({ ...d.make(answered(-10, "failed", 5)), dismissed: w.dismissed }), [d.key], "the answer failed again after a retry");
+    assert.deepEqual(answers({ ...d.make(answered(5)), dismissed: w.dismissed }), [d.key], "answered again");
+    assert.deepEqual(dismissedNeeds({ ...d.make(answered(5)), dismissed: w.dismissed }, clock), []);
+  });
+
+  test(`${d.name}: a dismissal 2.6.0 stored still holds the attempt it was made on, and no later one`, () => {
+    const stored = [{ key: d.key, print: d.old, title: "Your answer: Failed", at: iso(clock), by: "developer" }];
+    const w = { ...d.make(first), dismissed: stored };
+    assert.deepEqual(answers(w), []);
+    assert.deepEqual(answers(listEntry(w) as unknown as Workspace), [], "the client's list copy agrees");
+    assert.deepEqual(dismissedNeeds(w, clock).map(x => x.key), [d.key]);
+    assert.throws(() => dismissItem(structuredClone(w), d.key, DEVELOPER, clock), /already dismissed/);
+    const other = structuredClone(w); dismissItem(other, "hold", DEVELOPER, clock);
+    assert.deepEqual(answers(other), [], "removing something else doesn't drop it");
+    assert.deepEqual(settledRemovals(w, { [`workspace/${d.key}`]: { at: clock } }), [`workspace/${d.key}`], "and the client counts it removed");
+    assert.deepEqual(answers({ ...d.make(answered(-10, "failed", 5)), dismissed: stored }), [d.key], "the answer failed again");
+    assert.deepEqual(answers({ ...d.make(answered(5)), dismissed: stored }), [d.key], "answered again");
+  });
+}
+
+test("another plugin's question asked again under the same id comes through an old dismissal", () => {
+  const w = outsideAnswer(FIRST, answered(-10));
+  dismissItem(w, "answer:Progress Q1", DEVELOPER, clock);
+  assert.deepEqual(answers({ ...outsideAnswer(iso(clock + 60_000), answered(2)), dismissed: w.dismissed }), ["answer:Progress Q1"]);
+});
+
+test("a removed message that failed comes through when it is tried again and fails again", () => {
+  const item = { id: "forward:1", kind: "message", key: "workspace", ref: { agentId: "helper" }, createdAt: iso(clock - 3_600_000), state: "failed", reason: "Gone" } as never;
+  const entry = (state: string, min: number, prior?: NonNullable<Workspace["undelivered"]>[number]) => undeliveredEntry({ ...(item as object), state } as never, clock + min * 60_000, null, prior?.since ?? null, 1, prior)!;
+  const failed = entry("failed", -10);
+  const w = workspace({ undelivered: [failed] });
+  dismissItem(w, "message:forward:1", DEVELOPER, clock);
+  const read = (m: typeof failed) => needsYou({ ...w, undelivered: [m] }, clock).map(i => i.key);
+  assert.deepEqual(read(entry("failed", 1, failed)), [], "the same failure, projected again");
+  const retried = entry("queued", 2, failed);
+  assert.deepEqual(read(entry("failed", 3, retried)), ["message:forward:1"]);
+  // As 2.6.0 stored it, over the entry 2.6.0 wrote (no time of its state).
+  const { at: _, ...before } = failed as typeof failed & { at?: string };
+  const old = workspace({ undelivered: [before], dismissed: [{ key: "message:forward:1", print: "forward:1|failed", title: "A message didn't go out", at: iso(clock), by: "developer" }] });
+  assert.deepEqual(needsYou(old, clock), []);
+  assert.deepEqual(needsYou({ ...old, undelivered: [entry("failed", 1, before)] }, clock), [], "still the failure that was removed");
+  assert.deepEqual(needsYou({ ...old, undelivered: [entry("failed", 3, entry("queued", 2, before))] }, clock).map(i => i.key), ["message:forward:1"]);
 });

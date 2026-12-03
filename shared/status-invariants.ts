@@ -11,7 +11,7 @@ import { briefAnswer, briefAnswers, briefAsks, briefStep, reviewersBriefPr, shou
 import { workspaceHeadline, sayNew, repeatsRow, flagHeadline, HEADLINE_WORD, FYI_KEYS, isAsk } from "./headline";
 import { finishOutlived, flagFate, newEntry, prEndEvent, REASONS, reduce, type InboxRow } from "./inbox";
 import { blockedOnDeveloper, completionCheck, liveWorkingTask, summary } from "./model";
-import { activeNeeds, isDeveloperAsk, liveLine, needKey, needsYou, occurrencesOf, reviewersAskStands, type NeedItem } from "./attention";
+import { activeNeeds, isDeveloperAsk, liveLine, needKey, needsYou, occurrencesOf, reviewersAskStands, type NeedItem, dismissPrint } from "./attention";
 import { rowBesideLater } from "./ask-later";
 import { buildHome, HOME_GROUPS, homeCounts, prChip, trackedGroup, type HomeModel } from "./home";
 import { freshPriorities, type Priority } from "./priorities";
@@ -781,6 +781,23 @@ export const INVARIANTS: Invariant[] = [
       const snoozed = { ...bare, snooze: { until: "next-event", at: new Date(now).toISOString(), keys: needsYou(bare, now).map(needKey), by: "developer" } };
       const left = activeNeeds(snoozed, now).filter(isDeveloperAsk);
       return left.length === asks.length ? null : `a workspace snooze hid ${asks.length - left.length} of ${asks.length} asks`;
+    },
+  },
+  {
+    id: "an-old-dismissal-never-hides-a-new-delivery",
+    why: "2026-12-03, in review: a failed answer's dismissal didn't name the delivery attempt, and for another plugin's question read nothing at all, so removing one failure hid every later one under that question. A removed failed answer stays removed, and a later attempt shows.",
+    check(w, now) {
+      if (!w.enable_tracking || w.archived) return null;
+      const q = w.questions?.find(q => q.answer?.delivery.state === "failed");
+      if (!q) return null;
+      const bare = { ...w, prs: [], dismissed: [] };
+      const item = needsYou(bare, now).find(i => i.key === `answer:${q.id}`);
+      if (!item) return null;
+      const dismissed = [{ key: item.key, print: dismissPrint(item, bare), title: item.title, at: new Date(now).toISOString(), by: "developer" }];
+      if (needsYou({ ...bare, dismissed }, now).some(i => i.key === item.key)) return `${q.id}'s removed failure still shows`;
+      const answer = { ...q.answer!, delivery: { ...q.answer!.delivery, at: new Date(now + 1000).toISOString() } };
+      const again = { ...bare, dismissed, questions: w.questions.map(x => x === q ? { ...x, answer } : x) };
+      return needsYou(again, now).some(i => i.key === item.key) ? null : `${q.id}'s new failed delivery stays removed`;
     },
   },
   {

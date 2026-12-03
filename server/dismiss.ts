@@ -1,6 +1,6 @@
 import { parseOutsideId } from "../shared/outside-run";
 import { actorBy, type Actor } from "../shared/actor";
-import { allNeeds, dismissPrint, isDismissedNeed, type NeedItem } from "../shared/attention";
+import { allNeeds, dismissalCovers, dismissPrint, isDismissedItem, type NeedItem } from "../shared/attention";
 import type { Workspace } from "../shared/model";
 import { dismissQuestion, undoDismiss } from "./questions";
 
@@ -35,11 +35,11 @@ export function dismissItem(w: Workspace, key: string, actor: Actor, now: number
   // Moot, not failed: the item left Needs you by itself (merged, sent, resumed) before the click landed.
   if (!item) throw new Error(`${key} is already gone from Needs you.`);
   const print = dismissPrint(item, w);
-  if (isDismissedNeed(w, key, print)) throw new Error(`${key} is already dismissed.`);
+  if (isDismissedItem(w, item)) throw new Error(`${key} is already dismissed.`);
   refuseOwn(w, actor);
   // Keep only dismissals that still hold: a changed item's old print would never match again.
-  const live = new Map(allNeeds(w, now).map(i => [i.key, dismissPrint(i, w)]));
-  w.dismissed = [...(w.dismissed ?? []).filter(d => d.key !== key && live.get(d.key) === d.print),
+  const live = allNeeds(w, now);
+  w.dismissed = [...(w.dismissed ?? []).filter(d => d.key !== key && live.some(i => dismissalCovers(d, i, w))),
     { key, print, title: item.title.slice(0, 400), at: new Date(now).toISOString(), by: actorBy(actor) }].slice(-100);
   // An outside run's ask or stuck item is hidden here only: its owner still shows it open (the toast says so).
   const owner = item.kind === "stuck" ? item.plugin : item.kind === "question" ? parseOutsideId(item.questionId)?.plugin : undefined;
@@ -61,5 +61,5 @@ export function undoDismissItem(w: Workspace, key: string, actor: Actor): { name
 export function dismissedNeeds(w: Workspace, now: number): NonNullable<Workspace["dismissed"]> {
   if (!w.dismissed?.length) return [];
   const all = allNeeds(w, now);
-  return w.dismissed.filter(d => all.some(i => i.key === d.key && dismissPrint(i, w) === d.print));
+  return w.dismissed.filter(d => all.some(i => dismissalCovers(d, i, w)));
 }

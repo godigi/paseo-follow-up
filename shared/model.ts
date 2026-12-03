@@ -297,7 +297,8 @@ export const workspaceSchema = z.object({
    * didn't go out: Failed, or Queued past MESSAGE_STUCK_MS. The message queue writes it (server/message-queue.ts) and
    * clears an entry once its item is sent or cancelled; Needs you shows each with Retry and Cancel.
    */
-  undelivered: z.array(z.object({ id: z.string().max(400), agentId: idSchema, agentTitle: z.string().nullable(), state: z.enum(["queued", "failed"]), reason: z.string().nullable(), since: z.string() })).max(20).optional(),
+  undelivered: z.array(z.object({ id: z.string().max(400), agentId: idSchema, agentTitle: z.string().nullable(), state: z.enum(["queued", "failed"]), reason: z.string().nullable(), since: z.string(),
+    /** When it entered `state`: a message that fails again is a new failure to a dismissal. Absent on entries from 2.6.0. */ at: z.string().optional() })).max(20).optional(),
   /**
    * Follow-up is holding back its GitHub reads for this workspace's PRs until `until` (GitHub's reset): the account's
    * GraphQL budget is under the reserve Follow-up leaves for agents (shared/poll.ts). Null or absent: reads run.
