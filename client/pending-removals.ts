@@ -1,4 +1,4 @@
-import type { PendingRemoval } from "../shared/optimistic-removals";
+import type { PendingRemoval, Restore } from "../shared/optimistic-removals";
 
 /**
  * What the developer removed that the client's copy may still show (every-remove-is-instant, invariant 202). Every
@@ -6,7 +6,8 @@ import type { PendingRemoval } from "../shared/optimistic-removals";
  * useWorkspace beside the answers in flight), so a removed card or a dismissed Needs-you item is gone everywhere on the
  * click. A reply confirms it (kept until the client's copy shows it gone, so nothing flickers back, at most
  * `CONFIRMED_KEEP_MS`); a refusal drops it, so the item is back and the caller's toast says why. Memory only: a reload
- * reads the server's copy, which has the removal or doesn't.
+ * reads the server's copy, which has the removal or doesn't. Undo uses the same entries (`restoreNow`): back on the
+ * click, confirmed by the reply; a refused Undo drops it, so the client's copy (without the item) shows.
  */
 export const CONFIRMED_KEEP_MS = 30_000;
 
@@ -19,7 +20,11 @@ export const removalStoreKey = (workspaceId: string, what: string) => `${workspa
 export function hideNow(workspaceId: string, what: string): void {
   commit({ ...entries, [removalStoreKey(workspaceId, what)]: { at: Date.now() } });
 }
-/** The server has it removed: keep hiding until its copy shows that (settleRemovals), at most CONFIRMED_KEEP_MS. */
+/** Undo: show it again now, before the request (`restore` draws it if the client's copy no longer has it). */
+export function restoreNow(workspaceId: string, what: string, restore: Restore = {}): void {
+  commit({ ...entries, [removalStoreKey(workspaceId, what)]: { at: Date.now(), restore } });
+}
+/** The server has it removed (or, for an Undo, back): keep hiding until its copy shows that (settleRemovals), at most CONFIRMED_KEEP_MS. */
 export function confirmRemoval(workspaceId: string, what: string): void {
   const k = removalStoreKey(workspaceId, what); const p = entries[k]; if (!p) return;
   const next = { ...p, confirmed: true };

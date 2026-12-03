@@ -162,7 +162,7 @@ test("the claude call strips tools, MCP, settings and sessions; the envelope giv
   for (const flag of ["-p", "--tools", "--strict-mcp-config", "--setting-sources", "--no-session-persistence", "--disable-slash-commands", "--max-turns"]) assert.ok(args.includes(flag), flag);
   assert.equal(args[args.indexOf("--tools") + 1], "");
   const out = parseClaudeEnvelope(JSON.stringify({ result: "{\"a\":1}", total_cost_usd: 0.0004, usage: { input_tokens: 2, cache_creation_input_tokens: 800, output_tokens: 30 } }));
-  assert.deepEqual(out, { text: "{\"a\":1}", costUsd: 0.0004, inputTokens: 802, outputTokens: 30 });
+  assert.deepEqual(out, { text: "{\"a\":1}", costUsd: 0.0004, inputTokens: 802, cachedInputTokens: 0, outputTokens: 30 });
   assert.throws(() => parseClaudeEnvelope(JSON.stringify({ is_error: true, subtype: "error_max_turns" })), /error_max_turns/);
   assert.equal(parseJsonReply("no json here"), undefined);
   assert.deepEqual(parseJsonReply("Here: {\"a\":1} done"), { a: 1 });

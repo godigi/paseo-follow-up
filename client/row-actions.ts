@@ -11,8 +11,8 @@ import { aboutKey } from "./about";
 import { openRename } from "./rename";
 import { openReportSheet } from "./report-issue";
 import { bindToast, pushToast, runAction } from "./toast-store";
-import { confirmRemoval, dropRemoval, hideNow } from "./pending-removals";
-import { cardRemoval } from "../shared/optimistic-removals";
+import { confirmRemoval, dropRemoval, hideNow, restoreNow } from "./pending-removals";
+import { cardRemoval, type ShownCard } from "../shared/optimistic-removals";
 import type { HomeSources } from "./home-data";
 import { textNow } from "./i18n";
 
@@ -95,7 +95,9 @@ export function useRowMenu(host: RowMenuHost) {
             if (b.state === "uncertain") return "Delivery wasn't confirmed. Check the agent before retrying.";
             throw new Error(b.result || "The repairs couldn't be sent.");
           } }, `send:${workspaceId}`);
-        case "retry_batch": return runAction({ label: "Retry message", run: async () => { await control({ workspaceId, retryBatchId: arg }); after(); }, success: "Queued to send again" }, `retry:${workspaceId}`);
+        case "retry_batch": return runAction({ label: "Retry message", run: async () => { const w = await control({ workspaceId, retryBatchId: arg }); after(); return w; },
+          // Ask to finish again sends the new Done check in the same click (controlAndSend).
+          success: w => w.batches.find(b => b.id === arg)?.movedOn?.reason === "Asked again." ? "Asked the main agent to finish" : "Queued to send again" }, `retry:${workspaceId}`);
         case "clear_hold": return runAction({ label: "Resume follow-up", run: async () => { await control({ workspaceId, clearHold: true }); after(); }, success: "Follow-up resumed" }, `hold:${workspaceId}`);
         case "open_chat": return runAction({ label: "Open", run: async () => openFull(s), success: null });
         case "settings": return runAction({ label: "Follow-up settings", run: async () => deps().host.openSettings?.(), success: null });
@@ -131,12 +133,15 @@ export type CardMenuTarget = {
   workspaceId: string; id: string; title: string; keep: boolean;
   act: (id: string, action: "remove" | "undo" | "keep" | "unkeep") => Promise<{ message: string }>;
   openLarge: () => void;
+  /** The workspace's cards as drawn: Undo puts this one back where it stood. */
+  shown?: readonly ShownCard[];
 };
 
 /**
  * A shown card's ⋯ menu: the same runAction as a row's (the menu is closed; a double tap runs once; a failure is a
  * toast with Retry). Remove acts on the pick, with no confirm step: the card is gone at once and its toast carries Undo
- * for 10 s (every-remove-is-instant).
+ * for 10 s (every-remove-is-instant). Undo is instant too: the card is back in its place on the click, and goes again
+ * with a note if the server refuses.
  */
 export function runCardAction(item: Pick<RowMenuItem, "action">, c: CardMenuTarget): Promise<boolean> {
   const key = `card:${c.workspaceId}:${c.id}`;
@@ -148,9 +153,13 @@ export function runCardAction(item: Pick<RowMenuItem, "action">, c: CardMenuTarg
     // refusal brings it back with the reason, and one already gone elsewhere stays gone with nothing to say.
     case "card_remove": {
       const what = cardRemoval(c.id);
+      const index = c.shown?.findIndex(x => x.id === c.id) ?? -1;
+      const restore = index >= 0 ? { card: c.shown![index], index } : {};
+      const undo = () => void runAction({ label: "Undo", run: () => { restoreNow(c.workspaceId, what, restore); return c.act(c.id, "undo"); }, success: null, failure: `Couldn't bring back ${c.title}`,
+        onError: () => dropRemoval(c.workspaceId, what), onSuccess: () => confirmRemoval(c.workspaceId, what) }, key);
       return runAction({ label: "Remove", run: () => { hideNow(c.workspaceId, what); return c.act(c.id, "remove"); }, success: null, failure: `Couldn't remove ${c.title}`,
         onError: () => dropRemoval(c.workspaceId, what), reconcile: () => confirmRemoval(c.workspaceId, what),
-        onSuccess: () => { confirmRemoval(c.workspaceId, what); pushToast("info", `Removed ${c.title}`, [{ label: "Undo", onPress: () => { dropRemoval(c.workspaceId, what); void runAction({ label: "Undo", run: () => c.act(c.id, "undo"), success: null, failure: `Couldn't bring back ${c.title}` }, key); } }], { durationMs: 10_000 }); } }, key);
+        onSuccess: () => { confirmRemoval(c.workspaceId, what); pushToast("info", `Removed ${c.title}`, [{ label: "Undo", onPress: undo }], { durationMs: 10_000 }); } }, key);
     }
     default: return Promise.resolve(false);
   }

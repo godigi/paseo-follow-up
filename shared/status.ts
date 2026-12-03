@@ -94,6 +94,13 @@ export function holdSuperseded(w: Pick<Workspace, "hold" | "interruption" | "mai
 export function liftHold(w: Workspace): void { w.hold = null; delete w.interruption; }
 /** The Done check's words, the same on every surface: Home, the pill, the header, Needs you and the agent card. */
 export const FINISH_WORD = "Ready to finish";
+export const DONE_NOT_DECLARED = "Done not declared";
+/** A completed check's row. Its acknowledgment supplies a reason only when one was recorded. */
+export function doneCheckLine(w: Pick<Workspace, "enable_tracking"> & Partial<Pick<Workspace, "doneCheckResult" | "completion" | "declaration" | "archived" | "runtimeBusy" | "hold">>): string | null {
+  if (!w.doneCheckResult || w.completion || w.declaration || w.archived || !w.enable_tracking || w.runtimeBusy || w.hold) return null;
+  const reason = w.doneCheckResult.reason.replace(/\s+/g, " ").trim();
+  return reason ? `${DONE_NOT_DECLARED} · ${reason}` : DONE_NOT_DECLARED;
+}
 export const FINISH_ASK = "ask the main agent to check and declare Done";
 export const FINISH_LINE = `${FINISH_WORD} · ${FINISH_ASK}`;
 /** A blocked or unconfirmed batch, in its own words: the Done check is never called a repair. */

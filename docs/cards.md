@@ -71,7 +71,9 @@ update unless kept; else "Updated 25 m ago". Never a ticking clock.
   then a toast with Undo for 10 s). They go through `runCardAction` (`client/row-actions.ts`), like a row's. Remove is
   instant (`every-remove-is-instant`, invariant 202): the card goes into `client/pending-removals.ts` before the
   request, every surface's workspace drops it from `shownCards` (`withPendingRemovals`, `shared/optimistic-removals.ts`),
-  and it stays hidden until the server's copy no longer lists it; a refusal brings it back with the reason.
+  and it stays hidden until the server's copy no longer lists it; a refusal brings it back with the reason. Undo is
+  instant too: the card is back in the place it stood on the click (`restoreNow` with its summary and index), and goes
+  again with a note if the server refuses.
 - A ? beside the ⋯ (the section hint, `client/hint.tsx`, the same 28 px box as the ⋯) says who made it and how to take
   it away (`cardHint`, `shared/card-view.ts`): "The agent made this to show you its work. If you don't need it, remove
   it from the ⋯ menu." Another agent's card names it instead of "The agent". Hover or focus on

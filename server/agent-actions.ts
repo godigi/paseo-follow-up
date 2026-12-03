@@ -1,3 +1,4 @@
+import { turnAutoSendOn } from "../shared/settings";
 import type { OutsideRunsStatus } from "./outside-runs";
 import { outsideQuestions, runOpen, runWork } from "../shared/outside-run";
 import { checksState } from "../shared/pr-status";
@@ -15,7 +16,7 @@ import { prLink, type PrLink } from "../shared/presentation";
 import { flagHeadline } from "../shared/headline";
 import { resolveUntil, sectionOf, type InboxRow } from "../shared/inbox";
 import { needKey, needsYou } from "../shared/attention";
-import type { Pr, State, Workspace } from "../shared/model";
+import { completionCheck, type Pr, type State, type Workspace } from "../shared/model";
 import { configuredReviewers, reviewerLoginSchema, noReviewers, resolveReviewers, reviewerConfig, reviewerLabel, withoutAuthor, type ReviewerEntry } from "../shared/reviewers";
 import { findWorkspace } from "./engine";
 import { checkMainClaim, lastMainChange, setMainAgent, type MainAgentInfo } from "./discovery";
@@ -86,7 +87,7 @@ export function controlWorkspace(state: State, input: { workspaceId: string; ena
     if (!w.contributorAgentIds?.includes(input.mainAgentId)) throw new Error("That agent isn't one of this workspace's root agents. Refresh and pick another.");
     setMainAgent(w, input.mainAgentId, "developer", now);
   }
-  if (input.enable_auto_sends !== undefined) w.enable_auto_sends = input.enable_auto_sends;
+  if (input.enable_auto_sends !== undefined) { if (input.enable_auto_sends) turnAutoSendOn(w, now); else w.enable_auto_sends = false; }
   // Later on a workspace-only Needs-you row, and Bring back now (null).
   if (input.snooze === null) w.snooze = null;
   else if (input.snooze) {
@@ -122,20 +123,52 @@ export function controlWorkspace(state: State, input: { workspaceId: string; ena
   }
   if (input.retryBatchId) {
     const b = w.batches.find(b => b.id === input.retryBatchId);
-    if (!b || !["blocked", "uncertain"].includes(b.state) || b.movedOn) throw new Error("This batch cannot be retried.");
-    if (b.attempts >= 3) throw new Error("Three delivery attempts were made. Resolve this batch with the main agent.");
-    // The agent's answer stays its record (invariant a-changed-review-updates-never-cancels): a blocked batch is marked
-    // sent again, never rewritten as cancelled. An unconfirmed one never reached an answer, so it is cancelled.
-    if (b.state === "blocked" && b.sentAt) b.movedOn = { at: new Date(now).toISOString(), why: "retried", reason: "Sent again on Retry." };
-    else b.state = "cancelled";
+    const askAgain = b?.state === "completed" && completionCheck(b) && w.doneCheckResult?.batchId === b.id && !w.completion && !w.declaration;
+    if (!b || !askAgain && (!["blocked", "uncertain"].includes(b.state) || b.movedOn)) throw new Error("This batch cannot be retried.");
+    if (!askAgain && b.attempts >= 3) throw new Error("Three delivery attempts were made. Resolve this batch with the main agent.");
+    if (askAgain) {
+      if (w.hold) throw new Error(w.hold);
+      if (w.batches.some(previous => previous.id !== b.id && !recoveryBatch(previous) && ["pending", "sending", "sent"].includes(previous.state)))
+        throw new Error("A message is already queued or with the main agent.");
+      b.movedOn = { at: new Date(now).toISOString(), why: "retried", reason: "Asked again." };
+      w.doneCheckResult = null;
+    } else {
+      // The agent's answer stays its record (invariant a-changed-review-updates-never-cancels): a blocked batch is marked
+      // sent again, never rewritten as cancelled. An unconfirmed one never reached an answer, so it is cancelled.
+      if (b.state === "blocked" && b.sentAt) b.movedOn = { at: new Date(now).toISOString(), why: "retried", reason: "Sent again on Retry." };
+      else b.state = "cancelled";
+    }
     // The copy is a new message: it carries none of the old one's outcome marks.
     const { movedOn: _movedOn, inProgress: _inProgress, ...copy } = b;
-    w.batches.push({ ...copy, ...(recoveryBatch(b) ? { enable_manual_recovery: true } : {}), id: randomUUID(), messageId: randomUUID(), state: "pending", attempts: b.attempts + 1, createdAt: new Date(now).toISOString(), sentAt: null, settledAt: null, result: "", activityAt: null, acknowledgmentError: null });
+    const next = { ...copy, ...(recoveryBatch(b) ? { enable_manual_recovery: true } : {}), id: randomUUID(), messageId: randomUUID(), state: "pending" as const, attempts: askAgain ? 1 : b.attempts + 1, createdAt: new Date(now).toISOString(), sentAt: null, settledAt: null, result: "", activityAt: null, acknowledgmentError: null };
+    if (askAgain) {
+      delete next.unacknowledged;
+      delete next.automatic;
+      delete next.receipt;
+      delete next.doneCheckOutcome;
+    }
+    w.batches.push(next);
   }
   const at = new Date(now).toISOString();
   if (input.clearHold || input.retryBatchId && !recoveryBatch(w.batches.find(b => b.id === input.retryBatchId)!)) { w.completion = null; w.declaration = null; w.updatedAt = at; }
   else w.updatedAt = at;
   return w;
+}
+
+/**
+ * The control panel's switches with their sends: Ask again (a Retry on a settled Done check) sends the new check at once,
+ * the same click as Ask to finish. The Retry button, the row menu and the retry_batch tool all come here.
+ */
+export async function controlAndSend(store: { mutate<T>(fn: (state: State) => T): Promise<T> }, engine: Pick<AgentActionDeps["engine"], "sendPending">,
+  input: Parameters<typeof controlWorkspace>[1], now = Date.now(), timeZone?: string | null): Promise<Workspace> {
+  let askAgain: string | undefined;
+  const w = await store.mutate(state => {
+    const asked = input.retryBatchId ? findWorkspace(state, input.workspaceId).batches.find(b => b.id === input.retryBatchId) : undefined;
+    const w = controlWorkspace(state, input, now, timeZone);
+    if (asked?.state === "completed" && completionCheck(asked)) askAgain = w.batches.at(-1)?.id;
+    return w;
+  });
+  return askAgain ? engine.sendPending(w.id, askAgain) : w;
 }
 
 type Result = { state: "submitted" | "failed" | "uncertain"; result: string };
@@ -501,7 +534,7 @@ export class AgentActions {
   }
 
   private async control(caller: string, tool: AgentTool, input: Parameters<typeof controlWorkspace>[1]) {
-    const w = await this.d.store.mutate(state => controlWorkspace(state, input, this.now(), this.d.timeZone?.()));
+    const w = await controlAndSend(this.d.store, this.d.engine, input, this.now(), this.d.timeZone?.());
     await this.note(caller, w.mainAgentId, tool);
     return { workspaceId: w.id, enable_auto_sends: w.enable_auto_sends, hold: w.hold, snooze: w.snooze ?? null, batches: w.batches.filter(b => !["completed", "cancelled"].includes(b.state)).map(b => ({ id: b.id, state: b.state })) };
   }

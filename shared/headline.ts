@@ -86,7 +86,8 @@ function headReason(needs: InboxRow["needs"]): ReasonEntry | null {
  * The flag's headline, for the pill, the row and the card. With an open brief, its kind replaces "finished"
  * (and agrees with permission, pause and error, which the brief mirrors).
  */
-export function flagHeadline(row: Pick<InboxRow, "needs" | "snooze" | "brief">, now: number, items: NeedItem[] = [], run?: OutsideRun | null): Headline | null {
+/** `doneLine`: the workspace's settled Done check (doneCheckLine), which a finish that states no ask reads instead. */
+export function flagHeadline(row: Pick<InboxRow, "needs" | "snooze" | "brief">, now: number, items: NeedItem[] = [], run?: OutsideRun | null, doneLine?: string | null): Headline | null {
   if (!row.needs || row.snooze) return null;
   const top = headReason(row.needs);
   if (!top) return null;
@@ -142,7 +143,10 @@ export function flagHeadline(row: Pick<InboxRow, "needs" | "snooze" | "brief">, 
   // items the top item is the line; for another flag (a merged PR) the flag's own fact is (2026-11-13: Billing's row
   // read "Merged · No ask stated" over "1 repair ready" and "#143 is approved").
   const speaks = !!brief && briefCardShown(brief, row, items.length) && (briefAsks(brief, row) || key === "finished");
-  const line = speaks ? (brief!.source === "none" ? "No ask stated" : brief!.ask)
+  // a-settled-done-check-is-not-queued-again: a finish after a Done check that declared nothing says so, with its
+  // reason, never "No ask stated".
+  const line = key === "finished" && doneLine && !items.length && (!brief || brief.source === "none") ? doneLine
+    : speaks ? (brief!.source === "none" ? "No ask stated" : brief!.ask)
     : brief && items.length ? items[0].title
     : flagFact(key, fact) || HEADLINE_WORD[key];
   return { key, label: since ? `${HEADLINE_WORD[key]} ${since}` : HEADLINE_WORD[key], line, source: "flag" };

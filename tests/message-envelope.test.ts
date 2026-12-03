@@ -33,7 +33,7 @@ test("the hook's guidance names the separator and the headers the queue sends", 
 
 test("the guidance reaches the agent: SessionStart text and the batch instructions", async () => {
   const hook = await hookSource;
-  assert.match(hook, /Withdraw questions that stop mattering\. " \+ ENVELOPE_GUIDANCE/);
+  assert.match(hook, /is the developer's own answer\. " \+ ENVELOPE_GUIDANCE/);
   assert.match(hook, /A batch can arrive as one part of a message, after an answer, separated by a line holding only ---/);
 });
 

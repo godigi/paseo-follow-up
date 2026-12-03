@@ -1,0 +1,1 @@
+- Agents in followed workspaces spend less context on Follow-up: its tool descriptions and instructions are about a third smaller, and a task's scheduling and reply rules come only when an agent sets them.

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { SUMMARIES_PER_HOUR, type UsageTrigger } from "../shared/usage-record";
 import { isGithubOff } from "../shared/github-setup";
 import { guardedProvider } from "../shared/agent-settings";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
@@ -340,7 +341,7 @@ export class AboutService {
       const file = await this.deps.store.read();
       const cached = currentSummary(file.entries[w.id]);
       const failure = file.failures[w.id];
-      if (!this.inflight.has(w.id) && needsOverview(cached, inputsHash(inputs), this.now(), { refresh, failedAt: failure?.at ?? null })) void this.start(w, inputs, inputsHash(inputs));
+      if (!this.inflight.has(w.id) && needsOverview(cached, inputsHash(inputs), this.now(), { refresh, failedAt: failure?.at ?? null })) void this.start(w, inputs, inputsHash(inputs), refresh ? "developer" : "open");
     })().catch(() => undefined).finally(() => { this.collecting.delete(w.id); });
     this.collecting.set(w.id, work);
     return work;
@@ -365,6 +366,10 @@ export class AboutService {
     let started = 0;
     for (const id of workspaceIds) {
       if (this.inflight.has(id)) continue;
+      // Paced (invariant 203): at most SUMMARIES_PER_HOUR ahead of time, and nothing past the hour's ceiling, so a fresh
+      // install with many workspaces in Needs you fills them over hours instead of at once.
+      const pace = await this.paced();
+      if (pace) return { started, skipped: pace };
       const w = await this.deps.workspace(id);
       if (!w) continue;
       const file = await this.deps.store.read();
@@ -376,7 +381,7 @@ export class AboutService {
       const budget = await this.deps.store.mutate(f => { const b = dailyBudget(f.daily, this.now(), cap); if (b.allowed) f.daily = b.next; return b.allowed; });
       if (!budget) return { started, skipped: "daily-cap" };
       // One at a time: the job runner's concurrency is shared with whatever the developer opens.
-      await this.start(w, inputs, hash);
+      await this.start(w, inputs, hash, "background");
       started++;
     }
     return { started, skipped: null };
@@ -387,16 +392,26 @@ export class AboutService {
     return this.deps.role ? await this.deps.role().catch(() => fallback) : fallback;
   }
 
-  private start(w: Workspace, inputs: AboutInputs, hash: string): Promise<void> {
+  /** Why a background Summary can't start this hour: the per-hour pace, the ceiling or the account's usage; null: it can. */
+  private async paced(): Promise<string | null> {
+    const jobs = this.deps.jobs as Partial<Pick<AiJobs, "room" | "record">>;
+    if (jobs.record && await jobs.record.countLastHour(r => r.kind === "job" && r.name === "about" && r.trigger === "background") >= SUMMARIES_PER_HOUR) return "paced";
+    const room = jobs.room ? await jobs.room() : "ok";
+    return room === "ok" ? null : room;
+  }
+
+  private start(w: Workspace, inputs: AboutInputs, hash: string, trigger: UsageTrigger): Promise<void> {
     const work = (async () => {
       const role = await this.role();
       // Linked issues and threads are someone else's words: on a provider Follow-up can't take tools from, the Summary
       // reads only the workspace's own work (a-job-that-reads-outside-content-can-only-read).
       const own = guardedProvider(role.provider) ? inputs : { ...inputs, linkTexts: [] };
-      const result = await this.deps.jobs.run<SummaryOutput>({ name: "about", outside: own.linkTexts.length > 0, provider: role.provider, ...(role.model ? { model: role.model } : {}), thinking: role.thinking,
+      const result = await this.deps.jobs.run<SummaryOutput>({ name: "about", trigger, workspaceId: w.id, outside: own.linkTexts.length > 0, provider: role.provider, ...(role.model ? { model: role.model } : {}), thinking: role.thinking,
         prompt: summaryPrompt(own, role.maxPromptChars ?? LIMITS.promptChars), maxPromptChars: Math.max(role.maxPromptChars ?? LIMITS.promptChars, LIMITS.promptChars), schema: summaryOutputSchema, maxOutputChars: 600, timeoutMs: 90_000 });
       const at = this.now();
       // A reply that isn't one short sentence fails the job; the previous sentence (if any) stays.
+      // Held for the hour (ceiling, usage) is not a failure: no error shows and the next pass tries again.
+      if (!result.ok && (result.reason === "ceiling" || result.reason === "usage")) return;
       if (!result.ok) { await this.deps.store.mutate(f => { f.failures[w.id] = { at, error: result.error }; }); return; }
       const record: AboutRecord = {
         workspaceId: w.id, inputsHash: hash, generatedAt: new Date(at).toISOString(), form: "sentence",

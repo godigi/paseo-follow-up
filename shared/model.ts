@@ -9,6 +9,14 @@ import { followUpObligations, deployState, recoveryBatch } from "./follow-up";
 import { communicationSchema, replyRecorded } from "./communication";
 import { taskTriggerSchema } from "./task-trigger";
 import { blockedOnDeveloper, isOpen as questionOpen, questionSchema, waitsOnDeveloper } from "./questions";
+/** The most conditions an Auto-send baseline keeps (invariant 203); past it, the rest count as new. */
+export const AUTO_BASELINE_MAX = 2000;
+/**
+ * Invariant 203: how long after Auto-send turns on a PR's first complete read still joins the baseline. A fresh install
+ * follows its workspaces before their PRs are found or registered; without this the baseline closed empty and every PR
+ * found a minute later counted as new (harness, 2026-12-02: 6 backlog repairs went on their own, the rest queued).
+ */
+export const AUTO_BASELINE_SETTLE_MS = 30 * 60_000;
 export { blockedOnDeveloper, waitsOnDeveloper };
 import { artifactSchema, specSchema } from "./spec";
 import { CARD_LIMITS } from "./cards";
@@ -158,6 +166,8 @@ export const batchSchema = z.object({
   automatic: z.boolean().optional(),
   /** The agent's turn ended without acknowledge_batch; Follow-up settled it from GitHub instead (settleUnacknowledged). */
   unacknowledged: z.boolean().optional(),
+  /** Explicit evidence for a Done check, including acknowledgments saved before the delivery receipt. */
+  doneCheckOutcome: z.enum(["acknowledged", "declared"]).optional(),
   /**
    * The agent acknowledged it blocked with nothing left for an agent: only a person can move what is still open (a
    * reviewer re-reviews or dismisses a stale review, access is granted). Settled completed, and its still-open
@@ -218,8 +228,17 @@ export const workspaceSchema = z.object({
     unconfirmed: z.array(z.string()).optional() }).nullable(),
   /** The main agent declared Done while only Follow-up's own waits remained (a rollout, a refresh); recorded as Done once they clear. */
   declaration: z.object({ summary: textSchema, at: z.string() }).nullable().optional(),
+  /** The completed check for the current completion condition, kept on the row even when its history is paged. */
+  doneCheckResult: z.object({ batchId: idSchema, reason: z.string().max(500) }).nullable().optional(),
   /** Why the worker holds queued repairs although nothing in this record blocks them (unloaded/long-idle agent, setup). */
-  sendWait: z.enum(["stale", "limit", "setup", "unloaded"]).nullable().optional(),
+  sendWait: z.enum(["stale", "limit", "setup", "unloaded", "paced"]).nullable().optional(),
+  /**
+   * Invariant 203: what was already wrong when Auto-send turned on for this workspace (an install, or the switch turned
+   * on). `keys` are the repair conditions ("<key>:<fingerprint>") the first complete PR read after `at` found; null
+   * until that read. Those wait for the developer's Send; Auto-send acts only on conditions that appear later.
+   * Removed when Auto-send turns off, so turning it on again takes a new baseline.
+   */
+  autoSendsBaseline: z.object({ at: z.string(), keys: z.array(z.string().max(400)).max(AUTO_BASELINE_MAX).nullable(), prs: z.array(z.string().max(400)).max(AUTO_BASELINE_MAX).optional() }).optional(),
   updatedAt: z.string(), managedDoneLabel: z.boolean(),
   runtimeReason: z.string().nullable(), runtimeBusy: z.boolean(), backgroundBusy: z.boolean().default(false),
   /**
@@ -343,6 +362,7 @@ export type BlockerOwner = "agent" | "developer" | "wait";
 /** `contrary`: positive evidence that shipped work regressed (a rollback). It takes back a Done even though nobody acts. */
 export type Blocker = { text: string; owner: BlockerOwner; contrary?: true };
 export type CompletionGate = { blockers: Blocker[]; unconfirmed: string[] };
+export const DONE_CHECK_DECLARED = "The main agent declared Done.";
 /** A completion check is the nudge to declare Done; it never blocks Done itself. */
 export const completionCheck = (b: Pick<Batch, "tasks">): boolean => b.tasks.length > 0 && b.tasks.every(t => t.kind === "completion");
 export function completionGate(w: ListWorkspace, now = Date.now()): CompletionGate {

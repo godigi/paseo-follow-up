@@ -6,7 +6,9 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { AgentHooks, reconcileHooks } from "../server/agent-hooks";
 import { tools } from "../server/mcp.mjs";
+import * as agentText from "../shared/agent-text.mjs";
 import { workspace } from "./fixtures";
+import { usageRowSchema } from "../shared/usage-record";
 import { rm } from "./support/store-temp-dir";
 
 async function fixture() {
@@ -46,15 +48,15 @@ test("only an enabled, unarchived main agent receives normal-turn instructions, 
   const f = await fixture();
   try {
     const event = { hook_event_name: "UserPromptSubmit" };
-    const result = await f.run({ ...event, agent_type: "custom-main" }); assert.match(result.hookSpecificOutput.additionalContext, /sync_workspace/); assert.match(result.hookSpecificOutput.additionalContext, /Auto still governs/);
+    const result = await f.run({ ...event, agent_type: "custom-main" }); assert.match(result.hookSpecificOutput.additionalContext, /sync_workspace/);
     assert.match(result.hookSpecificOutput.additionalContext, /Do routine bookkeeping silently/); assert.match(result.hookSpecificOutput.additionalContext, /without another recap/);
     const context = result.hookSpecificOutput.additionalContext;
-    for (const rule of ["skip resolved tasks", "one PR fully before the next", "/fix-pr", "--publish", "safe reparent", "preserve uncommitted work", "currently serving revision", "acknowledge_batch", "acknowledge a completion batch first", "Merging and archiving remain the developer's actions", "FOLLOW_UP_CLIENT_ENTRY", "/fixture/client.js"]) assert.ok(context.includes(rule), `standing context retains ${rule}`);
-    // Invariant 147: rules that matter only when a field is set live with that field (update_obligation's description);
-    // the standing context points there.
-    assert.match(context, /stakeholder replies \(communication\) follow (?:follow_)?update_obligation's rules/);
-    const obligation = tools.find(t => t[0] === "update_obligation")![1];
-    for (const rule of ["original threadUrl", "explicit developer authorization", "purpose (progress or verified)", "sent replyUrl", "never treat a draft as sent", "does not authorize repairs"]) assert.ok(obligation.includes(rule), `update_obligation keeps the communication rule: ${rule}`);
+    for (const rule of ["skip resolved tasks", "one PR fully before the next", "/fix-pr", "--publish", "safe reparent", "preserve uncommitted work", "verified serving revision", "acknowledge_batch", "Merging and archiving remain the developer's actions", "FOLLOW_UP_CLIENT_ENTRY", "/fixture/client.js"]) assert.ok(context.includes(rule), `standing context retains ${rule}`);
+    // Invariant 208 (agent-text-has-one-home): a field's after-the-fact rules come in the reply of the call that sets it
+    // (agentText.fieldNotes), never in the standing context; Done's preconditions are in declare_done's description.
+    assert.doesNotMatch(context, /threadUrl|replyUrl|delayDays/);
+    for (const rule of ["read the thread first", "developer's authorization", "Record replyUrl once sent", "a draft isn't sent", "doesn't authorize repairs"]) assert.ok(agentText.communicationNote.includes(rule), `the communication reply keeps: ${rule}`);
+    assert.match(tools.find(t => t[0] === "declare_done")![1], /acknowledge a completion batch first/);
     assert.equal(await f.run(event, { PASEO_AGENT_ID: "secondary" }), null);
     assert.equal(await f.run(event, { PASEO_AGENT_ID: "" }), null);
     assert.equal(await f.run(event, { FOLLOW_UP_RECOVERY: "1" }), null);
@@ -64,6 +66,20 @@ test("only an enabled, unarchived main agent receives normal-turn instructions, 
     f.w.archived = false; await f.save(); await writeFile(join(f.directory, "hooks-enabled.json"), JSON.stringify({ expiresAt: 0, clientEntry: "/fixture/client.js" })); assert.equal(await f.run(event), null);
   } finally { await f.close(); }
 });
+test("a settled batch acknowledgment counts as the turn's sync, and the continuation is short (invariant 203)", async () => {
+  const f = await fixture();
+  try {
+    await f.run({ hook_event_name: "UserPromptSubmit" });
+    await f.hooks.acknowledged(f.w.id, f.w.mainAgentId, "completed", "Fixed the failing check");
+    assert.equal(await f.run({ hook_event_name: "Stop" }), null, "an Auto-send repair that acknowledged its batch draws no bookkeeping turn");
+    await tick();
+    await f.run({ hook_event_name: "UserPromptSubmit" });
+    await f.hooks.acknowledged(f.w.id, f.w.mainAgentId, "in_progress", "Still on it");
+    const stop = await f.run({ hook_event_name: "Stop" });
+    assert.equal(stop.decision, "block", "a batch still in progress isn't a sync");
+    assert.ok(stop.reason.length < 600, `the continuation asks for the sync only, not the whole workspace context (${stop.reason.length} chars)`);
+  } finally { await f.close(); }
+});
 test("a missing sidebar sync continues once; confirmation avoids it and later shell work makes it stale", async () => {
   const f = await fixture();
   try {
@@ -71,6 +87,9 @@ test("a missing sidebar sync continues once; confirmation avoids it and later sh
     await f.run({ hook_event_name: "UserPromptSubmit" });
     const stop = await f.run({ hook_event_name: "Stop", stop_hook_active: false }); assert.equal(stop.decision, "block"); assert.match(stop.reason, /metadata bookkeeping only/);
     await f.run({ hook_event_name: "UserPromptSubmit", prompt: stop.reason }); assert.equal(await f.run({ hook_event_name: "Stop" }), null);
+    // Invariant 203: the continuation is one row of the usage record, once per block.
+    const usage = (await readFile(join(f.directory, "usage.jsonl"), "utf8")).trim().split("\n").map(l => usageRowSchema.parse(JSON.parse(l)));
+    assert.deepEqual(usage.map(r => [r.kind, r.name, r.workspaceId]), [["agent-turn", "stop-hook", f.w.id]]); assert.ok((usage[0].promptChars ?? 0) > 0);
     await f.run({ hook_event_name: "UserPromptSubmit" }); await f.hooks.confirm(f.w.id, f.w.mainAgentId, "Sidebar matches current work");
     await f.run({ hook_event_name: "PostToolUse", tool_name: "mcp__paseo__follow_sync_workspace", tool_input: { summary: "x" } });
     assert.equal(await f.run({ hook_event_name: "Stop" }), null);

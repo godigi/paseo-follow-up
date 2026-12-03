@@ -32,8 +32,10 @@ import { taskSchedule } from "./task-trigger";
 import { taskDue } from "./task-due";
 import { taskViewRows } from "./task-view";
 import { askRefusal } from "./reopen";
-import { cardRemoval, withPendingRemovals } from "./optimistic-removals";
+import { ISSUES, cardRemoval, withPendingIssues, withPendingRemovals } from "./optimistic-removals";
 import { emptyDraft, patchDraft, questionDraftKey, readDraft, seedDraft } from "./question-draft";
+import { fieldNotes, workspaceText } from "./agent-text.mjs";
+import { spinAngle, spinStart } from "./spin";
 export { reopenViolations } from "./reopen";
 
 /**
@@ -47,6 +49,16 @@ const inFlight = (w: Workspace) => w.batches.some(b => ["sending", "sent"].inclu
 const lines = (w: Workspace, now: number) => [liveLine(w, now).text, agentCard(w, now)?.line ?? "", batchView(w, now)?.line ?? "", ...needsYou(w, now).flatMap(i => [i.title, "blocker" in i ? i.blocker ?? "" : ""])];
 
 export const INVARIANTS: Invariant[] = [
+  {
+    id: "spinners-turn-in-step",
+    why: "2026-12-02, the developer: the \"working\" spinners are \"at different times for each workspace\": each web spinner's CSS spin started when its row mounted. Every spinner runs from one origin (shared/spin.ts), so two spinners mounted at different times show the same angle at the same moment (scripts/screenshots.mjs --only spinner-phase).",
+    check(w, now) {
+      // The workspace's own times stand in for two mounts: when it was last updated and now.
+      const mounts = [Date.parse(w.updatedAt) || 0, now, now - 375];
+      const angles = mounts.map(m => spinAngle(spinStart(m), now, 750));
+      return angles.every(a => Math.abs(a - angles[0]) < 1e-9) ? null : `spinners mounted at ${mounts.join(", ")} show ${angles.map(a => a.toFixed(1)).join("°, ")}°`;
+    },
+  },
   {
     id: "an-answer-in-progress-is-never-lost",
     why: "2026-12-02, the developer: \"when I'm writing an answer, or choosing one, and the question disappears from chat for some reason and then comes back, or from the view, it doesn't save the answer\". The view's form reset its kept draft to the server's copy on every mount, its note was component state, and the chat's card kept its own stores. One draft per question (client/question-draft.ts), keyed by workspace and question, read by every surface and kept on the device until Send.",
@@ -64,7 +76,7 @@ export const INVARIANTS: Invariant[] = [
   },
   {
     id: "every-remove-is-instant",
-    why: "2026-12-02, the developer: \"when removing custom panels, it takes a couple seconds instead of being instant\". A card's Remove and the Needs-you x waited for the request and the next push. Every surface reads the client's removals in flight (withPendingRemovals): whatever is removed is gone from the overlaid workspace at once, and nothing else changes.",
+    why: "2026-12-02, the developer: \"when removing custom panels, it takes a couple seconds instead of being instant\". A card's Remove and the Needs-you x waited for the request and the next push. Every surface reads the client's removals in flight (withPendingRemovals): whatever is removed is gone from the overlaid workspace at once, and nothing else changes. Amended the same day: Undo, and Home's \"Nobody's on it\" rows, waited the same way; an Undo puts the item back where it stood at once, from a copy that no longer has it.",
     check(w, now) {
       if (withPendingRemovals(w, {}, now) !== w) return "an empty overlay must keep the workspace object";
       // One card and one question, with no Needs-you pass, so the check stays linear (a-check-costs-linear-in-its-workspace);
@@ -74,6 +86,8 @@ export const INVARIANTS: Invariant[] = [
         const out = withPendingRemovals(w, { [`${w.id}/${cardRemoval(c.id)}`]: { at: now } }, now);
         if (out.shownCards?.some(x => x.id === c.id)) return `card ${c.id} still shows after its Remove`;
         if ((out.shownCards?.length ?? 0) !== (w.shownCards?.length ?? 0) - 1) return `removing card ${c.id} changed other cards`;
+        const back = withPendingRemovals(out, { [`${w.id}/${cardRemoval(c.id)}`]: { at: now, restore: { card: c, index: 0 } } }, now);
+        if (back.shownCards?.map(x => x.id).join() !== w.shownCards?.map(x => x.id).join()) return `card ${c.id} isn't back in its place after its Undo`;
       }
       const q = w.questions.find(isOpen);
       if (q) {
@@ -81,7 +95,14 @@ export const INVARIANTS: Invariant[] = [
         const after = out.questions.find(x => x.id === q.id);
         if (!after?.closed || !(after.closed as { dismissed?: boolean }).dismissed) return `${q.id} still open after its x`;
         if (out.questions.filter(isOpen).length !== w.questions.filter(isOpen).length - 1) return `dismissing ${q.id} changed other questions`;
+        const back = withPendingRemovals(out, { [`${w.id}/question:${q.id}`]: { at: now, restore: {} } }, now);
+        if (back.questions.filter(isOpen).length !== w.questions.filter(isOpen).length) return `${q.id} isn't open again after its Undo`;
       }
+      // "Nobody's on it" rows have no workspace: the same entries under ISSUES, on a two-row queue.
+      const queue = { needs: [{ key: `${w.id}-a` }, { key: `${w.id}-b` }] };
+      const gone = withPendingIssues(queue, { [`${ISSUES}/${w.id}-a`]: { at: now } });
+      if (gone.needs.map(n => n.key).join() !== `${w.id}-b`) return "a removed Nobody's-on-it row still shows";
+      if (withPendingIssues(gone, { [`${ISSUES}/${w.id}-a`]: { at: now, restore: { need: queue.needs[0], index: 0 } } }).needs.map(n => n.key).join() !== queue.needs.map(n => n.key).join()) return "a Nobody's-on-it row isn't back in its place after its Undo";
       return null;
     },
   },
@@ -333,6 +354,17 @@ export const INVARIANTS: Invariant[] = [
     },
   },
   {
+    id: "a-settled-done-check-is-not-queued-again",
+    why: "A check that settled without a declaration waits for the developer to ask again or the completion condition to change.",
+    check(w) {
+      const settled = w.batches.find(b => b.id === w.doneCheckResult?.batchId);
+      if (!settled) return null;
+      const checked = new Set(settled.tasks.map(conditionId));
+      return w.batches.some(b => b.state === "pending" && completionCheck(b) && b.tasks.some(t => checked.has(conditionId(t))))
+        ? "A completed Done check still has a matching check queued" : null;
+    },
+  },
+  {
     id: "done-check-waits-on-you", why: "the Done check never auto-sends, so it must show as yours to send, never as Sending",
     check: (w, now) => {
       const check = w.batches.find(b => b.state === "pending" && completionCheck(b));
@@ -384,6 +416,18 @@ export const INVARIANTS: Invariant[] = [
       const at = new Date(now).toISOString();
       const flagged = w.prs.filter(agentMerges).filter(p => { const ev = prEndEvent(p); return ev?.merged && reduce(newEntry("agent"), ev, at).needs; });
       return flagged.length ? flagged.map(p => `#${p.number} merged by its agent flags the developer`).join(", ") : null;
+    },
+  },
+  {
+    id: "agent-text-has-one-home",
+    why: "2026-12-02: Follow-up's 22 agent tools were 20.4 KB of every agent request, update_obligation alone 4.5 KB, beside a system-prompt block that repeated the same rules. A rule that matters only once a field is set (a task's trigger, a stakeholder reply) is said in the reply of the call that sets it, never in the session text.",
+    check(w) {
+      const o = w.obligations.find(o => o.trigger || o.communication);
+      if (!o) return null;
+      const notes = fieldNotes(o);
+      if (notes.length !== Number(!!o.trigger) + Number(!!o.communication)) return `task ${o.id}'s reply would not say its field rules`;
+      const text = workspaceText({ workflow: undefined, native: true, clientEntry: "x", bridge: "y" });
+      return notes.some(n => text.includes(n)) ? "a field's rules are in the session text too" : null;
     },
   },
   {

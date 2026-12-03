@@ -1,3 +1,4 @@
+import { doneCheckLine } from "./status";
 import type { NeedItem } from "./attention";
 import type { Workstream } from "./home";
 import type { ListWorkspace as Workspace } from "./list";
@@ -138,7 +139,7 @@ export type RowMenuInput = {
   /** The clock, for the Later choices (default now). */
   now?: Date;
   /** The tracked workspace, when Follow-up follows it. */
-  w?: Pick<Workspace, "id" | "mainAgentId" | "enable_tracking" | "prs"> | null;
+  w?: Pick<Workspace, "id" | "mainAgentId" | "enable_tracking" | "prs"> & Partial<Pick<Workspace, "doneCheckResult" | "completion" | "declaration" | "archived" | "runtimeBusy" | "hold">> | null;
   /** needsYou(w): what Answer, Send, Retry and Resume read. */
   needs?: readonly NeedItem[];
   /** Paseo's current branch for the workspace. */
@@ -206,10 +207,12 @@ export function rowMenu(input: RowMenuInput): RowMenuSection[] {
   const send = needs.find(i => i.kind === "send" && !i.blocker);
   const retry = needs.find(i => i.kind === "retry" && !i.exhausted);
   const hold = needs.some(i => i.kind === "hold");
+  const askAgain = w && doneCheckLine(w) ? w.doneCheckResult?.batchId : undefined;
   add("fix", w ? [
     hold && { key: "clear_hold", action: "clear_hold", label: "Resume follow-up", icon: "Play" },
     send?.kind === "send" && { key: `send_repairs:${send.batchId}`, action: "send_repairs", label: `Send ${send.what}`, icon: "Send", arg: send.batchId },
     retry?.kind === "retry" && { key: `retry_batch:${retry.batchId}`, action: "retry_batch", label: "Retry", icon: "RotateCcw", arg: retry.batchId },
+    !!askAgain && { key: `retry_batch:${askAgain}`, action: "retry_batch", label: "Ask to finish again", icon: "RotateCcw", arg: askAgain },
   ] : []);
 
   // 4. Go somewhere.
