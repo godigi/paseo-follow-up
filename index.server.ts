@@ -2558,8 +2558,8 @@ export default function contribute(server: PluginServerContext) {
     server.on("agent.turn_ended", async (event, { paseo }) => { seen(paseo); inboxHook(() => inbox.turnEnded(event.agent, event.outcome, event.turnId)); }),
     // Hand off main: the role moves only after the turn that asked ends and the old lead stays idle. What a turn means
     // for a handoff being checked, or for messages Paseo may hold after a Stop, is noted before anything is awaited.
-    server.on("agent.turn_started", async event => { mainHandoff.noteTurnStart(event.agent.id); await ready; if (!stopped && !loadError) await mainHandoff.turnStarted(event.agent.id, event.turnId ?? null); }),
-    server.on("agent.turn_ended", async event => { mainHandoff.noteTurnEnd(event.agent.id, event.outcome.kind); await ready; if (!stopped && !loadError) await mainHandoff.turnEnded(event.agent.id, event.outcome.kind, event.turnId ?? null); }),
+    server.on("agent.turn_started", async event => { mainHandoff.noteTurnStart(event.agent.id, event.turnId ?? null); await ready; if (!stopped && !loadError) await mainHandoff.turnStarted(event.agent.id, event.turnId ?? null); }),
+    server.on("agent.turn_ended", async event => { void mainHandoff.noteTurnEnd(event.agent.id, event.outcome.kind, event.turnId ?? null); await ready; if (!stopped && !loadError) await mainHandoff.turnEnded(event.agent.id, event.outcome.kind, event.turnId ?? null); }),
     server.on("agent.closed", async event => mainHandoff.closed(event.agent.id)),
     server.on("agent.archived", async event => mainHandoff.archived(event.agent.id)),
     server.on("workspace.archived", async event => mainHandoff.workspaceArchived(event.workspace.id)),

@@ -83,6 +83,11 @@ const why = (error: unknown, otherwise: string) => error instanceof Refusal ? er
 /** A log line of our own words: an error's text can quote what a host was given, so it is never repeated. */
 const warn = (line: string, error?: unknown) => console.warn(`[follow-up] hand off main: ${line}${error instanceof Refusal ? ` (${error.message})` : ""}`);
 
+/**
+ * That Paseo can't be holding a stopped turn's messages for an agent. `ok` false: not yet shown. `since`: when what
+ * shows it happened; `started` and `turn`: the newest turn seen; `checking`: the last turn's end being read.
+ */
+type Proof = { ok: boolean; since: number; started?: number; turn?: string; ended?: string; checking?: Promise<void> };
 type Input = { briefing: string; reason: string; confirm?: boolean; planId?: string };
 type Predecessor = Parameters<typeof successorDifferences>[0];
 type Checked = {
@@ -116,8 +121,8 @@ export class MainHandoff {
    */
   private env = new Map<string, { workspaceId: string; env: Record<string, string> }>();
   private opens = new Map<string, object>();
-  /** Agents Paseo can't be holding a stopped turn's messages for (HANDOFF_HELD_BLOCKER). `ok` false: not yet proven. */
-  private proofs = new Map<string, { ok: boolean }>();
+  /** Agents Paseo can't be holding a stopped turn's messages for (HANDOFF_HELD_BLOCKER). */
+  private proofs = new Map<string, Proof>();
   /** Agents of a promotion being checked, and whether a turn of theirs started since. */
   private stirring = new Map<string, boolean>();
   /** Handoffs whose last change of role isn't saved yet: nothing that follows from it happens. */
@@ -163,7 +168,7 @@ export class MainHandoff {
     this.opens.set(o.agentId, open);
     // What an earlier session of this agent started with never stands in for this one.
     this.env.delete(o.agentId);
-    const born = o.reason === "create" ? { ok: false } : null;
+    const born: Proof | null = o.reason === "create" ? { ok: false, since: this.now() } : null;
     if (born) this.proofs.set(o.agentId, born);
     try {
       if (o.provider !== "claude" || !o.workspaceId || o.background) return;
@@ -182,9 +187,35 @@ export class MainHandoff {
   workspaceArchived(workspaceId: string): void { for (const [id, noted] of this.env) if (noted.workspaceId === workspaceId) this.archived(id); }
 
   /** A turn started. Synchronous, and called before anything is awaited, so a promotion being checked sees it. */
-  noteTurnStart(agentId: string): void { if (this.stirring.has(agentId)) this.stirring.set(agentId, true); }
-  /** A turn ended. Anything but completed may have been a Stop: what Paseo holds for the agent is unknown again. */
-  noteTurnEnd(agentId: string, outcome: string): void { if (outcome !== "completed") this.proofs.delete(agentId); }
+  noteTurnStart(agentId: string, turnId: string | null = null): void {
+    if (this.stirring.has(agentId)) this.stirring.set(agentId, true);
+    const proof = this.proofs.get(agentId);
+    if (proof && !(turnId && proof.turn === turnId)) { proof.turn = turnId ?? undefined; proof.started = this.now(); }
+  }
+  /**
+   * A turn ended. Anything but completed may have been a Stop: what Paseo holds for the agent is unknown again. So may a
+   * completed one: Paseo 0.18.2 ends a stopped turn Claude started by itself (background work or a timer woke it) as
+   * completed. Claude runs no Stop hook for a turn that was stopped, so without Follow-up's Stop report from this turn
+   * the proof is dropped. Noted before anything is awaited; settles once the report has been read.
+   */
+  noteTurnEnd(agentId: string, outcome: string, turnId: string | null = null): Promise<void> {
+    if (outcome !== "completed") { this.proofs.delete(agentId); return Promise.resolve(); }
+    const proof = this.proofs.get(agentId);
+    if (!proof) return Promise.resolve();
+    if (turnId && proof.ended === turnId) return proof.checking ?? Promise.resolve();
+    proof.ended = turnId ?? undefined;
+    const from = Math.max(proof.since, proof.started ?? 0);
+    const stood = proof.ok;
+    proof.ok = false;
+    proof.checking = this.track((async () => {
+      const report = await sessionTimers(this.deps.directory, agentId).catch(() => null);
+      if (this.proofs.get(agentId) !== proof) return;
+      // A timer tool's record (unknown) isn't the Stop hook's.
+      if (report && !report.unknown && report.at >= from) proof.ok ||= stood;
+      else this.proofs.delete(agentId);
+    })());
+    return proof.checking;
+  }
 
   /**
    * A message of Follow-up's own is about to go straight to the agent (never queued behind a turn). Paseo sends whatever
@@ -192,7 +223,7 @@ export class MainHandoff {
    */
   sending(agentId: string): (reached: boolean) => void {
     let entry = this.proofs.get(agentId);
-    if (!entry) { entry = { ok: false }; this.proofs.set(agentId, entry); }
+    if (!entry) { entry = { ok: false, since: this.now() }; this.proofs.set(agentId, entry); }
     const proof = entry;
     const drop = () => { if (this.proofs.get(agentId) === proof && !proof.ok) this.proofs.delete(agentId); };
     return reached => {
@@ -220,7 +251,7 @@ export class MainHandoff {
   }
 
   turnStarted(agentId: string, turnId: string | null): Promise<void> {
-    this.noteTurnStart(agentId);
+    this.noteTurnStart(agentId, turnId);
     return this.track((async () => {
       for (const w of (await this.deps.store.snapshot()).workspaces) {
         const h = w.handoff;
@@ -232,9 +263,10 @@ export class MainHandoff {
   }
 
   turnEnded(agentId: string, outcome: string, turnId: string | null): Promise<void> {
-    this.noteTurnEnd(agentId, outcome);
+    const noted = this.noteTurnEnd(agentId, outcome, turnId);
     const endedAt = this.now();
     return this.track((async () => {
+      await noted;
       for (const w of (await this.deps.store.snapshot()).workspaces) {
         const h = w.handoff;
         if (!h || h.from !== agentId) continue;
@@ -484,7 +516,6 @@ export class MainHandoff {
       mine("Needs you", async () => { const now = await this.deps.facts.inboxAsk(caller); return () => { const ask = now(); return !!ask && `You have an open ask in Needs you: ${ask.slice(0, 80)}`; }; }),
       mine("background jobs", () => counted(this.deps.facts.runningJobs(caller), "A background job of yours has no exit receipt, so it may still be running.")),
       mine("outside runs", () => counted(this.deps.facts.outsideAsks(w, agent.cwd), "An outside run still has an ask open, or an answer on its way.")),
-      mine("messages Paseo holds", async () => () => !this.proofs.get(caller)?.ok && HANDOFF_HELD_BLOCKER),
       source("your session", async () => {
         const now = await this.deps.host.agent(caller);
         if (!now || now.archivedAt || now.workspaceId !== w.id) return "Paseo doesn't show you as a live agent of this workspace.";
@@ -534,6 +565,7 @@ export class MainHandoff {
       }),
       source("the folder's scheduled tasks", async () => await durableTimers(agent.cwd) && "This folder has durable Claude scheduled tasks."),
       source("Session Guard and compaction", async () => await this.deps.host.paused(caller) && "Session Guard or a compaction holds your session, or a compaction's continuation never arrived."),
+      mine("messages Paseo holds", async () => { await this.proofs.get(caller)?.checking; return () => !this.proofs.get(caller)?.ok && HANDOFF_HELD_BLOCKER; }),
     ]);
     return { blockers: blockers.flat(), again: () => own.flatMap(read => read()) };
   }

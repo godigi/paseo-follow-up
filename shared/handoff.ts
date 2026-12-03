@@ -51,10 +51,11 @@ export const HANDOFF_HOLD = "waits for the new main agent to accept the handoff"
 /**
  * Paseo keeps messages queued behind a turn the developer stopped in memory until the agent's next prompt, and nothing
  * can list them. Follow-up rules them out only by something it saw itself since it started and since the agent's last
- * turn that didn't complete: the agent's session being created, or a message of Follow-up's own reaching it directly
- * (Paseo sends whatever it held along with it). Without that, a handoff refuses.
+ * turn that may have been stopped (one that didn't complete, or ended without Claude's Stop hook): the agent's session
+ * being created, or a message of Follow-up's own reaching it directly (Paseo sends whatever it held along with it).
+ * Without that, a handoff refuses.
  */
-export const HANDOFF_HELD_BLOCKER = "Follow-up can't rule out messages Paseo still holds for you after a Stop: since it last started, and since your last turn that didn't complete, it hasn't seen your session created or a message of its own reach you. Make a task for yourself with a time trigger one minute from now (update_obligation, trigger at, inMinutes 1), end your turn, mark that task done when it arrives, then call again.";
+export const HANDOFF_HELD_BLOCKER = "Follow-up can't rule out messages Paseo still holds for you after a Stop: since it last started, and since your last turn that may have been stopped, it hasn't seen your session created or a message of its own reach you. Make a task for yourself with a time trigger one minute from now (update_obligation, trigger at, inMinutes 1), end your turn, mark that task done when it arrives, then call again.";
 
 type HandoffFields = { mainAgentId: string; mainGeneration?: number; supersededLeads?: z.infer<typeof supersededSchema>[]; handoff?: Handoff | null };
 

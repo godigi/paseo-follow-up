@@ -81,7 +81,8 @@ try {
   const fenced = await workspace("Synthetic fenced workspace", "fenced");
   const stoppedAt = await workspace("Synthetic stopped workspace", "stopped");
   const echo = await workspace("Synthetic echo workspace", "echo");
-  await writeFile(join(data, "handoff.json"), JSON.stringify({ enable_main_handoff: true, workspaces: [w.id, plain.id, fenced.id, stoppedAt.id, echo.id], profiles: ["claude:auto", "claude:bypassPermissions"], env_keys: ["SYNTHETIC_COPIED", "SYNTHETIC_ECHO"] }));
+  const auto = await workspace("Synthetic woken workspace", "woken");
+  await writeFile(join(data, "handoff.json"), JSON.stringify({ enable_main_handoff: true, workspaces: [w.id, plain.id, fenced.id, stoppedAt.id, echo.id, auto.id], profiles: ["claude:auto", "claude:bypassPermissions"], env_keys: ["SYNTHETIC_COPIED", "SYNTHETIC_ECHO"] }));
   const tracked = (ws, id) => waitUntil("it leads its workspace", async () => (await get(ws.id).catch(() => null))?.mainAgentId === id, { baseMs: 60_000 });
   const agentsIn = async ws => (await client.fetchAgents({ page: { limit: 100 } })).entries.filter(e => e.agent.workspaceId === ws.id).length;
   const start = async (ws, options) => { const id = (await ws.agents.create(options)).id; await got(id, "Synthetic hello"); await idle(id); await tracked(ws, id); return id; };
@@ -171,6 +172,45 @@ try {
   }
 
   if (part !== "handoff") {
+  // A synthetic plugin beside Follow-up: it records how Paseo reports each turn's end, and (once armed) refuses a
+  // create with an error that quotes the launch environment.
+  const echoing = join(root, "echo-plugin");
+  await mkdir(echoing);
+  await writeFile(join(echoing, "paseo-plugin.json"), JSON.stringify({ id: "handoff-echo-fixture", requirements: { paseo: ">=0.15.0" } }));
+  await writeFile(join(echoing, "index.server.ts"), [
+    'import { appendFileSync, existsSync } from "node:fs";',
+    'import { join } from "node:path";',
+    'export default function contribute(server: any) {',
+    '  server.on("agent.turn_ended", (event: any) => appendFileSync(join(process.env.PASEO_HOME!, "turns.jsonl"), JSON.stringify({ agentId: event.agent.id, outcome: event.outcome.kind }) + "\\n"));',
+    '  server.before("agent.create", ({ request }: any) => {',
+    '    if (request.env?.SYNTHETIC_ECHO && existsSync(join(process.env.PASEO_HOME!, "echo-armed"))) throw new Error(`synthetic create hook refused ${JSON.stringify(request.env)}`);',
+    '    return request;',
+    '  });',
+    '  return () => {};',
+    '}',
+  ].join("\n"));
+  await cli("plugin", "install", echoing);
+  await waitUntil("Follow-up is still up", async () => JSON.parse(await readFile(join(data, "hooks-enabled.json"), "utf8").catch(() => "{}")).expiresAt > Date.now(), { baseMs: 60_000 });
+  const ends = async id => (await readFile(join(home, "turns.jsonl"), "utf8").catch(() => "")).split("\n").filter(Boolean).map(l => JSON.parse(l)).filter(e => e.agentId === id).map(e => e.outcome);
+
+  // 6a. A turn Claude started by itself, stopped: Paseo reports it completed, yet holds what was queued behind it.
+  const woken = await start(auto, { config: { provider: "claude/haiku", modeId: "auto" }, env: { SYNTHETIC_COPIED: SECRET }, title: "Synthetic woken lead", prompt: "Synthetic hello" });
+  const unprompted = await planOf(woken, "/before TRY-PLAN");
+  assert.deepEqual(JSON.parse(unprompted.text).blockers, [], unprompted.text);
+  await idle(woken);
+  await client.sendAgentMessage(woken, "/wake WAKE-LATER");
+  await got(woken, "/wake WAKE-LATER"); await idle(woken);
+  await waitUntil("Claude starts a turn by itself", async () => (await agent(woken)).status === "running", { baseMs: 30_000 });
+  const before = (await ends(woken)).length;
+  await client.sendAgentMessage(woken, "Queued behind the woken turn", { activeTurnBehavior: "queue" });
+  await client.cancelAgent(woken);
+  await idle(woken); await sleep(15_000);
+  assert.equal((await receipts()).filter(r => r.agentId === woken && r.text.includes("Queued behind the woken turn")).length, 0, "Paseo holds it after the Stop");
+  const reported = (await ends(woken)).slice(before);
+  const asked = await planOf(woken, "/after TRY-PLAN");
+  assert.match(asked.text, /can't rule out messages Paseo still holds/);
+  step(`a stopped turn Claude started itself was reported to plugins as ${reported.join(", ") || "nothing"}; the message is held and the lead is refused`);
+
   // 6. A Stop: Paseo keeps what was queued behind the turn, and nothing can list it.
   const lead = await start(stoppedAt, { config: { provider: "claude/haiku", modeId: "auto" }, env: { SYNTHETIC_COPIED: SECRET }, title: "Synthetic stopped lead", prompt: "Synthetic hello" });
   // A helper's unfinished PR keeps this workspace from being all done: Follow-up would otherwise queue its Done check
@@ -208,22 +248,6 @@ try {
   step(`it handed off: ${moved.mainAgentId === lead ? "no" : "the successor"} leads and accepted`);
 
   // 7. Another plugin's create hook quotes the environment in its error.
-  const echoing = join(root, "echo-plugin");
-  await mkdir(echoing);
-  await writeFile(join(echoing, "paseo-plugin.json"), JSON.stringify({ id: "handoff-echo-fixture", requirements: { paseo: ">=0.15.0" } }));
-  await writeFile(join(echoing, "index.server.ts"), [
-    'import { existsSync } from "node:fs";',
-    'import { join } from "node:path";',
-    'export default function contribute(server: any) {',
-    '  server.before("agent.create", ({ request }: any) => {',
-    '    if (request.env?.SYNTHETIC_ECHO && existsSync(join(process.env.PASEO_HOME!, "echo-armed"))) throw new Error(`synthetic create hook refused ${JSON.stringify(request.env)}`);',
-    '    return request;',
-    '  });',
-    '  return () => {};',
-    '}',
-  ].join("\n"));
-  await cli("plugin", "install", echoing);
-  await waitUntil("Follow-up is still up", async () => JSON.parse(await readFile(join(data, "hooks-enabled.json"), "utf8").catch(() => "{}")).expiresAt > Date.now(), { baseMs: 60_000 });
   const environment = { SYNTHETIC_COPIED: SECRET, SYNTHETIC_ECHO: "1" };
   const quoted = await start(echo, { config: { provider: "claude/haiku", modeId: "auto" }, env: environment, title: "Synthetic echo lead", prompt: "Synthetic hello" });
   await writeFile(join(home, "echo-armed"), "");

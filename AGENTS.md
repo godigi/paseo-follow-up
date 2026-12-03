@@ -2620,7 +2620,8 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    restrictions can't be established. No host or library error text is repeated anywhere (`Refusal`). Anything of the
    caller's in flight refuses, and so does a source that can't be read (an inventory file that was damaged is never read
    as empty; only an exit receipt ends a Wait job) and messages Paseo may hold after a Stop, unless Follow-up saw the
-   session created or a message of its own reach it since its start and the last turn that didn't complete; nothing is
+   session created or a message of its own reach it since its start and the last turn that may have been stopped (not
+   completed, or completed without Claude's Stop report); nothing is
    migrated. The role moves only after the caller's turn ends and it stays idle for `HANDOFF_QUIET_MS`: Paseo is read
    last and nothing is awaited between the last check and the write (`Store.commitNow`), nor between the last look at who
    leads and a send (the queue's fence). Nothing follows a change of role until it is saved, anything that couldn't

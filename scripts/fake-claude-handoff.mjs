@@ -56,9 +56,11 @@ async function hooks(event, extra) {
 
 let second = false;
 let interrupted = false;
+let wake = false;
+const init = () => write({ type: "system", subtype: "init", session_id: session, uuid: randomUUID(), cwd: process.cwd(), tools: [], mcp_servers: [], model, permissionMode, apiKeySource: "none", slash_commands: [], output_style: "default", skills: [], plugins: [], claude_code_version: "2.1.333" });
 async function turn(text) {
   interrupted = false;
-  write({ type: "system", subtype: "init", session_id: session, uuid: randomUUID(), cwd: process.cwd(), tools: [], mcp_servers: [], model, permissionMode, apiKeySource: "none", slash_commands: [], output_style: "default", skills: [], plugins: [], claude_code_version: "2.1.333" });
+  init();
   const calls = [];
   const use = async (name, input) => { const reply = await call(name, input).catch(error => ({ isError: true, text: String(error) })); calls.push({ name, ...reply }); return reply; };
   if (text.includes("SLOW-LONG")) {
@@ -71,6 +73,8 @@ async function turn(text) {
     }
   } else if (text.includes("REGISTER-PR")) {
     await use("follow_register_pr", { repo: "example/app", number: 7, stack: "synthetic" });
+  } else if (text.includes("WAKE-LATER")) {
+    wake = true;
   } else if (text.includes("SET-TIMER")) {
     await use("follow_update_obligation", { title: "Synthetic release probe", status: "waiting", trigger: { event: "at", inMinutes: 1 } });
   } else if (text.includes("Synthetic release probe")) {
@@ -93,6 +97,8 @@ async function turn(text) {
   write({ type: "assistant", session_id: session, uuid: randomUUID(), parent_tool_use_id: null, message: { id: `msg_${randomUUID()}`, type: "message", role: "assistant", model, content: [{ type: "text", text: reply }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } } });
   await hooks("Stop", { stop_hook_active: true, session_crons: [], background_tasks: [] });
   write({ type: "result", subtype: "success", is_error: false, session_id: session, uuid: randomUUID(), duration_ms: 10, duration_api_ms: 10, num_turns: 1, result: reply, stop_reason: "end_turn", total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, modelUsage: {}, permission_denials: [] });
+  // A turn Claude starts by itself, as when background work wakes it: a turn with no prompt, and no end until stopped.
+  if (wake) { wake = false; setTimeout(() => { init(); write({ type: "assistant", session_id: session, uuid: randomUUID(), parent_tool_use_id: null, message: { id: `msg_${randomUUID()}`, type: "message", role: "assistant", model, content: [{ type: "text", text: "Woken by itself." }], stop_reason: null, usage: { input_tokens: 1, output_tokens: 1 } } }); }, 2_000); }
 }
 
 let chain = Promise.resolve();

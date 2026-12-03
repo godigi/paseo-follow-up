@@ -1021,8 +1021,28 @@ test("without something Follow-up saw that rules out messages Paseo holds after 
     await wake(f, restarted, `after-${outcome}`);
     assert.equal(await blockersOf(f, restarted), "", outcome);
   }
-  await restarted.turnEnded("lead", "completed", "turn-0");
-  assert.equal(await blockersOf(f, restarted), "", "a completed turn changes nothing");
+  await f.timersFile({ at: Date.now() + 1 });
+  await restarted.turnEnded("lead", "completed", "turn-ok");
+  assert.equal(await blockersOf(f, restarted), "", "a completed turn Claude's Stop hook reported changes nothing");
+  // Paseo ends a stopped turn Claude started by itself as completed; Claude ran no Stop hook for it.
+  const unreported: [string, () => Promise<unknown>][] = [
+    ["no report since it started", async () => undefined],
+    ["only a timer tool's record", () => f.timersFile({ at: Date.now() + 5, count: null, unknown: true, background: null })],
+    ["no record at all", () => rm(join(f.directory, "hook-state", "crons-lead.json"), { force: true })],
+  ];
+  for (const [i, [name, report]] of unreported.entries()) {
+    await f.timersFile();
+    await wake(f, restarted, `before-${i}`);
+    assert.equal(await blockersOf(f, restarted), "", name);
+    await pause(5);
+    restarted.noteTurnStart("lead", `auto-${i}`);
+    await report();
+    await restarted.turnEnded("lead", "completed", `auto-${i}`);
+    assert.match(await blockersOf(f, restarted), held, name);
+  }
+  await f.timersFile();
+  await wake(f, restarted, "again-direct");
+  assert.equal(await blockersOf(f, restarted), "");
   // A Stop outlives the session: reopening it proves nothing.
   restarted.noteTurnEnd("lead", "canceled");
   await restarted.attest(opening("lead", ENV, { reason: "resume" }));

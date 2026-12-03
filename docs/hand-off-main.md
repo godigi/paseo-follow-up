@@ -97,18 +97,23 @@ Other agents' PRs and tasks, and schedules that start new agents, are left alone
 When a running turn is stopped, Paseo 0.18.2 keeps the messages queued behind it, in memory, until the agent's next
 prompt: a message sent straight to it (not a slash command) takes them along, and so does another queued message. Nothing
 can list them. So a handoff refuses unless Follow-up saw something that rules them out, since it last started **and**
-since the agent's last turn that didn't complete:
+since the agent's last turn that may have been stopped:
 
 - the agent's session being created (a successor Follow-up made has this), or
 - a message of Follow-up's own reaching it directly (not queued behind a turn, not a slash command, not a resend).
+
+A turn may have been stopped if it didn't complete (an interrupting message counts), or if it completed without the
+report of Follow-up's Claude Stop hook: Paseo 0.18.2 ends a stopped turn that Claude started by itself (background work
+or a timer woke it) as completed, and Claude runs no Stop hook for a stopped turn.
 
 So after a Follow-up restart or update, or after a Stop, an older lead is refused. The refusal tells it how to get such
 a message itself: make a task with a time trigger a minute from now, end its turn, mark the task done when the message
 arrives, then call again. In a workspace with nothing else open, closing that task makes a Done check due, which
 refuses in turn ([Known limits](#known-limits)).
 
-Two cases stay open, because Paseo tells a plugin nothing about them: a Stop whose interrupt Paseo couldn't carry out
-(it has set the messages aside, but the turn goes on and can complete), and a turn Paseo clears without an end event.
+What this rests on, none of which Paseo promises: that a stopped Claude turn runs no Stop hook; that a plugin is told
+of every turn's end; and that Paseo sends what it holds along with a direct message. A turn that ends with a Stop hook
+report and was nevertheless stopped, or one Paseo ends without telling plugins, isn't seen.
 
 ## The steps
 
@@ -164,7 +169,7 @@ changes it, and a successor that still owes its accept keeps the tools.
 - An unsent Done check counts as a message still in flight. Follow-up queues one once a followed workspace has nothing
   left open (every task finished, every PR settled) and its agents are idle, and it goes only on the developer's Send.
   A lead whose workspace is in that state is refused.
-- The two cases under [Messages held after a Stop](#messages-held-after-a-stop).
+- What the [held messages rule](#messages-held-after-a-stop) rests on.
 - Paseo offers no lock: something made on it (a schedule, a finish callback, a message) between Follow-up's last read
   and the role moving isn't seen. It stays with the old lead, which is never archived.
 - If Paseo can't say whether a create happened (its daemon died mid-create), every retry of the same handoff reports
