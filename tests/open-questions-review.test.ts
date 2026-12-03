@@ -105,8 +105,13 @@ async function mount(el: unknown) {
   const all = (f: (n: Node) => boolean) => r.root.findAll(n => typeof n.type !== "string" && f(n));
   const texts = () => r.root.findAll(n => n.type === "Text").flatMap(n => (n.children ?? []).filter(c => typeof c === "string")).join(" ");
   const labelled = (label: RegExp) => all(x => typeof x.props.onPress === "function" && !x.props.disabled && label.test(String(x.props.accessibilityLabel ?? x.props.title ?? "")));
+  /**
+   * The controls matching, by name. Assert on these, never on the rendered nodes: a failing assert diffs what it is
+   * given, and diffing a rendered tree takes memory without bound.
+   */
+  const names = (label: RegExp) => labelled(label).map(n => String(n.props.accessibilityLabel ?? n.props.title));
   const press = async (label: RegExp) => { const n = labelled(label)[0]; assert.ok(n, `a control labelled ${label}`); await quietly(() => act(async () => { await n.props.onPress(); })); await settle(); };
-  return { all, texts, labelled, press, settle, unmount: () => quietly(() => act(() => r.unmount())) };
+  return { all, texts, labelled, names, press, settle, unmount: () => quietly(() => act(() => r.unmount())) };
 }
 const reply = (w: Workspace) => (name: string) => name === "follow.get" ? { workspace: w, error: null } : name === "follow.cards" ? { cards: [], removed: [] } : null;
 /** Home on a phone with one row selected, as a tap on it leaves the screen. */
@@ -127,9 +132,9 @@ test("selecting the added row on Home shows what that row owns: no Merge, no rep
   try {
     assert.match(home.texts(), /Decide Q2 for the export/);
     assert.doesNotMatch(home.texts(), /Decide Q1 for the export[^]*Which way for Q1\?/, "the covered question isn't put back");
-    assert.deepEqual(home.labelled(/^(Merge|Send 1 repair|Add reviewers)/).map(n => n.props.accessibilityLabel ?? n.props.title), [], "no agent action rides the row");
+    assert.deepEqual(home.names(/^(Merge|Send 1 repair|Add reviewers)/), [], "no agent action rides the row");
     await home.press(/More actions for this workspace/);
-    assert.deepEqual(home.labelled(/^(Send 1 repair|Merge|Sign off)/).map(n => n.props.accessibilityLabel ?? n.props.title), [], "nor the pane's More menu");
+    assert.deepEqual(home.names(/^(Send 1 repair|Merge|Sign off)/), [], "nor the pane's More menu");
   } finally { await home.unmount(); }
 });
 
@@ -141,7 +146,7 @@ test("the added row's pane shows no agent's permission", async () => {
   const home = await homeAt(`ws:${W}`, rows, w);
   try {
     assert.match(home.texts(), /Decide Q1 for the export/);
-    assert.deepEqual(home.labelled(/^Allow$/), [], "the contributor's permission stays on its own row");
+    assert.deepEqual(home.names(/^Allow$/), [], "the contributor's permission stays on its own row");
   } finally { await home.unmount(); }
 });
 
@@ -156,7 +161,7 @@ test("selecting the added row on Home and sending its phone reply reaches the ma
     await home.settle();
     await home.press(/^Send( to .*)?$/);
     assert.deepEqual(sent, [{ agentId: MAIN, text: "Go with the second one" }]);
-    assert.deepEqual(home.all(x => /Sending clears Needs you/.test(String(x.props.accessibilityHint ?? ""))), [], "a reply here leaves the questions asking");
+    assert.equal(home.all(x => /Sending clears Needs you/.test(String(x.props.accessibilityHint ?? ""))).length, 0, "a reply here leaves the questions asking");
   } finally { await home.unmount(); }
 });
 
@@ -223,7 +228,7 @@ test("Catch up never offers Sign off for a copied or failed answer while the wor
       const deck = await mount(catchUp(sourcesFor([running(MAIN)], [listEntry(w) as ListWorkspace])));
       try {
         assert.match(deck.texts(), /Your Q1 answer/);
-        assert.deepEqual(deck.labelled(/^Sign off/), [], `${state}: no Sign off stands in for the card`);
+        assert.deepEqual(deck.names(/^Sign off/), [], `${state}: no Sign off stands in for the card`);
         assert.doesNotMatch(deck.texts(), /Nothing to decide/);
       } finally { await deck.unmount(); }
     }
