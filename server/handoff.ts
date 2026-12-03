@@ -443,13 +443,8 @@ export class MainHandoff {
       const mode = out.record?.config?.modeId;
       if (!config.profiles.some(p => p === `${agent.provider}:${mode}`)) out.blockers.push("The developer hasn't allowed handoffs for this kind of lead (provider and mode).");
       out.blockers.push(...workspaceBlockers(w, caller));
-      let successor: AgentRecord | null = null;
-      if (promotion && out.record && out.env) {
-        const made = await this.verify(promotion.successor, { record: out.record, agent, env: out.env, allowed: out.allowed });
-        out.blockers.push(...made.differences);
-        successor = made.record;
-      }
-      const flight = await this.inFlight(w, caller, out, promotion, successor);
+      if (promotion && out.record && out.env) out.blockers.push(...(await this.verify(promotion.successor, { record: out.record, agent, env: out.env, allowed: out.allowed })).differences);
+      const flight = await this.inFlight(w, caller, out, promotion);
       out.blockers.push(...flight.blockers);
       out.again = flight.again;
     } catch (error) { return refuse(`Paseo couldn't be asked, so nothing was handed off${error instanceof Refusal ? `: ${error.message}` : ""}.`); }
@@ -465,7 +460,7 @@ export class MainHandoff {
   }
 
   /** Everything that reads Paseo or a file for what is in flight, all at once and last. */
-  private async inFlight(w: Workspace, caller: string, c: Checked, promotion: Promotion | null, successorRecord: AgentRecord | null): Promise<{ blockers: string[]; again: () => string[] }> {
+  private async inFlight(w: Workspace, caller: string, c: Checked, promotion: Promotion | null): Promise<{ blockers: string[]; again: () => string[] }> {
     type Found = string | string[] | null | false;
     const agent = c.agent!;
     const own: (() => string[])[] = [];
@@ -493,7 +488,10 @@ export class MainHandoff {
       source("your session", async () => {
         const now = await this.deps.host.agent(caller);
         if (!now || now.archivedAt || now.workspaceId !== w.id) return "Paseo doesn't show you as a live agent of this workspace.";
-        const out = profileBlockers(c.record, now, c.env, c.allowed);
+        const saved = await readAgentRecord(this.deps.paseoHome, now);
+        const out = profileBlockers(saved, now, c.env, c.allowed);
+        const settings = (r: AgentRecord | null) => [r?.cwd, r?.title ?? null, r?.config ?? null, r?.launchEnv ?? null, r?.controls ?? null, r?.features ?? null];
+        if (!sameValue(settings(saved), settings(c.record))) out.push("Your saved settings changed during the check.");
         if (!Array.isArray(now.pendingPermissions)) out.push("Paseo didn't report your permission prompts.");
         else if (now.pendingPermissions.length) out.push("A permission prompt of yours is waiting.");
         if (now.status === "error") out.push("Your session is in an error state.");
@@ -506,7 +504,7 @@ export class MainHandoff {
       source("the successor", async () => {
         if (!promotion || !c.record || !c.env) return null;
         const now = await this.deps.host.agent(promotion.successor);
-        return now ? this.compare(promotion.successor, { record: c.record, agent, env: c.env, allowed: c.allowed }, successorRecord, now) : "Paseo doesn't show the successor.";
+        return now ? this.compare(promotion.successor, { record: c.record, agent, env: c.env, allowed: c.allowed }, await readAgentRecord(this.deps.paseoHome, now), now) : "Paseo doesn't show the successor.";
       }),
       source("your subagents", async () => (await this.deps.host.subagents(caller)).some(s => !SETTLED_SUBAGENT.has(s.status)) && "A subagent of yours is still running."),
       source("child agents", async () => (await this.deps.host.agents()).some(a => a.labels["paseo.parent-agent-id"] === caller && !a.archivedAt && (running(a.status) || Number(a.backgroundWork?.count ?? 0) > 0)) && "An agent you started is still working."),

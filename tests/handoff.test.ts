@@ -937,6 +937,23 @@ test("the host is read last: what appears during the last checks stops the hando
       const agent = f.host.agent;
       f.host.agent = async id => { if (id === successor) f.host.scheduleRows = [{ status: "active", target: { type: "agent", agentId: "lead" } }]; return agent(id); };
     }, /heartbeat or schedule/],
+    ["the successor's saved record changed after it was compared", (f, successor) => {
+      const agent = f.host.agent;
+      let looks = 0;
+      // The second look at the successor is the one in the last batch.
+      f.host.agent = async id => {
+        if (id === successor && ++looks === 2) { const path = agentRecordPath(f.paseoHome, { id, cwd: f.cwd }); await f.host.record(id, { ...JSON.parse(await readFile(path, "utf8")), config: { modeId: "auto", model: "haiku", systemPrompt: "Added." } }); }
+        return agent(id);
+      };
+    }, /custom system prompt/],
+    ["the lead's saved record changed during the check", f => {
+      const agent = f.host.agent;
+      let looks = 0;
+      f.host.agent = async id => {
+        if (id === "lead" && ++looks === 2) { const path = agentRecordPath(f.paseoHome, { id, cwd: f.cwd }); await f.host.record(id, { ...JSON.parse(await readFile(path, "utf8")), config: { modeId: "auto", model: "haiku", toolPolicy: { preapproved: [] } } }); }
+        return agent(id);
+      };
+    }, /tool policy|saved settings changed/],
     ["a check watch while Paseo answers", f => { f.host.paused = async () => { await pause(20); f.counts.watches = 1; return false; }; }, /waiting for PR checks/],
     ["a question asked of the lead", f => { f.host.paused = async () => { await pause(20); f.counts.asked = 1; return false; }; }, /asked of you/],
     ["an ask in Needs you", f => { f.host.paused = async () => { await pause(20); f.counts.ask = "Approve?"; return false; }; }, /open ask in Needs you/],
