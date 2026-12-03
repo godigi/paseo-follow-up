@@ -39,6 +39,7 @@ import { briefBesideLater } from "../shared/ask-later";
 import { useInbox } from "./inbox";
 import { QuestionBody, QuestionDismissX, type SendReady } from "./questions";
 import { DismissReveal, useDismiss } from "./dismiss";
+import { AGENT_ASKS } from "../shared/optimistic-removals";
 import { NeedsYouList } from "./needs-you";
 import { BriefCard, type BriefDeps } from "./brief";
 import { SummaryLine } from "./about";
@@ -136,12 +137,16 @@ export function CatchUp({ theme, compact, deps, navigation, onExit }: { theme: T
   const removing = useSyncExternalStore(subscribePendingRemovals, pendingRemovals, pendingRemovals);
   const submission = (k: string): Submission => {
     const x = cardOf(k);
-    const q = x?.questionId ?? (x?.item?.kind === "answer" ? x.item.questionId : null);
-    if (!x?.s.workspaceId || !q) return null;
-    const sent = answering[pendingKey(x.s.workspaceId, q)];
-    if (sent) return sent.error ? "rejected" : sent.confirmed ? "accepted" : "sending";
-    const gone = removing[removalStoreKey(x.s.workspaceId, x.item?.key ?? `question:${q}`)];
-    return gone && !gone.restore ? gone.confirmed ? "accepted" : "sending" : null;
+    if (!x) return null;
+    const ws = x.s.workspaceId;
+    const q = x.questionId ?? (x.item?.kind === "answer" ? x.item.questionId : null);
+    // The card's own Remove: its item, or the agent's ask on a brief card.
+    const removal = x.kind === "brief" ? x.s.agentId ? removalStoreKey(AGENT_ASKS, x.s.agentId) : null
+      : ws && (x.item || q) ? removalStoreKey(ws, x.item?.key ?? `question:${q}`) : null;
+    const gone = removal ? removing[removal] : undefined;
+    if (gone && !gone.restore) return gone.confirmed ? "accepted" : "sending";
+    const sent = ws && q ? answering[pendingKey(ws, q)] : undefined;
+    return sent ? sent.error ? "rejected" : sent.confirmed ? "accepted" : "sending" : null;
   };
   useEffect(() => { setSession(s => s.order.length || !liveCards.length ? sync(s, liveCards, settled, submission) : startSession(liveCards)); },
     [liveCards, context, answering, removing]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -493,10 +498,10 @@ function CardViewBody({ card, w, theme, compact, deps, navigation, gone, more, s
     </View>
     : card.kind === "item" && card.item && ws
     ? <View style={{ borderRadius: 10, borderWidth: 1, borderColor: withAlpha(c.statusWarning, 0.45), overflow: "hidden" }}>
-      <NeedsYouList workspace={ws} theme={theme} compact={compact} rows={[card.item]} flush actions={{ after: onDone, openAgent: openChat } as never} />
+      <NeedsYouList workspace={ws} theme={theme} compact={compact} rows={[card.item]} flush actions={{ after: onDone, removing: onSubmitted, openAgent: openChat } as never} />
     </View>
     : card.kind === "permission" ? <PermissionCard s={s} theme={theme} compact={compact} onDone={onDone} />
-    : card.kind === "brief" ? <BriefAsk s={s} w={ws} theme={theme} compact={compact} deps={deps} onDismissed={onDone} />
+    : card.kind === "brief" ? <BriefAsk s={s} w={ws} theme={theme} compact={compact} deps={deps} onDismissed={onSubmitted} />
     // A question or an item still waiting for its workspace is never a finished turn: no Sign off stands in for it.
     : card.kind !== "finished" ? gone ? null : failure
       ? <View style={{ gap: 8, alignItems: "flex-start" }}>

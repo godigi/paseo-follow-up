@@ -2652,7 +2652,8 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    failure or any other flag stays. **An answer is done once accepted** (`an-answer-is-done-once-accepted`): Catch up
    keys a question's card by occurrence; a submission in flight is "sending", not over; refused, that card opens again
    and is next even if the deck moved on; accepted, it is done, whether from the card, its Retry or the toast's. A
-   Later the toast's Retry saves moves the deck as the first try would. 2026-12-02, two reviews: Later that could end
+   Later the toast's Retry saves moves the deck as the first try would. A Remove on a question, item or brief card is
+   a submission too (a brief's under `AGENT_ASKS`), and a refused Remove of an agent's ask puts its row back at once. 2026-12-02, two reviews: Later that could end
    on an event came back after it had ended (twice, by different routes), covered a question that arrived just before
    the click, and let a re-asked outside question inherit an old one; a refused answer counted as done. Guarded by
    `tests/open-questions-redesign.test.ts`, `tests/open-questions-review.test.ts`,

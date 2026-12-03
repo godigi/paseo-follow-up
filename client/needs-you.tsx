@@ -58,6 +58,8 @@ export type NeedActions = {
   openPr?: (prKey: string, intent: "merge" | "reviewers") => void;
   openQuestion?: (questionId: string) => void;
   after?: () => void;
+  /** A row's Remove went out and hasn't been answered yet. Absent: `after` runs at that click. */
+  removing?: () => void;
 };
 
 /** The developer's queue: one row per decision, each with its single action inline. `rows`: the block's rows (no questions); default every item. */
@@ -192,7 +194,7 @@ export function NeedsYouList({ workspace: w, theme, compact, actions, now = Date
       const titleStyle = (base: object) => receipt ? [base, { color: c.foregroundMuted }] : base;
       // The small x, top right, on every kind (dismissing-anything-in-needs-you-sends-the-agent-nothing).
       const x = receipt ? null : <DismissX theme={theme} compact={compact} label={`Remove ${item.kind === "question" ? item.questionId : item.title}`}
-        onPress={() => dismiss({ workspaceId: w.id, key: item.key }, { onDismissed: actions.after })} />;
+        onPress={() => dismiss({ workspaceId: w.id, key: item.key }, { onDismissed: actions.removing ?? actions.after })} />;
       // Phones: the action sits at the row's right edge so rows never grow a second line of controls. A send batch
       // (the primary, with its task list) and Retry's pair keep their buttons full width under the row.
       // A stack's scope line and a blocker need the row's full width, so those rows put their button under the text.

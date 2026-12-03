@@ -120,6 +120,12 @@ export function settledRemovals(w: W, pending: Pending, now = Date.now()): strin
   }).map(([what]) => `${w.id}/${what}`);
 }
 
+/**
+ * The store's id for a Remove of an agent's ask (follow.dismiss `agentId`), keyed by the agent: the inbox store draws
+ * it, and this says it is on its way, so Catch up doesn't count it done before it is accepted.
+ */
+export const AGENT_ASKS = "~agents";
+
 // ---------- "Nobody's on it": rows with no workspace ----------
 
 /** The store's id for "Nobody's on it" rows (follow.dismiss `issue`): no workspace id looks like it. */

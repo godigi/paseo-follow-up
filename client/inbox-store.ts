@@ -13,6 +13,7 @@ import { onNoReviewRepos, setHandedBackPrs } from "../shared/pr-workflow";
 import { subscribeDisplay } from "./display";
 import { onVisible, whileVisible } from "./visibility";
 import { createDoneWindows } from "./done-windows";
+import { isMoot } from "../shared/errors";
 
 type List = RpcOutput<typeof inboxListRpc>;
 /**
@@ -194,15 +195,21 @@ export function createInboxStore(client: PluginClientContext) {
      */
     async dismiss(agentId: string, undo = false) {
       const row = data?.rows.find(r => r.agentId === agentId);
+      const at = new Date().toISOString();
       if (!undo) {
         if (row) dismissedFrom.set(agentId, row);
-        patch([agentId], r => ({ ...r, needs: null, snooze: null, signedOffAt: new Date().toISOString(), undoable: true })); emit();
+        patch([agentId], r => ({ ...r, needs: null, snooze: null, signedOffAt: at, undoable: true })); emit();
       } else {
         const from = dismissedFrom.get(agentId);
         if (from && row) { restoring = new Map(restoring).set(agentId, { from, signedOffAt: row.signedOffAt }); shown = null; emit(); }
       }
       try { const out = await client.rpc(dismissRpc, { agentId, ...(undo ? { undo: true } : {}) }); if (undo) dismissedFrom.delete(agentId); return out; }
-      catch (error) { if (undo && restoring.has(agentId)) { restoring = new Map(restoring); restoring.delete(agentId); shown = null; emit(); } throw error; }
+      catch (error) {
+        if (undo && restoring.has(agentId)) { restoring = new Map(restoring); restoring.delete(agentId); shown = null; emit(); }
+        // Refused: the row is back at once, never waiting on the re-read. One gone elsewhere stays gone.
+        if (!undo && row && !isMoot(error)) patch([agentId], r => r.signedOffAt === at ? row : r);
+        throw error;
+      }
       finally { refresh(); }
     },
 

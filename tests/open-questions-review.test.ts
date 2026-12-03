@@ -13,6 +13,7 @@ import { activeNeeds, needsYou, occurrencesOf } from "../shared/attention";
 import { buildHome, homeCounts, shownAsks } from "../shared/home";
 import { DEFAULT_HOME_VIEW } from "../shared/home-arrange";
 import { newEntry, type InboxRow } from "../shared/inbox";
+import { briefSchema } from "../shared/brief";
 import { questionSchema, type Question } from "../shared/questions";
 import { listEntry, type ListWorkspace } from "../shared/list";
 import { DEVELOPER } from "../shared/actor";
@@ -572,4 +573,118 @@ test("Later on an answer card names that answer alone", async () => {
   const answer = occurrencesOf(needsYou(w).filter(i => i.kind === "answer"));
   const sent = await laterOnCard([running(MAIN)], w, /Your Q1 answer/);
   assert.deepEqual(sent, { control: [{ owner: `ws:${W}`, keys: answer, snoozeKeys: undefined }], inbox: [] });
+});
+
+// ---------- a refused Remove in an open deck ----------
+
+const { pendingRemovals, subscribePendingRemovals, dropRemoval } = await import("../client/pending-removals");
+const { withPendingRemovals, AGENT_ASKS } = await import("../shared/optimistic-removals");
+const { bindDismissInbox } = await import("../client/dismiss");
+
+/** Sources whose live store reads the developer's removals in flight, as the real one does (client/live.tsx). */
+function removingSources(rows: InboxRow[], w: ListWorkspace) {
+  const base = sourcesFor(rows, [w]) as unknown as Sources;
+  let version = 1, drawn: ListWorkspace[] | null = null;
+  const listeners = new Set<() => void>();
+  const off = subscribePendingRemovals(() => { version++; drawn = null; for (const l of listeners) l(); });
+  const all = () => drawn ??= [withPendingRemovals(w, pendingRemovals())];
+  const live = { subscribe: (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; }, version: () => version, get: (id: string) => all().find(x => x.id === id), all, archived: () => [], refresh: () => {} };
+  return { sources: { ...base, live } as never, stop: off };
+}
+type Held = { accept: () => void; refuse: () => void };
+/** Every follow.dismiss waits for the test. */
+function heldDismiss(w: Workspace) {
+  const held: Held[] = [];
+  native.rpc.reply = (name, input) => name !== "follow.dismiss" ? reply(w)(name) : new Promise((resolve, reject) => {
+    held.push({ accept: () => resolve({ name: "it" }), refuse: () => reject(new Error("Follow-up is restarting.")) });
+  });
+  return held;
+}
+type Deck = Awaited<ReturnType<typeof mount>>;
+/** The x, then Remove (dismiss-takes-two-clicks-in-place). */
+async function remove(deck: Deck, what: string) {
+  await deck.press(new RegExp(`^Remove ${what}: `));
+  await deck.press(new RegExp(`^Remove ${what}$`));
+}
+
+test("one open deck: a refused Remove on an answer card brings the card back next; an accepted one stays done", async t => {
+  for (const refused of [true, false]) {
+    agents([]);
+    const w = acme({ questions: [question("Q1", { answer: failedAnswer() }), question("Q2"), question("Q3")] });
+    forgetKept?.();
+    const held = heldDismiss(w);
+    const { sources, stop } = removingSources([running(MAIN)], listEntry(w) as ListWorkspace);
+    t.after(() => { stop(); dropRemoval(W, "answer:Q1"); });
+    const deck = await mount(catchUp(sources), { hangs: true });
+    try {
+      assert.match(deck.texts(), /Your Q1 answer/);
+      await remove(deck, "Your Q1 answer: Failed");
+      await until(() => held.length === 1, "the Remove to be sent");
+      assert.match(deck.texts(), /Q2 · Decide Q2/, "the deck moves on at the click");
+      await quietly(() => act(async () => { held[0]![refused ? "refuse" : "accept"](); }));
+      await deck.settle();
+      assert.match(deck.texts(), /Q2 · Decide Q2/, "the card on screen stays");
+      await deck.press(/^Skip this question/);
+      if (refused) assert.match(deck.texts(), /Your Q1 answer/, "the refused one is next");
+      else assert.match(deck.texts(), /Q3 · Decide Q3/, "the accepted one is done");
+    } finally { await deck.unmount(); dropRemoval(W, "answer:Q1"); stop(); }
+  }
+});
+
+test("one open deck: a refused Remove on any other item card brings it back too", async t => {
+  agents([]);
+  const w = acme({ hold: "Paused after 3 failed sends", questions: [question("Q1"), question("Q2")] });
+  forgetKept?.();
+  const held = heldDismiss(w);
+  const { sources, stop } = removingSources([], listEntry(w) as ListWorkspace);
+  t.after(() => { stop(); dropRemoval(W, "hold"); });
+  const deck = await mount(catchUp(sources), { hangs: true });
+  try {
+    await remove(deck, "Follow-up is paused");
+    await until(() => held.length === 1, "the Remove to be sent");
+    assert.match(deck.texts(), /Q1 · Decide Q1/);
+    await quietly(() => act(async () => { held[0]!.refuse(); }));
+    await deck.settle();
+    await deck.press(/^Skip this question/);
+    assert.match(deck.texts(), /Follow-up is paused/);
+    assert.doesNotMatch(deck.texts(), /Handled elsewhere/);
+  } finally { await deck.unmount(); }
+});
+
+test("one open deck: a refused Remove on the agent's brief card brings it back, before any re-read answers", async t => {
+  agents([]);
+  const brief = { id: "brief:t1", kind: "decision", source: "agent", state: "open", ask: "Ship the export tonight?", questionIds: [], at: at(100) };
+  const flagged = row(MAIN, { needs: flag(5), brief: briefSchema.parse(brief) as never });
+  const w = acme({ questions: [], hold: "Paused after 3 failed sends" });
+  forgetKept?.();
+  let reads = 0, refuse!: () => void;
+  const rpc = async (contract: { name: string }) => {
+    if (contract.name === "follow.inbox-list") { if (reads++) return new Promise(() => {}); return { etag: "1", enabled: true, rows: [flagged], overseer: null, unsorted: null, batchUndo: null, signOffs: 0 }; }
+    if (contract.name === "follow.dismiss") return new Promise((_, reject) => { refuse = () => reject(new Error("Follow-up is restarting.")); });
+    return {};
+  };
+  const inbox = createInboxStore({ rpc, paseo: { agents: { subscribe: () => () => undefined } } } as never);
+  bindDismissInbox(inbox);
+  t.after(() => { bindDismissInbox(null); inbox.stop(); dropRemoval(AGENT_ASKS, MAIN); });
+  await until(() => inbox.rows().length > 0, "the client's rows");
+  native.rpc.reply = name => name === "follow.inbox-brief" ? { brief: briefSchema.parse(brief) } : reply(w)(name);
+  const sources = { ...sourcesFor([], [listEntry(w) as ListWorkspace]) as unknown as Sources, inbox };
+  const el = createElement(CatchUp, { theme, compact: true, deps: { sources, briefDeps: { workspace: () => undefined, row: () => undefined }, openHome: () => {}, openPanel: () => {} }, navigation: undefined, onExit: () => {} });
+  const deck = await mount(el, { hangs: true });
+  try {
+    // The row's cards: the hold, then the brief.
+    assert.match(deck.texts(), /Follow-up is paused/);
+    await deck.press(/^Skip this card/);
+    assert.match(deck.texts(), /Ship the export tonight\?/);
+    // The card reads the live brief first.
+    await until(async () => { await deck.settle(); return deck.names(/^Remove the agent's ask: /).length > 0; }, "the brief card");
+    await remove(deck, "the agent's ask");
+    await until(() => !!refuse, "the Remove to be sent");
+    assert.match(deck.texts(), /Follow-up is paused/, "the deck moves on at the click");
+    await quietly(() => act(async () => { refuse(); }));
+    await deck.settle();
+    await deck.press(/^Skip this card/);
+    assert.match(deck.texts(), /Ship the export tonight\?/);
+    assert.doesNotMatch(deck.texts(), /Handled elsewhere/);
+  } finally { await deck.unmount(); }
 });

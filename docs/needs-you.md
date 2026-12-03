@@ -340,9 +340,9 @@ Invariant `a-question-s-later-ends-only-by-time`. It is time-only.
   covered ones: it asks only for the rest, in the open question's words when one is left. With nothing left it draws
   nowhere in Needs you, and the finish it came with no longer flags; a permission, a failure or another flag stays.
   The chat's own card is the transcript and is unchanged.
-- **Catch up** (`an-answer-is-done-once-accepted`). A question's card is keyed by occurrence. An answer (or Remove)
-  in flight leaves the card "sending": the deck moves on, and the end screen counts it as still sending. Refused, it
-  opens again as the very next card; accepted, it is done.
+- **Catch up** (`an-answer-is-done-once-accepted`). A question's card is keyed by occurrence. An answer, or a Remove
+  on a question, item or brief card, in flight leaves the card "sending": the deck moves on, and the end screen counts
+  it as still sending. Refused, it opens again as the very next card; accepted, it is done.
 
 ## Catch up
 

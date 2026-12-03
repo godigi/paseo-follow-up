@@ -13,7 +13,7 @@ import { liveBriefKey, overviewKey, workspaceKey } from "./keys";
 import { hasToastHost, pushToast, runAction } from "./toast-store";
 import type { InboxStore } from "./inbox-store";
 import { confirmRemoval, dropRemoval, hideNow, restoreNow } from "./pending-removals";
-import { ISSUES, type Restore } from "../shared/optimistic-removals";
+import { AGENT_ASKS, ISSUES, type Restore } from "../shared/optimistic-removals";
 
 /**
  * Dismiss, the same on every Needs-you item (dismissing-anything-in-needs-you-sends-the-agent-nothing): a small muted x
@@ -79,13 +79,14 @@ export function useDismiss(after?: () => void): (target: DismissTarget, options?
   const call = (t: DismissTarget, undo: boolean) => "agentId" in t && inbox ? inbox.dismiss(t.agentId, undo) : rpc({ ...t, ...(undo ? { undo: true } : {}) });
   // every-remove-is-instant: a workspace's item and a "Nobody's on it" row read dismissed on the click, everywhere
   // (client/pending-removals.ts), before the request; a refusal brings it back with the reason. Undo is the same in
-  // reverse: back on the click, gone again with a note if refused. An agent's ask is the inbox store's own patch.
-  const at = (t: DismissTarget): [string, string] | null => "workspaceId" in t ? [t.workspaceId, t.key] : "issue" in t ? [ISSUES, t.issue] : null;
-  const hide = (t: DismissTarget) => { const a = at(t); if (a) hideNow(...a); };
-  const settled = (t: DismissTarget) => { const a = at(t); if (a) confirmRemoval(...a); };
-  const back = (t: DismissTarget) => { const a = at(t); if (a) dropRemoval(...a); };
+  // reverse: back on the click, gone again with a note if refused. An agent's ask is the inbox store's own patch; its
+  // entry only says the request is on its way (AGENT_ASKS).
+  const at = (t: DismissTarget): [string, string] => "workspaceId" in t ? [t.workspaceId, t.key] : "issue" in t ? [ISSUES, t.issue] : [AGENT_ASKS, t.agentId];
+  const hide = (t: DismissTarget) => hideNow(...at(t));
+  const settled = (t: DismissTarget) => confirmRemoval(...at(t));
+  const back = (t: DismissTarget) => dropRemoval(...at(t));
   const undo = (t: DismissTarget, name: string, restore: Restore) => void runAction({ label: `Undo remove ${name}`, toast,
-    run: () => { const a = at(t); if (a) restoreNow(...a, restore); return call(t, true); },
+    run: () => { restoreNow(...at(t), restore); return call(t, true); },
     onSuccess: () => { settled(t); refresh(t); }, onError: () => back(t),
     success: () => `${name.charAt(0).toUpperCase()}${name.slice(1)} is back in Needs you`, failure: `Couldn't bring back ${name}` }, `dismiss:${targetKey(t)}`);
   return (t, options = {}) => {
