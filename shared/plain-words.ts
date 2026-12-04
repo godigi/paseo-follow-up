@@ -39,7 +39,7 @@ const WAITS: [string, string][] = Object.values(MAIN_WAIT).flatMap(raw => {
 /** Follow-up's own long sentences, wherever they sit in one of its lines ("didn't send: … · tries again shortly"). */
 const SENTENCES: [string, string][] = [
   [interruptionHold("failed"), "Paused: an agent stopped with an error. Check its chat before resuming."],
-  [interruptionHold("canceled"), "Paused: you stopped an agent. Resume follow-up when ready."],
+  [interruptionHold("canceled"), "Paused: you stopped an agent. Resume when ready."],
   [MAIN_GONE_REASON, "This agent's chat is gone, so Follow-up can't send to it. Start a new agent in this workspace to continue."],
   ...WAITS,
   ["Another batch is still open", "Another message is still open"],

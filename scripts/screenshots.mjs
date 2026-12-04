@@ -7334,7 +7334,7 @@ async function choreCardShots({ shoot: shootAny, call, seeded, home }) {
   for (const [vp, tag] of [[size, "1440"], [PHONE, "390"]]) {
     await shoot(`cc-newview-waiting-${tag}`, vp, "light", async page => {
       await openHome(page); await page.setViewportSize(vp); await (await homeRow(page, spec("cc-waiting").title)).click(); await page.waitForTimeout(2500);
-      const row = page.locator('[data-testid="follow-up-index"]').filter({ visible: true }).first().getByRole("button", { name: /finish/i }).first();
+      const row = page.locator('[data-testid="follow-up-index"]').filter({ visible: true }).first().getByRole("button", { name: /finish/i }).filter({ hasNotText: "Needs you" }).first();
       if (await row.waitFor({ timeout: 10_000 }).then(() => true, () => false)) { await row.click(); await page.waitForTimeout(1200); } else log(`cc-newview-waiting-${tag}: no row`);
       if (tag === "1440") await park(page, vp);
       await report(page, `cc-newview-waiting-${tag}`);

@@ -66,7 +66,7 @@ test("needs-you rows: each chore state's words and buttons", async () => {
     ["repairBlockedUnanswered", ["The repairs didn't finish", "The repair is blocked. Check the chat."], ["Queue the message again", "Open the agent"]],
     ["capped", ["Still open after two messages. Check the chat, then retry."], ["Retry: Conflicts on #1 are still there after 2 messages", "Open the agent"]],
     ["person", ["#1: an agent says it can't fix this", `The agent's words: ${QUOTE}`], ["Hand it back to the agent: #1: an agent says it can't fix this"]],
-    ["pausedStopped", ["Follow-up is paused", "Paused: you stopped an agent. Resume follow-up when ready."], ["Resume follow-up"]],
+    ["pausedStopped", ["Follow-up is paused", "Paused: you stopped an agent. Resume when ready."], ["Resume follow-up"]],
   ];
   for (const compact of [false, true]) for (const [name, words, names] of expected) {
     const s = await rows(name, compact);
