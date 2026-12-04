@@ -202,7 +202,7 @@ export const askQuestionRpc = defineRpc({ name: "follow.ask-question", input: z.
 export const recordAnswerRpc = defineRpc({ name: "follow.record-answer", input: z.strictObject({ agentId: idSchema, id: z.string().regex(/^Q\d+$/), choice: z.string().trim().min(1).max(200), words: z.string().trim().max(2000).optional() }), output: z.object({ workspaceId: idSchema, question: questionSchema }) });
 export const withdrawQuestionRpc = defineRpc({ name: "follow.withdraw-question", input: z.strictObject({ agentId: idSchema, id: z.string().regex(/^Q\d+$/), reason: z.string().trim().min(1).max(500) }), output: z.object({ workspaceId: idSchema, question: questionSchema }) });
 /** Dismiss a question that no longer matters, or undo that (dismissing-a-question-sends-the-agent-nothing). Sends nothing. */
-export const dismissQuestionRpc = defineRpc({ name: "follow.dismiss-question", input: z.strictObject({ workspaceId: idSchema, questionId: z.string().regex(QUESTION_REF), undo: z.boolean().optional() }), output: z.object({ workspace: workspaceSchema, question: questionSchema }) });
+export const dismissQuestionRpc = defineRpc({ name: "follow.dismiss-question", input: z.strictObject({ workspaceId: idSchema, questionId: z.string().regex(QUESTION_REF), undo: z.boolean().optional(), /** An outside ask's occurrence (seenOf): another declines it. */ seen: z.string().max(2000).optional() }), output: z.object({ workspace: workspaceSchema, question: questionSchema }) });
 /**
  * Dismiss anything in Needs you, or undo that (dismissing-anything-in-needs-you-sends-the-agent-nothing): a workspace's
  * item by its key (NeedItem.key; "question:Qn" closes the question as dismissed), or an agent's turn-end brief by its

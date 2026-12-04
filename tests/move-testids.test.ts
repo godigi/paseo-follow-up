@@ -36,7 +36,9 @@ test("every pill, pane-head and phone-dock move keeps the shared selector", asyn
     const text = await source(file);
     // Titles come through the translation layer (invariant 199), so a move is found by its text key.
     for (const [title, key] of [["moves.signOff", "signOff"], ["moves.signOffNext", "signOffNext"], ["moves.laterOpen", "later"], ["moves.later", "later"]]) {
-      const buttons = [...text.matchAll(/<Button\b(?:(?!\/>)[\s\S])*?\btitle=\{tr\("([^"]+)"\)\}/g)].filter(m => m[1] === title);
+      // Where questions show, Home's Later names the flag it moves: the same move, so the same selector.
+      const named = text.replaceAll("title={laterOpenTitle}", 'title={tr("moves.laterOpen")}').replaceAll('title={tr(mixed ? "moves.snoozeFlagShort" : "moves.later")}', 'title={tr("moves.later")}');
+      const buttons = [...named.matchAll(/<Button\b(?:(?!\/>)[\s\S])*?\btitle=\{tr\("([^"]+)"\)\}/g)].filter(m => m[1] === title);
       const expected = key !== "later" ? copies : file === "client/pill.tsx" ? 0 : title === "moves.later" ? 1 : 2;
       assert.equal(buttons.length, expected, `${file}: ${title} render sites`);
       for (const [button] of buttons) assert.ok(button.includes(`testID={MOVE_TEST_IDS.${key}}`), `${file}: ${title} keeps its selector`);

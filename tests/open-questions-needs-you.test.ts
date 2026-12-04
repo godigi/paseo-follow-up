@@ -449,6 +449,9 @@ test("criterion 4: an agent's Remove or Retry plan is confirmed against the occu
   const plan = await f.run<{ planId: string }>("dismiss_item", { workspaceId: W, key: item.key });
   await f.run("dismiss_item", { confirm: true, planId: plan.planId });
   assert.deepEqual(f.calls.at(-1), { name: "follow.dismiss", input: { workspaceId: W, key: item.key, seen: seenOf(item) } });
+  const alias = await f.run<{ planId: string }>("dismiss_question", { workspaceId: W, questionId: "Progress Q1" });
+  await f.run("dismiss_question", { confirm: true, planId: alias.planId });
+  assert.deepEqual(f.calls.at(-1), { name: "follow.dismiss-question", input: { workspaceId: W, questionId: "Progress Q1", seen: seenOf(item) } });
   const native = await worker(t, one());
   const own = await native.run<{ planId: string }>("dismiss_item", { workspaceId: W, key: "question:Q3" });
   await native.run("dismiss_item", { confirm: true, planId: own.planId });

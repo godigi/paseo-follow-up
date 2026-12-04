@@ -177,6 +177,28 @@ test("criterion 3: an answer card whose detail isn't read says loading or unavai
   }
 });
 
+test("criterion 3 and 4: a refused Remove on an unsent answer's card brings that card back next, and says what it saw", async t => {
+  agents();
+  const a = app(ops({ questions: [answered("Q3", "failed"), question("Q4")] }), [running(MAIN)]);
+  let refuse!: () => void;
+  native.rpc.reply = reads(a, name => name === "follow.dismiss" ? new Promise((_r, reject) => { refuse = () => reject(new Error("Follow-up is restarting.")); }) : null);
+  t.after(() => { a.stop(); dropRemoval(W, "answer:Q3"); });
+  const deck = await mount(catchUp(a.sources), { hangs: true });
+  try {
+    for (let i = 0; i < 3 && !deck.names(/^Remove Your Q3 answer/).length; i++) await deck.press(/^Skip this (?!workspace)/);
+    native.rpcCalls.length = 0;
+    await deck.press(/^Remove Your Q3 answer: Failed: /);
+    await deck.press(/^Remove Your Q3 answer: Failed$/);
+    assert.deepEqual(deck.names(/^Remove Your Q3 answer/), [], "gone on the click");
+    const sent = native.rpcCalls.find(c => c.name === "follow.dismiss")!.input;
+    assert.match(sent.seen, /^Q3\|v2\|failed\|/);
+    await quietly(() => act(async () => { refuse(); }));
+    await deck.settle();
+    if (!deck.names(/^Remove Your Q3 answer/).length) await deck.press(/^Skip this (?!workspace)/);
+    assert.ok(deck.names(/^Remove Your Q3 answer/).length, "back, and next");
+  } finally { await deck.unmount(); }
+});
+
 for (const compact of [true, false]) {
   test(`criterion 5: Catch up's Later on ${compact ? "a phone" : "desktop"}: none on a question, the agent's flag only elsewhere, and the question stays`, async t => {
     agents();

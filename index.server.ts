@@ -1148,7 +1148,7 @@ export default function contribute(server: PluginServerContext) {
       return w;
     });
   });
-  handle(rpc.dismissQuestionRpc, async ({ workspaceId, questionId, undo }, context) => { await requireReady(); return engine.dismiss(workspaceId, questionId, !!undo, actorOf(context)); });
+  handle(rpc.dismissQuestionRpc, async ({ workspaceId, questionId, undo, seen }, context) => { await requireReady(); return engine.dismiss(workspaceId, questionId, !!undo, actorOf(context), seen); });
   // dismissing-anything-in-needs-you-sends-the-agent-nothing: one path for every kind; only records change.
   handle(rpc.dismissRpc, async ({ workspaceId, key, agentId, issue, compass: note, undo, seen }, context) => {
     await requireReady();

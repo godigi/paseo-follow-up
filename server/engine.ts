@@ -561,10 +561,10 @@ export class Engine {
    * The developer dismisses a question (or an agent for them), or undoes that. Only the record changes: nothing is
    * queued or sent, so the agent spends no turn on it (dismissing-a-question-sends-the-agent-nothing).
    */
-  async dismiss(workspaceId: string, questionId: string, undo: boolean, actor: Actor = DEVELOPER): Promise<{ workspace: Workspace; question: Question }> {
+  async dismiss(workspaceId: string, questionId: string, undo: boolean, actor: Actor = DEVELOPER, seen?: string): Promise<{ workspace: Workspace; question: Question }> {
     // An outside ask: Remove hides it in Follow-up only, keyed by when it was asked (server/dismiss.ts); nothing is sent.
     if (parseOutsideId(questionId)) {
-      await this.store.mutateWorkspace(workspaceId, w => { if (undo) undoDismissItem(w, `question:${questionId}`, actor); else dismissItem(w, `question:${questionId}`, actor, this.now()); });
+      await this.store.mutateWorkspace(workspaceId, w => { if (undo) undoDismissItem(w, `question:${questionId}`, actor); else dismissItem(w, `question:${questionId}`, actor, this.now(), seen); });
       const workspace = findWorkspace(await this.store.snapshot(), workspaceId);
       const question = outsideQuestions(workspace).find(q => q.id === questionId);
       if (!question) throw new Error(`${questionId} is no longer open.`);

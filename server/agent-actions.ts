@@ -359,14 +359,16 @@ export class AgentActions {
   }
 
   /**
-   * a-stale-remove-or-retry-is-declined, for an agent's plan: a Remove (dismiss_item) or a Retry (queue_action) of an
-   * outside ask or a delivery failure is confirmed against the occurrence its dry run saw, never a newer one.
+   * a-stale-remove-or-retry-is-declined, for an agent's plan: a Remove (dismiss_item, dismiss_question) or a Retry
+   * (queue_action) of an outside ask or a delivery failure is confirmed against the occurrence its dry run saw, never a
+   * newer one.
    */
   private async seeing(tool: string, input: Record<string, unknown>): Promise<Record<string, unknown>> {
-    const remove = tool === "dismiss_item" && !!input.workspaceId && !!input.key && !input.undo;
+    const question = tool === "dismiss_question" && !!input.workspaceId && !!input.questionId && !input.undo;
+    const remove = question || tool === "dismiss_item" && !!input.workspaceId && !!input.key && !input.undo;
     const retry = tool === "queue_action" && input.action === "retry" && !!input.itemId;
     if (!remove && !retry) return input;
-    const key = remove ? String(input.key) : `message:${input.itemId}`;
+    const key = question ? `question:${input.questionId}` : remove ? String(input.key) : `message:${input.itemId}`;
     const state = await this.d.store.snapshot();
     const w = state.workspaces.find(w => remove ? w.id === input.workspaceId : w.undelivered?.some(m => m.id === input.itemId));
     const item = w ? allNeeds(w, this.now()).find(i => i.key === key) : undefined;

@@ -164,7 +164,7 @@ export function NeedsYouList({ workspace: w, theme, compact, actions, now = Date
       // One click merges what the button names (a-click-on-merge-merges); the sheet's confirm only when the scope can't be known.
       case "merge": return mergeControl(item.prKey, { theme, compact, fallback: actions.openPr ? () => actions.openPr!(item.prKey, "merge") : undefined }).button;
       // One click asks the people the row names (a-click-on-add-reviewers-asks); the sheet's picker only when nobody is set.
-      case "reviewers": return reviewerControl(item.prKey, { theme, compact, after: () => actions.after?.(), fallback: actions.openPr ? () => actions.openPr!(item.prKey, "reviewers") : undefined })?.button ?? null;
+      case "reviewers": return reviewerControl(item.prKey, { theme, compact, after: actions.after, fallback: actions.openPr ? () => actions.openPr!(item.prKey, "reviewers") : undefined })?.button ?? null;
     }
   };
   // A second, quieter action after the primary and its PR link, so the link never wraps onto a line of its own.
