@@ -253,6 +253,10 @@ type Answered = Asked & { answer?: { at: string; delivery: { state: string; at: 
 /** The ask, the answer and its delivery attempt: a re-ask, a new answer or another attempt is another occurrence. */
 const answerOccurrence = (q: Answered) => `${q.id}|v2|${q.answer!.delivery.state}|${q.answer!.at}|${q.answer!.delivery.at}|${q.answer!.delivery.messageId ?? ""}|${q.askedAt}`;
 const questionOccurrence = (q: Asked) => isOutsideId(q.id) ? `${q.id}|${q.askedAt}` : q.id;
+/** seenOf, from the question a card draws: an outside ask's occurrence, nothing for Follow-up's own. */
+export const questionSeen = (q: Asked) => isOutsideId(q.id) ? questionOccurrence(q) : undefined;
+/** seenOf, from the question a card draws: its failed delivery, which a Retry or Remove names. */
+export const failedAnswerSeen = (q: Answered) => q.answer?.delivery.state === "failed" ? answerOccurrence(q) : undefined;
 
 /** Everything waiting on the developer, most urgent first. Each item has exactly one action. */
 /** One need as a workspace snooze remembers it: its key plus what it says, so a different hold or blocker is news. */
@@ -539,7 +543,7 @@ export function doneFoldWords(merged: number, closed: number): { show: string; h
   return { show: merged && closed ? `${n} more: ${merged} merged, ${closed} closed` : `${n} more ${what}`, hide: `Hide ${what}`, spoken: `${n} ${what} PR${n === 1 ? "" : "s"}` };
 }
 /** "2 of 6 PRs merged, 3 need you, 1 to fix": counts that say where the work stands. */
-export function headline(w: Workspace, now = Date.now()): HeadlinePart[] {
+export function headline(w: Workspace, now = Date.now(), needs?: number): HeadlinePart[] {
   const bar = stackBar(w);
   const parts: HeadlinePart[] = [];
   const state = summary(w, now);
@@ -551,7 +555,7 @@ export function headline(w: Workspace, now = Date.now()): HeadlinePart[] {
       : [{ text: done("shipped"), tone: "success" }];
   }
   parts.push({ text: bar.total ? prCountText(bar) : "No PRs registered yet" });
-  const need = activeNeeds(w, now).length;
+  const need = needs ?? activeNeeds(w, now).length;
   if (need) parts.push({ text: `${need} need${need === 1 ? "s" : ""} you`, tone: "warning" });
   // A PR whose only open condition waits on a person (a-human-only-outcome-is-a-human-item) isn't the agent's to fix.
   const personOnly = (p: Pr) => !p.snapshot?.conflict && !p.snapshot?.failedChecks?.length && !!w.heldTasks?.some(h => h.held === "person" && h.task.target === p.key);

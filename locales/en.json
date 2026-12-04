@@ -11,7 +11,16 @@
     "laterUntil": "Later until {{time}}",
     "laterStatus": "Later",
     "signedOff": "Signed off",
-    "movedToLater": "Moved to Later"
+    "movedToLater": "Moved to Later",
+    "snoozeFlag": "Snooze agent flag",
+    "snoozeFlagOpen": "Snooze agent flag…",
+    "snoozeFlagShort": "Snooze flag",
+    "snoozeFlagKey": "Snooze agent flag (L)",
+    "snoozeOthers": "Snooze other items",
+    "noLaterForAsks": "No Later: questions stay until you answer or remove them",
+    "noLaterHere": "No Later on this card",
+    "nothingToSnooze": "Nothing moved: this agent has no flag to snooze, and questions stay in Needs you.",
+    "nothingMoved": "Nothing moved: questions stay in Needs you."
   },
   "laterChoices": {
     "hour": "In 1 hour",
@@ -23,7 +32,7 @@
   "commands": {
     "signOffNext": "Follow-up: Sign off & next",
     "signOff": "Follow-up: Sign off",
-    "laterTomorrow": "Follow-up: Later (tomorrow 09:00)"
+    "laterTomorrow": "Follow-up: Snooze agent flag (tomorrow 09:00)"
   },
   "settings": {
     "language": {

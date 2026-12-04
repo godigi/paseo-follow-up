@@ -16,7 +16,7 @@ import type { HomeGroupId } from "../shared/home";
 import { useArranged, useHomeModel, type HomeSources } from "./home-data";
 import { useRowMenu } from "./row-actions";
 import { RenameHost } from "./rename";
-import { resortHome, type Workstream } from "../shared/home";
+import { resortHome, type Workstream, rowFor } from "../shared/home";
 import { listOverseerRow, overseerRowTarget } from "../shared/overseer";
 import type { SearchKey } from "./search-key";
 
@@ -108,7 +108,7 @@ export function inboxSidebarView(sources: HomeSources, openOverseerHome: () => v
         if (overseer && overseerRowTarget(overseer.state) === "chat" && ref) view.navigation.openAgent(ref); else openOverseerHome();
         return;
       }
-      const s = full.byKey.get(key);
+      const s = rowFor(full, key) ?? undefined;
       // An archived hit (as on Home's search): no live row, so its workspace's Follow-up view.
       if (!s && key.startsWith("ws:")) { const workspace = workspaceRef.get(key.slice(3)); if (workspace) view.navigation.openWorkspace(workspace); openView(key.slice(3)); return; }
       const agent = s?.agentId ? agentRef.get(s.agentId) : undefined;

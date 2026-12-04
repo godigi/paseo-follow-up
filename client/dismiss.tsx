@@ -10,7 +10,8 @@ import { focusRing, keyboardFocus, type Theme } from "./kit";
 import { useReducedMotion } from "./motion";
 import { isLight, readable, solidFor, tint, withAlpha } from "./theme";
 import { liveBriefKey, overviewKey, workspaceKey } from "./keys";
-import { hasToastHost, pushToast, runAction } from "./toast-store";
+import { hasToastHost, notice, pushToast, runAction } from "./toast-store";
+import { errorText, isStaleRemoval } from "../shared/errors";
 import type { InboxStore } from "./inbox-store";
 import { confirmRemoval, dropRemoval, hideNow, restoreNow } from "./pending-removals";
 import { ISSUES, type Restore } from "../shared/optimistic-removals";
@@ -55,7 +56,7 @@ const watchArmed = (f: () => void) => { armWatchers.add(f); return () => { armWa
 export function disarmDismiss(): void { setArmed(null); }
 
 /** A workspace's item, an agent's brief, or a raised Linear issue with no workspace (the Morning brief's Q8 item). */
-export type DismissTarget = { workspaceId: string; key: string } | { agentId: string } | { issue: string };
+export type DismissTarget = { workspaceId: string; key: string; /** The occurrence the x showed (seenOf): the worker declines another. */ seen?: string } | { agentId: string } | { issue: string };
 const targetKey = (t: DismissTarget) => "agentId" in t ? `agent:${t.agentId}` : "issue" in t ? `issue:${t.issue}` : `${t.workspaceId}:${t.key}`;
 
 /** The inbox store, bound once by the client entry, so dismissing a brief updates the rows at once. */
@@ -81,7 +82,7 @@ export function useDismiss(after?: () => void): (target: DismissTarget, options?
   // (client/pending-removals.ts), before the request; a refusal brings it back with the reason. Undo is the same in
   // reverse: back on the click, gone again with a note if refused. An agent's ask is the inbox store's own patch.
   const at = (t: DismissTarget): [string, string] | null => "workspaceId" in t ? [t.workspaceId, t.key] : "issue" in t ? [ISSUES, t.issue] : null;
-  const hide = (t: DismissTarget) => { const a = at(t); if (a) hideNow(...a); };
+  const hide = (t: DismissTarget) => { const a = at(t); if (a) hideNow(...a, "seen" in t ? t.seen : undefined); };
   const settled = (t: DismissTarget) => { const a = at(t); if (a) confirmRemoval(...a); };
   const back = (t: DismissTarget) => { const a = at(t); if (a) dropRemoval(...a); };
   const undo = (t: DismissTarget, name: string, restore: Restore) => void runAction({ label: `Undo remove ${name}`, toast,
@@ -92,8 +93,9 @@ export function useDismiss(after?: () => void): (target: DismissTarget, options?
     options.onDismissed?.();
     void runAction({ label: "Remove", toast, run: () => { hide(t); return call(t, false); }, onSuccess: () => { settled(t); refresh(t); }, failure: "Couldn't remove it",
       onError: () => back(t),
-      // Already gone (merged, answered, sent elsewhere): nothing to say, the surface shows what happened.
-      reconcile: () => { settled(t); refresh(t); },
+      // Already gone (merged, answered, sent elsewhere): nothing to say, the surface shows what happened. Changed since
+      // the x was drawn (a-stale-remove-or-retry-is-declined): the newer one comes back, with why in a line.
+      reconcile: e => { if (isStaleRemoval(e)) { back(t); notice(errorText(e), toast); } else settled(t); refresh(t); },
       success: r => {
         const message = removedMessage(r.name, "owner" in r ? r.owner : undefined);
         if (!hasToastHost()) return message;

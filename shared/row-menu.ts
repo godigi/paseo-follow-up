@@ -148,6 +148,11 @@ export type RowMenuInput = {
    * Bring back now while that's set (`snoozedUntil`, the wake label).
    */
   workspaceLater?: { snoozedUntil: string | null } | null;
+  /**
+   * The workspace holds a question or an unsent or failed answer, which no Later moves: each Later says what it does
+   * move (Snooze agent flag, Snooze other items).
+   */
+  mixed?: boolean;
   /** The surface can pre-fill an Overseer ask (Home's omnibox, while the Overseer is on). */
   canAsk?: boolean;
   /**
@@ -171,7 +176,7 @@ const MAX_ANSWERS = 2;
 
 /** The row's menu, in sections: triage, answer, fix, go, copy and tidy. Only what applies to this row is listed. */
 export function rowMenu(input: RowMenuInput): RowMenuSection[] {
-  const { s, flagged, snoozedUntil, w, needs = [], branch, canAsk, workspaceLater, archive, pinnedAt, settings, now = new Date(), t = english } = input;
+  const { s, flagged, snoozedUntil, w, needs = [], branch, canAsk, workspaceLater, mixed, archive, pinnedAt, settings, now = new Date(), t = english } = input;
   const sections: RowMenuSection[] = [];
   const add = (key: string, items: (RowMenuItem | null | false | undefined)[]) => {
     const kept = items.filter((x): x is RowMenuItem => !!x);
@@ -185,13 +190,13 @@ export function rowMenu(input: RowMenuInput): RowMenuSection[] {
 
   // 1. Triage, the moves made many times a day. Later first: it's the one Tom named.
   const triage: (RowMenuItem | null | false)[] = s.agentId && flagged ? [
-    { key: "later", action: "later", label: t("moves.later"), icon: "AlarmClock", ...(snoozedUntil ? { hint: t("moves.laterUntil", { time: snoozedUntil }) } : {}),
+    { key: "later", action: "later", label: t(mixed ? "moves.snoozeFlag" : "moves.later"), icon: "AlarmClock", ...(snoozedUntil ? { hint: t("moves.laterUntil", { time: snoozedUntil }) } : {}),
       children: laterChoices(now, t).map(([id, label]) => ({ key: `later:${id}`, action: "later" as const, label, icon: "Clock", arg: id })) },
     !!snoozedUntil && { key: "bring_back", action: "bring_back", label: "Bring back now", icon: "BellRing" },
     { key: "sign_off", action: "sign_off", label: t("moves.signOff"), icon: "Check" },
   ] : !flagged && workspaceLater && w ? [
     // No agent flag, so nothing to sign off: the workspace's needs themselves are put off.
-    { key: "later_ws", action: "later_ws", label: t("moves.later"), icon: "AlarmClock", ...(workspaceLater.snoozedUntil ? { hint: t("moves.laterUntil", { time: workspaceLater.snoozedUntil }) } : {}),
+    { key: "later_ws", action: "later_ws", label: t(mixed ? "moves.snoozeOthers" : "moves.later"), icon: "AlarmClock", ...(workspaceLater.snoozedUntil ? { hint: t("moves.laterUntil", { time: workspaceLater.snoozedUntil }) } : {}),
       children: laterChoices(now, t).map(([id, label]) => ({ key: `later_ws:${id}`, action: "later_ws" as const, label, icon: "Clock", arg: id })) },
     !!workspaceLater.snoozedUntil && { key: "bring_back_ws", action: "bring_back_ws", label: "Bring back now", icon: "BellRing" },
   ] : [];

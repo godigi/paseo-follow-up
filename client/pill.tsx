@@ -10,7 +10,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useRpc, type PluginButtonContentProps, type PluginButtonIconProps, type PluginButtonRegistration, type PluginClientContext } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { browserStatusRpc } from "../shared/contracts";
-import { activeNeeds, needsYou, type NeedItem } from "../shared/attention";
+import { activeNeeds, isDeveloperAsk, needsYou, type NeedItem } from "../shared/attention";
 import { briefQuestionIds, echoedItems, HEADLINE_ICON, todoLine, HEADLINE_TONE, pillState, todoLabel, withoutBriefQuestions, type PillState } from "../shared/headline";
 import { snoozeUntil, type InboxRow } from "../shared/inbox";
 import { laterChoices } from "../shared/row-menu";
@@ -52,6 +52,15 @@ export function targets(rows: InboxRow[], workspaces: ListWorkspace[], now: numb
   return out;
 }
 
+/**
+ * What the pill and its popover list for a workspace: what counts now, so the title and the popover read the same
+ * needs. With everything in Later, the popover still lists it all (its moves work from there).
+ */
+function pillNeeds(w: ListWorkspace, now: number): NeedItem[] {
+  const active = activeNeeds(w, now);
+  return active.length ? active : needsYou(w, now);
+}
+
 const stateFor = (t: Target | undefined, recent: { agentIds: string[]; at: number; kind?: "sign_off" | "later" | "later_ws" } | null, now: number, done = false): PillState =>
   t ? pillState({ row: t.row, items: t.items, recent, done, now, run: t.workspace?.mainAgentId === t.agentId ? t.workspace.outsideRun : null }) : null;
 
@@ -62,7 +71,7 @@ function useTarget(deps: Deps, agentId: string, workspaceId: string) {
   const now = Date.now();
   const row = deps.inbox.rows().find(r => r.agentId === agentId) ?? null;
   const w = deps.live.get(workspaceId) ?? null;
-  const items = w && w.mainAgentId === agentId ? withoutOwnerItems(needsYou(w, now), w) : [];
+  const items = w && w.mainAgentId === agentId ? withoutOwnerItems(pillNeeds(w, now), w) : [];
   const target: Target = { agentId, workspaceId, row, workspace: w, items };
   return { target, state: stateFor(target, deps.inbox.recent(), now, deps.inbox.doneWindow(agentId)), now };
 }
@@ -173,10 +182,16 @@ export function PillPopover(props: PluginButtonContentProps & { deps: Deps }) {
   const row = target.row;
   const flagged = state?.mode === "flag";
   const running = !!row && ["running", "initializing"].includes(row.status);
-  // The flagged brief's own decision is its ask above; don't repeat it as Q1 in the stepper or the count.
-  const asked = briefQuestionIds(row);
+  // The flagged brief's own decision is its ask above; don't repeat it as Q1 in the stepper or the count. A brief that
+  // doesn't headline (its row is in Later) says nothing, so its questions are the popover's to show.
+  const headlining = flagged ? row : null;
+  const asked = briefQuestionIds(headlining);
   const asking = !!w && allQuestions(w).some(q => questionOpen(q) && !q.outside?.answeredThere && !asked.has(q.id));
-  const items = w ? withoutBriefQuestions(needsYou(w, now), row) : [];
+  const mine = w ? pillNeeds(w, now) : [];
+  const items = withoutBriefQuestions(mine, headlining);
+  // Questions or unsent answers beside the flag (the owner pill's asks too): Later says it moves the flag only.
+  const mixed = !!target.workspace && needsYou(target.workspace, now).some(isDeveloperAsk);
+  const laterWord = tr(mixed ? "moves.snoozeFlag" : "moves.later");
   const done = (work: () => void) => { props.close(); work(); };
   const headline = state && state.mode !== "undo" ? state.headline : null;
   // an-ask-outranks-a-pr-flag: while the workspace has something to act on, the popover leads with it and Sign off
@@ -187,14 +202,14 @@ export function PillPopover(props: PluginButtonContentProps & { deps: Deps }) {
   // say-it-once: a to-do that only repeats the headline keeps its controls, not its title.
   const echoed = flagged ? echoedItems(items, headline, row) : new Set<string>();
   // The count is said once (todoLine): the header's meta when the ask leads, else the section header when items show.
-  const countText = todoLabel(items.length ? items : withoutBriefQuestions(target.items, row));
+  const countText = todoLabel(items.length ? items : withoutBriefQuestions(target.items, headlining));
 
   // 3. The workspace's own items, only when there are some: above Sign off while they are the ask (askFirst), else below it.
   const workspaceSection = w && (asking || items.length > 0) && <View style={{ gap: 8, paddingTop: flagged && !askFirst ? 12 : 0, borderTopWidth: flagged && !askFirst ? 1 : 0, borderTopColor: c.border }}>
     {count.section && <Text style={touch ? t.section : [t.small, { fontWeight: "600" }]}>In this workspace · {todoLabel(items)}</Text>}
     {asking
       ? <QuestionStepper workspace={w} theme={props.theme} compact={touch} bodyMaxHeight={touch ? undefined : 200} onDetails={setQuestion} onAnswered={() => deps.live.refresh()} />
-      : <NeedsYouList workspace={w} theme={props.theme} compact={touch} flush untitled={echoed}
+      : <NeedsYouList workspace={w} theme={props.theme} compact={touch} flush untitled={echoed} only={new Set(mine.map(i => i.key))}
         actions={{ after: () => deps.live.refresh(), openPr: (key, intent) => setSheet({ key, intent }), openQuestion: setQuestion }} />}
     {asking && items.some(i => i.kind !== "question" && !echoed.has(i.key)) && <Text numberOfLines={2} style={t.small}>Also: {items.filter(i => i.kind !== "question" && !echoed.has(i.key)).map(i => i.title).join(" · ")}</Text>}
     {full && <PrSheet workspace={full} prKey={sheet?.key ?? null} intent={sheet?.intent ?? null} theme={props.theme} compact={touch} browserReady={browser.data?.ready ?? false} onClose={() => { setSheet(null); deps.live.refresh(); }} />}
@@ -244,8 +259,8 @@ export function PillPopover(props: PluginButtonContentProps & { deps: Deps }) {
       </View>
       {/* Later's choices wrap onto a second line where they don't fit (nothing-hides-past-the-edge), phones included. */}
       <View testID={MOVE_TEST_IDS.later} style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: touch ? 8 : 6 }}>
-        <Text style={[t.meta, { marginRight: 2 }]}>{tr("moves.later")}</Text>
-        {laterChoices(new Date(), tr).map(([id, title]) => <Chip key={id} testID={`${MOVE_TEST_IDS.later}-${id}`} title={touch && id === "hour" ? tr("laterChoices.hourShort") : title} laterLabel={tr("moves.later")} theme={props.theme} compact={touch} onPress={() => done(() => void deps.inbox.snooze([agentId], snoozeUntil(id, new Date())))} />)}
+        <Text style={[t.meta, { marginRight: 2 }]}>{laterWord}</Text>
+        {laterChoices(new Date(), tr).map(([id, title]) => <Chip key={id} testID={`${MOVE_TEST_IDS.later}-${id}`} title={touch && id === "hour" ? tr("laterChoices.hourShort") : title} laterLabel={laterWord} theme={props.theme} compact={touch} onPress={() => done(() => void deps.inbox.snooze([agentId], snoozeUntil(id, new Date())))} />)}
       </View>
     </View>}
 

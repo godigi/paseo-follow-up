@@ -17,7 +17,7 @@ import { testQueryClient } from "./support/query-client";
 import { Engine, type Gateway, type Runtime } from "../server/engine";
 import { Store } from "../server/store";
 import { dismissItem, dismissedNeeds, undoDismissItem } from "../server/dismiss";
-import { activeNeeds, allNeeds, needsYou, reviewersAskStands, type NeedItem } from "../shared/attention";
+import { activeNeeds, allNeeds, needsYou, reviewersAskStands, type NeedItem, seenOf } from "../shared/attention";
 import { agentActor, DEVELOPER } from "../shared/actor";
 import { briefStep, collapsedLine, outcomeLabel, type Brief } from "../shared/brief";
 import { DISMISSED_ASK_NOTE, newEntry, reduce, sameAsk } from "../shared/inbox";
@@ -199,7 +199,9 @@ test("the row: every kind draws the x top right, and it sends only follow.dismis
     const armed = r.root.findAll(n => typeof n.props.onPress === "function" && n.props.accessibilityLabel === name);
     assert.ok(armed.length > 0, `${k.kind}: armed, Remove is named for the item`);
     await act(async () => { armed[0].props.onPress(); await new Promise(res => setTimeout(res, 20)); });
-    assert.deepEqual(rpcCalls.map(x => [x.name, x.input]), [["follow.dismiss", { workspaceId: "workspace", key: items[0].key }]], `${k.kind}: nothing but the dismiss`);
+    // An outside ask or a delivery failure says which occurrence its x showed (a-stale-remove-or-retry-is-declined).
+    const seen = seenOf(items[0]);
+    assert.deepEqual(rpcCalls.map(x => [x.name, x.input]), [["follow.dismiss", { workspaceId: "workspace", key: items[0].key, ...(seen ? { seen } : {}) }]], `${k.kind}: nothing but the dismiss`);
     assert.equal(moved, 1, `${k.kind}: the surface moves on (Catch up settles the card)`);
     r.unmount();
   }

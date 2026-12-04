@@ -15,6 +15,16 @@ import { BATCH_PREFIXES, RECOVERY_TITLES, LEGACY_HOOK_TEXT_PREFIXES } from "./le
  * "Follow-up answer" can be the developer's click.
  */
 
+/**
+ * Whether a user-role message is Follow-up delivering the developer's answers and nothing they typed beside them: it
+ * starts with an answer, and no part of it forwards their own words.
+ */
+export function isAnswerDelivery(raw: string | null | undefined): boolean {
+  const sender = messageSender(raw ?? "");
+  const text = sender.kind === "developer" ? sender.text.trim() : (raw ?? "").trim();
+  return /^Follow-up answer\b/.test(text) && !FORWARD_PREFIXES.some(p => text.includes(`\n---\n\n${p}`));
+}
+
 export type AgentEvent = "message" | "finished" | "errored" | "permission-required" | "closed";
 export type MessageSender =
   /** Typed by the developer (also Paseo's `kind="user-message"` quoting envelope, which only the human send path makes). */

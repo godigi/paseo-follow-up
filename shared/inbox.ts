@@ -125,7 +125,8 @@ export type InboxEvent =
       done?: boolean }
   | { type: "turn_end"; outcome: "failed"; detail: string }
   | { type: "turn_end"; outcome: "canceled"; guard: "attention" | "waiting" | null; detail: string }
-  | { type: "message"; from: "tom" | "automation" }
+  /** `keepsAsk`: the developer's answer to something else than all the open brief asks: it clears no ask and no Later. */
+  | { type: "message"; from: "tom" | "automation"; keepsAsk?: boolean }
   | { type: "permission"; requestId: string; detail: string }
   | { type: "permission_resolved"; requestId: string }
   | { type: "crash"; detail: string }
@@ -361,7 +362,10 @@ export function reduce(prev: Entry, event: InboxEvent, now: string): Entry {
     case "message":
       // #11 clears everything. #12 automation changes nothing, except that its turn supersedes the last turn's
       // failure or pause (RUN_STATE_REASONS): the agent is running again.
-      if (event.from === "tom") { e.needs = null; e.snooze = null; e.muteTurn = false; e.dismissedAsk = null; e.lastTomMessageAt = now; }
+      // an-unrelated-answer-keeps-an-open-ask (`keepsAsk`): the developer's, so it is noted as theirs, but the flag and
+      // its Later stand as through any other turn.
+      if (event.from === "tom") { e.muteTurn = false; e.dismissedAsk = null; e.lastTomMessageAt = now; }
+      if (event.from === "tom" && !event.keepsAsk) { e.needs = null; e.snooze = null; }
       else { e.needs = withoutRunState(e.needs); if (!e.needs) e.snooze = null; }
       break;
     case "permission": flag("permission", event.detail, `permission:${event.requestId}`); break; // #4

@@ -197,13 +197,16 @@ export function createInboxStore(client: PluginClientContext) {
       for (const id of agentIds) inflight.add(id);
       try { await signOffNow(agentIds, options); } finally { for (const id of agentIds) inflight.delete(id); }
     },
-    async snooze(requested: string[], until: string) {
+    /** Later on agents' flags. Resolves how many flags moved: undefined when the click was a duplicate and did nothing. */
+    async snooze(requested: string[], until: string): Promise<number | undefined> {
       const agentIds = requested.filter(id => !inflight.has(id));
       if (!agentIds.length) return;
+      let moved = 0;
       for (const id of agentIds) inflight.add(id);
       try {
         // Only flagged rows take a Later (the daemon ignores the rest), so only they get an Undo.
         const flagged = (data?.rows ?? []).filter(r => agentIds.includes(r.agentId) && r.needs);
+        moved = flagged.length;
         const prev = Object.fromEntries(flagged.map(r => [r.agentId, r.snooze]));
         patch(agentIds, r => ({ ...r, snooze: { until, at: new Date().toISOString() } }));
         if (flagged.length) recent = { kind: "later", agentIds: flagged.map(r => r.agentId), label: labelOf(flagged.map(r => r.agentId)), at: Date.now(), batch: false, until, prev };
@@ -211,6 +214,7 @@ export function createInboxStore(client: PluginClientContext) {
         await act({ action: "snooze", agentIds, until });
       } finally { for (const id of agentIds) inflight.delete(id); }
       refresh();
+      return moved;
     },
     /** Bring back now: the rows leave Later for Needs you at once; the daemon confirms on the next read. */
     async unsnooze(requested: string[]) {

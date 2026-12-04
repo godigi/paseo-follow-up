@@ -9,7 +9,7 @@
  * on the click, and a refused Undo hides it again. Home's "Nobody's on it" rows, which have no workspace, use the same
  * entries under `ISSUES` (withPendingIssues).
  */
-import { allNeeds, dismissPrint, type NeedItem } from "./attention";
+import { allNeeds, dismissPrint, isDismissedItem, seenOf, type NeedItem } from "./attention";
 import { DISMISS_REASON } from "./questions";
 import type { Workspace } from "./model";
 
@@ -19,7 +19,7 @@ import type { Workspace } from "./model";
  * even when the client's copy no longer lists it. A restore settles only after the server confirms it, so a copy sent
  * before the Undo never takes it away again.
  */
-export type PendingRemoval = { at: number; confirmed?: boolean; restore?: Restore };
+export type PendingRemoval = { at: number; confirmed?: boolean; restore?: Restore; /** The occurrence the Remove showed (seenOf): it hides that one and no later one. */ seen?: string };
 export type ShownCard = NonNullable<Workspace["shownCards"]>[number];
 /** What an Undo needs to draw the item again: a card's summary and place, or a "Nobody's on it" row and its place. */
 export type Restore = { card?: ShownCard; need?: { key: string }; index?: number };
@@ -80,12 +80,14 @@ export function withPendingRemovals<T extends W>(w: T, pending: Pending, now = D
   if (rest.length) {
     let items: NeedItem[] = [];
     try { items = allNeeds(out as unknown as Workspace, now); } catch { items = []; }
-    const add = items.filter(i => rest.includes(i.key)).map(i => ({ key: i.key, print: safePrint(i, out), title: i.title.slice(0, 400), at, by: "developer" }));
+    const add = items.filter(i => rest.includes(i.key) && shownThen(i, pending[`${w.id}/${i.key}`])).map(i => ({ key: i.key, print: safePrint(i, out), title: i.title.slice(0, 400), at, by: "developer" }));
     if (add.length) out = { ...out, dismissed: [...(out.dismissed ?? []).filter(d => !add.some(a => a.key === d.key)), ...add] };
   }
   return out;
 }
 function safePrint(i: NeedItem, w: W): string { try { return dismissPrint(i, w as unknown as Workspace); } catch { return ""; } }
+/** The item is the occurrence the Remove showed, or the Remove named none (a-stale-remove-or-retry-is-declined). */
+const shownThen = (i: NeedItem, p: PendingRemoval | undefined) => p?.seen === undefined || seenOf(i) === p.seen;
 
 /**
  * Entries the server's copy has settled: the card isn't shown there, the question isn't open, the item isn't in Needs
@@ -99,8 +101,7 @@ export function settledRemovals(w: W, pending: Pending, now = Date.now()): strin
     if (live) return live;
     try {
       const all = allNeeds(w as unknown as Workspace, now);
-      const dismissed = new Map((w.dismissed ?? []).map(d => [d.key, d.print]));
-      live = new Set(all.filter(i => dismissed.get(i.key) !== safePrint(i, w)).map(i => i.key));
+      live = new Set(all.filter(i => !isDismissedItem(w as unknown as Workspace, i) && shownThen(i, pending[`${w.id}/${i.key}`])).map(i => i.key));
     } catch { live = new Set(); }
     return live;
   };

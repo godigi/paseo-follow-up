@@ -16,7 +16,7 @@ import { ImageField, useImageAttachments } from "./image-attach";
 import type { Workspace } from "../shared/model";
 import type { ListQuestion, ListWorkspace } from "../shared/list";
 import { OTHER, OTHER_LABEL, closedLine, isDismissed, answerDraft, answerHeading, answerLabel, answerStatus, answerHasActions, resendTitle, isOpen, isOther, isDoneOnly, questionState, TASK_DONE, type Question } from "../shared/questions";
-import { ago } from "../shared/attention";
+import { ago, failedAnswerSeen, questionSeen } from "../shared/attention";
 import { RETRYING_DETAIL, deliveryStatus, receiptNote } from "../shared/queue";
 import { mootNote, sentence } from "../shared/errors";
 import { type ActivityTone } from "../shared/activity";
@@ -207,7 +207,8 @@ function QuestionBodyBody({ workspace: w, question: q, theme, compact, now = Dat
   const run = useMutation({
     mutationFn: async (action: "send" | "copy" | "resend") => {
       if (action === "copy") await copyText(answerTextOf(q, q.answer?.choice ?? answer!, q.answer?.words ?? sentWords) ?? "");
-      return answerRpc({ workspaceId: w.id, questionId: q.id, choice: q.answer?.choice ?? answer!, words: q.answer?.words ?? sentWords, action });
+      // A Retry of a failed delivery names the attempt this card shows (a-stale-remove-or-retry-is-declined).
+      return answerRpc({ workspaceId: w.id, questionId: q.id, choice: q.answer?.choice ?? answer!, words: q.answer?.words ?? sentWords, action, ...(action === "resend" ? { seen: failedAnswerSeen(q) } : {}) });
     },
     onSuccess: (result, action) => {
       const d = result.question.answer?.delivery;
@@ -281,7 +282,7 @@ function QuestionBodyBody({ workspace: w, question: q, theme, compact, now = Dat
    * leaves Needs you; nothing goes to the agent. Undo in the toast reopens it. The card moves on as after an answer.
    */
   const dismissAny = useDismiss();
-  const dismissX = open && dismissAt !== "host" ? <QuestionDismissX workspaceId={w.id} questionId={q.id} theme={theme} compact={compact} disabled={run.isPending} onDismissed={() => { onClose?.(); onAnswered?.(); }} dismiss={dismissAny} /> : null;
+  const dismissX = open && dismissAt !== "host" ? <QuestionDismissX workspaceId={w.id} question={q} theme={theme} compact={compact} disabled={run.isPending} onDismissed={() => { onClose?.(); onAnswered?.(); }} dismiss={dismissAny} /> : null;
   // The footer's Send calls the latest quick through a ref, so it never sends a stale choice or words.
   // On an action card the form's Send is Done (one-done-button), wherever it is pressed from.
   const quickRef = useRef(quick); quickRef.current = doneOnly ? (action: "send" | "copy" | "chat") => action === "send" ? done() : quick(action) : quick;
@@ -423,8 +424,10 @@ function QuestionBodyBody({ workspace: w, question: q, theme, compact, now = Dat
 }
 
 /** A question's x: closes it as dismissed (follow.dismiss with "question:Qn"), sends the agent nothing, Undo in the toast. */
-export function QuestionDismissX({ workspaceId, questionId, theme, compact, disabled, onDismissed, dismiss }: { workspaceId: string; questionId: string; theme: Theme; compact: boolean; disabled?: boolean; onDismissed?: () => void; dismiss: ReturnType<typeof useDismiss> }) {
-  return <DismissX theme={theme} compact={compact} label={`Remove ${questionId}`} disabled={disabled} onPress={() => dismiss({ workspaceId, key: `question:${questionId}` }, { onDismissed })} />;
+export function QuestionDismissX({ workspaceId, question: q, theme, compact, disabled, onDismissed, dismiss }: { workspaceId: string; question: Pick<Question, "id" | "askedAt">; theme: Theme; compact: boolean; disabled?: boolean; onDismissed?: () => void; dismiss: ReturnType<typeof useDismiss> }) {
+  // An outside run's ask is named with when it was asked, so a Remove never takes a later ask under the same id.
+  const seen = questionSeen(q);
+  return <DismissX theme={theme} compact={compact} label={`Remove ${q.id}`} disabled={disabled} onPress={() => dismiss({ workspaceId, key: `question:${q.id}`, ...(seen ? { seen } : {}) }, { onDismissed })} />;
 }
 
 /** The question dialog: a sheet on phones, a dialog on desktop. */
@@ -466,7 +469,7 @@ export function QuestionStepper({ workspace: w, theme, compact, openAgent, onAns
         <Text accessibilityLabel={`Question ${at + 1} of ${open.length}`} style={[t.small, { marginLeft: 4 }]}>{at + 1} of {open.length}</Text>
         {arrow("ChevronLeft", "Previous question", -1)}{arrow("ChevronRight", "Next question", 1)}
       </>}
-      <QuestionDismissX workspaceId={w.id} questionId={q.id} theme={theme} compact={compact} onDismissed={onAnswered} dismiss={dismiss} />
+      <QuestionDismissX workspaceId={w.id} question={q} theme={theme} compact={compact} onDismissed={onAnswered} dismiss={dismiss} />
     </View>
     <QuestionBody key={q.id} workspace={w} question={q} theme={theme} compact={compact} dense bodyMaxHeight={bodyMaxHeight} openAgent={openAgent} onAnswered={onAnswered} onDetails={onDetails ? () => onDetails(q.id) : undefined} dismissAt="host" />
   </View>;

@@ -401,6 +401,10 @@ export default function contribute(server: PluginServerContext) {
         return prStates((await store.snapshot()).workspaces.find(w => w.enable_tracking && !w.archived && (w.mainAgentId === agentId || w.prs.some(p => p.registeredAgentId === agentId))));
       },
       async workspaceId(agentId) { return (await trackedMain(agentId))?.id ?? null; },
+      async openAsk(brief) {
+        const w = (await store.snapshot()).workspaces.find(w => w.id === brief.workspaceId);
+        return brief.questionIds.some(id => { const q = w?.questions.find(q => q.id === id); return !q || !q.answer && !q.closed; });
+      },
       // Decisions stored as questions follow the brief: a picked option is the developer's answer; a brief the agent
       // moved past closes its still-open questions so the panel doesn't keep stale ones.
       async settled(agentId, brief) {

@@ -16,9 +16,9 @@ const listeners = new Set<() => void>();
 const commit = (next: Record<string, PendingRemoval>) => { entries = next; for (const l of listeners) l(); };
 export const removalStoreKey = (workspaceId: string, what: string) => `${workspaceId}/${what}`;
 
-/** Hide it now, before the request: the click's frame draws without it. */
-export function hideNow(workspaceId: string, what: string): void {
-  commit({ ...entries, [removalStoreKey(workspaceId, what)]: { at: Date.now() } });
+/** Hide it now, before the request: the click's frame draws without it. `seen`: only the occurrence that was removed. */
+export function hideNow(workspaceId: string, what: string, seen?: string): void {
+  commit({ ...entries, [removalStoreKey(workspaceId, what)]: { at: Date.now(), ...(seen === undefined ? {} : { seen }) } });
 }
 /** Undo: show it again now, before the request (`restore` draws it if the client's copy no longer has it). */
 export function restoreNow(workspaceId: string, what: string, restore: Restore = {}): void {

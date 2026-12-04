@@ -3,18 +3,21 @@ import { usePaseo, useRpc } from "@getpaseo/plugin/client";
 import { copyText, useToast } from "@getpaseo/plugin/client/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { controlRpc, sendRpc, setFollowSettingsRpc, workspaceAboutRpc } from "../shared/contracts";
-import { needsYou, workspaceSnoozed } from "../shared/attention";
+import { isDeveloperAsk, laterNeeds, needsYou } from "../shared/attention";
 import { snoozeUntil, wakeLabel } from "../shared/inbox";
 import { rowMenu, type LaterChoice, type RowMenuItem } from "../shared/row-menu";
-import type { Workstream } from "../shared/home";
+import { flagAgentOf, rowNeeds, type Workstream } from "../shared/home";
 import { aboutKey } from "./about";
 import { openRename } from "./rename";
 import { openReportSheet } from "./report-issue";
-import { bindToast, pushToast, runAction } from "./toast-store";
+import { bindToast, notice, pushToast, runAction } from "./toast-store";
 import { confirmRemoval, dropRemoval, hideNow, restoreNow } from "./pending-removals";
 import { cardRemoval, type ShownCard } from "../shared/optimistic-removals";
 import type { HomeSources } from "./home-data";
 import { textNow } from "./i18n";
+
+/** Whether the workspace took a snooze: one that found only questions left moves nothing, and has no Undo. */
+const took = (reply: { snooze?: { at: string } | null }, before: { at: string } | null) => !!reply.snooze && reply.snooze.at !== before?.at;
 
 /** What the surface showing the menu does for the moves that leave the list (open, answer, ask). */
 export type RowMenuHost = {
@@ -54,15 +57,20 @@ export function useRowMenu(host: RowMenuHost) {
     const deps = () => current.current;
     const build = (s: Workstream) => {
       const { sources: { inbox, live, paseo }, prefillAsk, overseerOn } = deps().host;
-      const row = s.agentId ? inbox.rows().find(r => r.agentId === s.agentId) ?? null : null;
+      // A row added beside a workspace's other rows has no agent's flag: no Later or Sign off of one.
+      const agentId = flagAgentOf(s);
+      const row = agentId ? inbox.rows().find(r => r.agentId === agentId) ?? null : null;
       const w = s.workspaceId ? live.get(s.workspaceId) ?? null : null;
-      const needs = w ? needsYou(w) : [];
-      // A workspace-only Needs-you row: Home's own row for the workspace, with needs and no agent flag behind it.
-      const wsOnly = !!w && s.key === `ws:${w.id}` && needs.length > 0 && !row?.needs;
-      const wsSnooze = wsOnly && w!.snooze && workspaceSnoozed(w!, needs, Date.now()) ? w!.snooze : null;
+      const all = w ? needsYou(w) : [];
+      const needs = rowNeeds(all, s);
+      const mixed = all.some(isDeveloperAsk);
+      // A workspace's own row (or the one holding what its Later put off), with something Later can move and no agent
+      // flag behind it. A row of asks alone offers no Later (no-snooze-hides-a-question).
+      const wsOnly = !!w && s.purpose !== "asks" && (s.key === `ws:${w.id}` || s.key === `ws:${w.id}:later`) && all.some(i => !isDeveloperAsk(i)) && !row?.needs;
+      const wsSnooze = wsOnly && w!.snooze && laterNeeds(w!, all, Date.now()).length ? w!.snooze : null;
       const workspaceLater = wsOnly ? { snoozedUntil: wsSnooze ? wakeLabel({ until: wsSnooze.until, at: wsSnooze.at }, Date.now()) || null : null } : null;
       const listed = s.workspaceId ? paseo.get(s.workspaceId) : undefined;
-      return rowMenu({ t: textNow(), s, workspaceLater, flagged: !!row?.needs, snoozedUntil: row?.needs && row.snooze ? wakeLabel(row.snooze, Date.now()) || null : null, w, needs, branch: listed?.branch ?? null, canAsk: !!prefillAsk && overseerOn,
+      return rowMenu({ t: textNow(), s, workspaceLater, mixed, flagged: !!row?.needs, snoozedUntil: row?.needs && row.snooze ? wakeLabel(row.snooze, Date.now()) || null : null, w, needs, branch: listed?.branch ?? null, canAsk: !!prefillAsk && overseerOn,
         archive: deps().archiveWorkspace ? listed?.archive ?? null : null, settings: !!deps().host.openSettings, ...(deps().setPinned && listed && "pinnedAt" in listed ? { pinnedAt: listed.pinnedAt ?? null } : {}) });
     };
     const pick = (s: Workstream, item: RowMenuItem): Promise<boolean> => {
@@ -80,8 +88,14 @@ export function useRowMenu(host: RowMenuHost) {
           const prev = w0(workspaceId)?.snooze ?? null;
           const until = snoozeUntil(arg as LaterChoice, new Date());
           return runAction({ label: textNow()("moves.later"), run: async () => {
-            await control({ workspaceId, snooze: { until } }); after();
-            inbox.noteLater(s.title, until, async () => { await control({ workspaceId, snooze: prev && Date.parse(prev.until) > Date.now() || prev?.until === "next-event" ? { until: prev.until } : null }); after(); }, s.key);
+            const moved = took(await control({ workspaceId, snooze: { until } }), prev); after();
+            if (!moved) { notice(textNow()("moves.nothingMoved")); return; }
+            inbox.noteLater(s.title, until, async () => {
+              const back = prev && (prev.until === "next-event" || Date.parse(prev.until) > Date.now()) ? prev.until : null;
+              const now = w0(workspaceId)?.snooze ?? null;
+              if (!back || !took(await control({ workspaceId, snooze: { until: back } }), now)) await control({ workspaceId, snooze: null });
+              after();
+            }, s.key);
           }, success: null }, `later_ws:${workspaceId}`);
         }
         case "bring_back_ws": return runAction({ label: "Bring back now", run: async () => { await control({ workspaceId, snooze: null }); after(); }, success: "Back in Needs you" }, `bring_back_ws:${workspaceId}`);
