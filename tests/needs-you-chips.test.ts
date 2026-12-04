@@ -214,3 +214,20 @@ test("the new view's index: a Needs-you question row offers Home's chips, one ro
   assert.deepEqual(chips[2], home, "the same chips Home's row offers for that question");
   assert.equal(needsCount(needsYou(w, clock), { permissions: 1, brief: true }), entries.length, "chips add no row and no count");
 });
+
+test("fit: a short label with a wide glyph shows whole (\"4%\" read \"4..\")", () => {
+  // 2026-12-04 render: Q3's options "4%" and "6%" drew as "A 4.." and "B 6.." at 1440 and on a phone. Two characters at the
+  // average glyph width (0.64 em) leave 1.28 em; "4%" needs about 1.6 em ("%" alone is about 0.9 em).
+  const pct = rowChips({ key: "question", agentId: null, workspaceId: "w", questions: [{ ...q("Q3", "ABC", "A"), options: ["4%", "6%", "Learn it from a week of data first"].map((label, i) => ({ letter: "ABC"[i], label })) }] })!.chips;
+  for (const size of [12, 13]) {
+    const charPx = size * 0.64;
+    const o: FitOpts = { charPx, chrome: 35, recChrome: 35 + 5 + size - 1, gap: 8, maxLabel: 24 * charPx, floorChars: 24, readPx: 18 + size + 5 + 4 * charPx, readMorePx: 3.5 * charPx, lines: 2 };
+    for (const w of [240, 300, 340, 480]) {
+      for (const { chip, max } of fitChips(pct, w, o)) {
+        if (chip.kind !== "pick" || chip.label.length > 2) continue;
+        const room = max! - (chip.recommended ? o.recChrome : o.chrome);
+        assert.ok(room >= 1.6 * size, `${chip.label} at ${w} px, ${size} px type: ${room} px of label`);
+      }
+    }
+  }
+});

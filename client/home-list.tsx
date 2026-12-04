@@ -3,7 +3,7 @@ import { NEW_NAME } from "../shared/new-name";
 import { Platform, View, type FlatList as NativeFlatList } from "react-native";
 import { Pressable, Text } from "./text";
 import { Icon, FlatList } from "@getpaseo/plugin/client/ui";
-import { drawnRow, type Badge, type HomeGroupId, type HomeModel, type Workstream, blocksOn, hiddenChips, lineBasis, lineFloor, lineFloorCss, markFloorCss, titleMaxCss, lineWidth, rowReserve, titleFloor, prChipSpoken, railChips, railKeeps, runningMark } from "../shared/home";
+import { drawnRow, type Badge, type HomeGroupId, type HomeModel, type Workstream, blocksOn, hiddenChips, lineBasis, LINE_SHOWS, lineFloor, lineFloorCss, markFloorCss, titleMaxCss, lineWidth, rowReserve, titleFloor, prChipSpoken, prLabelText, railChips, railKeeps, runningMark } from "../shared/home";
 import { ASK_KEY, excerpt, FIELD_LABEL, type OmniboxItem, type Range, type RowHit, type SearchHit, sameHit } from "../shared/search";
 import { AskRow, PriorityLine } from "./home-chrome";
 import { age, wakeLabel, wakeShort } from "../shared/inbox";
@@ -347,7 +347,7 @@ export function PrChipView({ s, c }: { s: Workstream; c: Colors }) {
   const checks = s.pr.checks;
   return <View testID="follow-up-row-chip" role="img" aria-label={prChipSpoken(s.pr)} style={{ flexShrink: 0, flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 6, height: 20, borderRadius: 4, borderWidth: 1, borderColor: c.border }}>
     <Icon name="GitPullRequest" size={11} color={toneColor(c, s.pr.tone)} />
-    <Text numberOfLines={1} style={{ flexShrink: 0, color: c.foreground, fontSize: 11, lineHeight: 14, fontVariant: ["tabular-nums"] }}>{s.pr.label}</Text>
+    <Text numberOfLines={1} style={{ flexShrink: 0, color: c.foreground, fontSize: 11, lineHeight: 14, fontVariant: ["tabular-nums"] }}>{prLabelText(s.pr.label)}</Text>
     {checks && <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: checks.tone === "muted" ? c.foregroundMuted : badgeColor({ text: "", tone: checks.tone }, c), fontSize: 11, lineHeight: 14 }}>{checks.text}</Text>}
   </View>;
 }
@@ -356,7 +356,7 @@ export function PrChipView({ s, c }: { s: Workstream; c: Colors }) {
 export function PrSummaryText({ s, c, lead = "" }: { s: Workstream; c: Colors; lead?: string }) {
   if (!s.pr) return null;
   const checks = s.pr.checks;
-  return <Text>{lead}<Text style={{ color: c.foreground }}>{s.pr.label.replace(/\+(\d)/, " +$1")}</Text>
+  return <Text>{lead}<Text style={{ color: c.foreground }}>{prLabelText(s.pr.label)}</Text>
     {checks && <Text style={{ color: checks.tone === "muted" ? c.foregroundMuted : badgeColor({ text: "", tone: checks.tone }, c) }}>{` ${checks.text}`}</Text>}</Text>;
 }
 
@@ -564,9 +564,15 @@ const Row = memo(function Row({ s: raw, theme, dense, touch, selected, onSelect,
           from the line, which shrinks first, down to LINE_FLOOR; below that the first chip drops into "+N" too. With
           room the line grows, never past its own text: the rest goes to the rail (flexGrow 1), so a chip never drops
           beside blank line; spare room goes to the line first (flexGrow 1000). */}
-      <Text numberOfLines={1} style={{ flexGrow: 1000, flexShrink: 100000, flexBasis: lineBasis(lineText(s, hit)), maxWidth: lineWidth(lineText(s, hit)), minWidth: Platform.OS === "web" ? lineFloorCss(lineText(s, hit), rowReserve({ title: titleText, word: !via && s.group === "needs" ? s.word : null, mark: via ? null : runningMark(s), rail: railChips(rail).length > 0, sendNow: !!sendNow })) as unknown as number : lineFloor(lineText(s, hit)), color: c.foregroundMuted, fontSize: 12, marginLeft: !via && s.word && s.group === "needs" ? -10 : 0 }}>
-        {via ?? <>{s.word && s.group === "needs" && s.line ? "\u00a0· " : ""}{line}</>}
-      </Text>
+      {/* Squeezed below LINE_SHOWS, the line shows nothing rather than a lone "·" or "· …": its words sit after a
+          zero-width spacer in a one-line-high wrapping box, so they wrap onto the hidden second line instead. */}
+      <View testID="follow-up-row-line" style={{ flexGrow: 1000, flexShrink: 100000, flexBasis: lineBasis(lineText(s, hit)), maxWidth: lineWidth(lineText(s, hit)), minWidth: Platform.OS === "web" ? lineFloorCss(lineText(s, hit), rowReserve({ title: titleText, word: !via && s.group === "needs" ? s.word : null, mark: via ? null : runningMark(s), rail: railChips(rail).length > 0, sendNow: !!sendNow })) as unknown as number : lineFloor(lineText(s, hit)), marginLeft: !via && s.word && s.group === "needs" ? -10 : 0,
+        flexDirection: "row", flexWrap: "wrap", alignContent: "flex-start", height: 16, overflow: "hidden" }}>
+        <View style={{ width: 0, height: 16 }} />
+        <Text numberOfLines={1} style={{ flexGrow: 1, flexShrink: 1, flexBasis: LINE_SHOWS, minWidth: LINE_SHOWS, lineHeight: 16, color: c.foregroundMuted, fontSize: 12 }}>
+          {via ?? <>{s.word && s.group === "needs" && s.line ? "\u00a0· " : ""}{line}</>}
+        </Text>
+      </View>
       {!via && <RunningMark s={s} c={c} size={12} lineHeight={16} tight reserve={rowReserve({ title: titleText, word: s.group === "needs" ? s.word : null, mark: null, rail: railChips(rail).length > 0, sendNow: !!sendNow })} />}
       <ChipRail s={rail} c={c} dim={older} />
       {sendNow}
@@ -592,11 +598,13 @@ function RunningMark({ s, c, size, lineHeight, tight = false, reserve = 0 }: { s
   // Wide rows: the mark stays whole while the row has its `reserve`; in a list too narrow for the word, the mark and
   // "+N" (320 px) its words give way, down to its spinner ("· ◌"; the row's label still says "N running"), so nothing
   // runs onto the time (invariant 34). Off the web the mark never shrinks.
+  // Its words show whole or not at all ("· ◌ 1." read as a typo): they wrap onto a hidden second line, never cut.
   const web = tight && Platform.OS === "web";
-  return <View style={{ flexShrink: web ? 1 : 0, minWidth: web ? markFloorCss(text, size, reserve) as unknown as number : undefined, flexDirection: "row", alignItems: "center", gap: 4, height: lineHeight, marginLeft: tight ? -6 : 0 }}>
+  return <View style={{ flexShrink: web ? 1 : 0, minWidth: web ? markFloorCss(text, size, reserve) as unknown as number : undefined, flexDirection: "row", alignItems: "center", gap: 4, height: lineHeight, marginLeft: tight ? -6 : 0,
+    ...(web ? { flexWrap: "wrap" as const, alignContent: "flex-start" as const, overflow: "hidden" as const } : {}) }}>
     <Text style={{ flexShrink: 0, color: c.foregroundMuted, fontSize: size, lineHeight }}>{"\u00a0·"}</Text>
     <Spinner color={runningColor(c)} size={size - 1} label="Working" />
-    <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: c.foregroundMuted, fontSize: size, lineHeight, fontVariant: ["tabular-nums"] }}>{text}</Text>
+    <Text testID="follow-up-row-running-text" numberOfLines={1} style={{ flexShrink: web ? 0 : 1, minWidth: 0, color: c.foregroundMuted, fontSize: size, lineHeight, fontVariant: ["tabular-nums"] }}>{text}</Text>
   </View>;
 }
 
@@ -612,7 +620,7 @@ function MetaLine({ s, d, c, touch, dim }: { s: Workstream; d: RowDetail; c: Col
   if (d.project) parts.push(<View key="p" style={{ flexDirection: "row", alignItems: "center", gap: 3, flexShrink: 1, minWidth: 0 }}><Icon name="Folder" size={glyph} color={c.foregroundMuted} /><Text numberOfLines={1} style={{ flexShrink: 1, color: c.foregroundMuted, fontSize: size }}>{d.project}</Text></View>);
   if (d.pr && s.pr) parts.push(<View key="r" style={{ flexDirection: "row", alignItems: "center", gap: 3, flexShrink: 0 }}>
     <Icon name="GitPullRequest" size={glyph} color={toneColor(c, s.pr.tone)} />
-    <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: size, fontVariant: ["tabular-nums"] }}>{s.pr.label}</Text>
+    <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: size, fontVariant: ["tabular-nums"] }}>{prLabelText(s.pr.label)}</Text>
     {checks && <Text numberOfLines={1} style={{ color: checks.tone === "muted" ? c.foregroundMuted : badgeColor({ text: "", tone: checks.tone }, c), fontSize: size }}>{checks.text}</Text>}
   </View>);
   for (const l of d.labels) parts.push(<View key={`l:${l}`} style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 1, minWidth: 0 }}><View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: c.foregroundMuted }} /><Text numberOfLines={1} style={{ flexShrink: 1, color: c.foregroundMuted, fontSize: size }}>{l}</Text></View>);

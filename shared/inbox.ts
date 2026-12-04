@@ -698,9 +698,13 @@ export function nextAfter(rows: InboxRow[], currentAgentId: string | null, now: 
   return sectionRows(rows, "needs", now).find(r => r.agentId !== currentAgentId && flagFate(r, now, !!r.workspaceId && archived.has(r.workspaceId)) === "show") ?? null;
 }
 
-/** Title for a row: "Workspace › Agent" only when the workspace has more than one root agent. */
+/**
+ * Title for a row: "Workspace › Agent" only when the workspace has more than one root agent, and only when the agent's
+ * name says something the workspace's doesn't ("Retry failed card payments › Retry failed card payments" said it twice).
+ */
 export function rowTitle(row: Pick<InboxRow, "title" | "workspaceTitle" | "multiRoot">): { primary: string; agent: string | null } {
-  if (row.multiRoot && row.workspaceTitle) return { primary: row.workspaceTitle, agent: row.title };
+  const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+  if (row.multiRoot && row.workspaceTitle) return { primary: row.workspaceTitle, agent: same(row.title, row.workspaceTitle) ? null : row.title };
   return { primary: row.workspaceTitle || row.title, agent: null };
 }
 

@@ -82,13 +82,18 @@ export function rowChips(i: Input): RowChips | null {
  */
 export type FitOpts = { charPx: number; chrome: number; recChrome: number; gap: number; maxLabel: number; floorChars: number; readPx: number; readMorePx: number; /** Lines the chips may wrap onto when every option then fits whole (2 on every surface). */ lines?: number };
 type Pick = Extract<RowChip, { kind: "pick" }>;
+/**
+ * A label's width at the average glyph (charPx), plus what wide glyphs ("%", "@", "M", "W", about 0.9 em) add: the
+ * average alone suits long labels, but a short one with a "%" ran past it ("4%" drew as "4..").
+ */
+export const labelPx = (label: string, charPx: number): number => (label.length + 0.6 * (label.match(/[%@MW]/g)?.length ?? 0)) * charPx;
 /** Each chip with its max width; brk marks the first chip of a wrapped second line. */
 export function fitChips(chips: readonly RowChip[], width: number, o: FitOpts): { chip: RowChip; max: number | null; brk?: boolean }[] {
   const picks = chips.filter((c): c is Pick => c.kind === "pick");
   const hasRead = chips.some(c => c.kind === "read");
   if (!picks.length) return chips.map(chip => ({ chip, max: null }));
   const chromeOf = (p: Pick) => p.recommended ? o.recChrome : o.chrome;
-  const natural = (p: Pick) => chromeOf(p) + Math.min(o.maxLabel, p.label.length * o.charPx);
+  const natural = (p: Pick) => chromeOf(p) + Math.min(o.maxLabel, labelPx(p.label, o.charPx));
   const floor = (p: Pick) => Math.min(natural(p), chromeOf(p) + o.floorChars * o.charPx);
   const rec = picks.find(p => p.recommended) ?? null;
   const rest = picks.filter(p => p !== rec);
@@ -97,7 +102,7 @@ export function fitChips(chips: readonly RowChip[], width: number, o: FitOpts): 
   // whole, so a phone or sidebar row with two short options offers both instead of the recommended one alone.
   if ((o.lines ?? 1) > 1) {
     // Whole labels here, past the one-line cap: wrapping is only worth a second line when nothing on it is cut.
-    const whole = (p: Pick) => chromeOf(p) + p.label.length * o.charPx;
+    const whole = (p: Pick) => chromeOf(p) + labelPx(p.label, o.charPx);
     if (picks.every(p => whole(p) <= width)) {
     const items = [...picks.map(p => ({ chip: p as RowChip, w: whole(p) })), ...(hasRead ? [{ chip: { kind: "read", hidden: 0 } as RowChip, w: o.readPx }] : [])];
     const brk: boolean[] = []; let lines = 1, x = 0;
@@ -132,7 +137,7 @@ export function fitChips(chips: readonly RowChip[], width: number, o: FitOpts): 
   for (const p of [...(rec && shown.includes(rec) ? [rec] : []), ...shown.filter(p => p !== rec)]) {
     const add = Math.max(0, Math.min(natural(p) - max.get(p)!, spare)); max.set(p, max.get(p)! + add); spare -= add;
   }
-  const out: { chip: RowChip; max: number | null }[] = shown.map(p => ({ chip: p, max: Math.floor(max.get(p)!) }));
+  const out: { chip: RowChip; max: number | null }[] = shown.map(p => ({ chip: p, max: Math.ceil(max.get(p)!) }));
   if (hasRead) out.push({ chip: { kind: "read", hidden: picks.length - shown.length }, max: null });
   return out;
 }

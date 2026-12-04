@@ -1,9 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildHome, briefPane, followUpLog, lastWorkdayEnd, nextNeeds, paneButtons, quietFolds, tailSteps, type PaseoWorkspaceLite } from "../shared/home";
+import { buildHome, briefPane, prLabelText, followUpLog, lastWorkdayEnd, nextNeeds, paneButtons, quietFolds, tailSteps, type PaseoWorkspaceLite } from "../shared/home";
 import type { InboxRow, Reason } from "../shared/inbox";
 import type { Batch, Workspace } from "../shared/model";
 import { pr, snapshot, workspace } from "./fixtures";
+import { readFileSync } from "node:fs";
 
 const NOW = Date.parse("2026-11-09T09:50:00.000Z"); // a Monday
 const at = (minutesAgo: number) => new Date(NOW - minutesAgo * 60_000).toISOString();
@@ -164,4 +165,13 @@ test("the detail pane fills exactly one primary: Allow, then a workspace item, t
 test("a Needs-you row is named by Paseo's live workspace list, not the inbox's older copy", () => {
   const model = buildHome({ now: NOW, rows: [row("agent-r", { workspaceId: "r", workspaceTitle: "Old name" })], tracked: [], paseo: [{ ...paseo("r"), name: "Retry soft declines with backoff" }] });
   assert.equal([...model.byKey.values()].find(s => s.agentId === "agent-r")?.title, "Retry soft declines with backoff");
+});
+
+test("a PR summary reads \"#2143 +5\" wherever a row draws it", () => {
+  // 2026-12-04 sidebar render: the meta line read "#2143+5 checks not started"; the phone already spaced it.
+  assert.equal(prLabelText("#2143+5"), "#2143 +5");
+  assert.equal(prLabelText("#461"), "#461");
+  const src = readFileSync(new URL("../client/home-list.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(src, /\{s\.pr\.label\}/, "every row draws the label through prLabelText");
+  assert.doesNotMatch(src, /s\.pr\.label\.replace/, "one spacing rule, in shared/home.ts");
 });

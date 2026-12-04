@@ -75,6 +75,19 @@ test("a chip never truncates (a-row-never-clips-a-chip): it shows whole or drops
   const s = await src();
   // 2026-12-04 renders: a lone "Conflict" badge shrank to a sliver ("C") at the end of a Send row.
   for (const name of ["export function BadgeView(", "export function PrChipView("]) assert.match(block(s, name), /testID="follow-up-row-chip"[^>]*style=\{\{ flexShrink: 0,/, name);
-  assert.match(block(s, "export function PrChipView("), /flexShrink: 0, color: c\.foreground[^]*\{s\.pr\.label\}/, "the PR number never truncates");
+  assert.match(block(s, "export function PrChipView("), /flexShrink: 0, color: c\.foreground[^]*\{prLabelText\(s\.pr\.label\)\}/, "the PR number never truncates");
   assert.match(block(s, "function RowTime("), /testID="follow-up-row-time" style=\{\{ flexShrink: 0[,}]/);
+});
+
+test("a squeezed line shows words or nothing, and the running mark's words show whole or not at all", async () => {
+  // 2026-12-04 list 320 render: "Permission · ◌ 1." — the mark's "1 running" cut to "1.", and a line squeezed to a few
+  // pixels left a lone "·" or "· …".
+  const s = await src();
+  const row = block(s, "const Row = memo(");
+  const line = row.slice(row.indexOf('testID="follow-up-row-line"'), row.indexOf("<RunningMark"));
+  assert.match(line, /flexWrap: "wrap"[^}]*height: 16, overflow: "hidden"/, "the line is one line high and wraps what doesn't fit out of sight");
+  assert.match(line, /<View style=\{\{ width: 0, height: 16 \}\} \/>\s*<Text numberOfLines=\{1\} style=\{\{ flexGrow: 1, flexShrink: 1, flexBasis: LINE_SHOWS, minWidth: LINE_SHOWS/, "its words need LINE_SHOWS beside a zero-width spacer, or wrap away");
+  const mark = block(s, "function RunningMark(");
+  assert.match(mark, /web \? \{ flexWrap: "wrap"[^}]*overflow: "hidden"/);
+  assert.match(mark, /testID="follow-up-row-running-text" numberOfLines=\{1\} style=\{\{ flexShrink: web \? 0 : 1/, "the count never ellipsizes on the web");
 });

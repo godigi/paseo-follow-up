@@ -213,6 +213,9 @@ function chipRank(s: Pr["snapshot"]): number {
   if (!s?.complete) return 2;
   return s.threads?.length ? 1 : s.checksPending ? 3 : s.draft ? 4 : 5;
 }
+/** A PR summary as a row draws it: "#2143 +5", the count apart from the number (the label keeps "#2143+5"). */
+export const prLabelText = (label: string): string => label.replace(/\+(\d)/, " +$1");
+
 /**
  * The PR chip (`a-pr-summary-says-the-worst`): the workspace's PRs in one chip, so it says the worst of its open PRs,
  * never the first one's. It names the first open PR in stack order with the worst state ("#1058+125"), else the first
@@ -268,6 +271,11 @@ export function railKeeps(s: Pick<Workstream, "badges" | "pr">): number {
  */
 export const LINE_FLOOR = 160;
 export const lineFloor = (text: string): number => Math.min(LINE_FLOOR, Math.ceil(text.length * CHAR_PX));
+/**
+ * Below this a squeezed line shows nothing, not a lone separator or "· …": its words wrap onto a hidden second line.
+ * About "· " and three characters with the ellipsis at 12 px.
+ */
+export const LINE_SHOWS = 40;
 /** A wide row's title keeps this much (or its own width) when the list is too narrow for everything else. */
 export const TITLE_KEEPS = 80;
 export const titleFloor = (title: string): number => Math.min(TITLE_KEEPS, Math.ceil(title.length * 7));

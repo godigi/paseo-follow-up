@@ -1,0 +1,1 @@
+- Narrow Home rows no longer leave a lone "·" or a cut "1.", PR summaries read "#2143 +5", a row no longer repeats its workspace name, and short options like "4%" show whole.
