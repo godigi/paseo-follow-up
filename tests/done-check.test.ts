@@ -79,7 +79,7 @@ test("the acknowledged reason is shown and Ask again sends a separate check in o
   const w = await f.get();
   assert.equal(w.completion, null, "acknowledging does not declare Done");
   assert.match(f.row(w).line, /^Done not declared · The release record/);
-  const action = f.menu(w).find(item => item.label === "Ask to finish again");
+  const action = f.menu(w).find(item => item.label === "Ask again");
   assert.equal(action?.arg, id);
   assert.deepEqual(violations(w, f.now()), []);
   const completed = w.batches.find(b => b.id === id)!;
@@ -166,7 +166,7 @@ test("an acknowledgment using declaration wording still shows the reason", async
   const w = await f.get();
   assert.equal(w.completion, null);
   assert.equal(liveLine(w, f.now()).text, `Done not declared · ${words}`);
-  assert.ok(f.menu(w).some(item => item.label === "Ask to finish again"));
+  assert.ok(f.menu(w).some(item => item.label === "Ask again"));
 });
 
 test("a legacy acknowledgment without a send timestamp has no reason or Ask again action", async t => {
@@ -181,7 +181,7 @@ test("a legacy acknowledgment without a send timestamp has no reason or Ask agai
   await f.refresh();
   const w = await f.get();
   assert.doesNotMatch(liveLine(w, f.now()).text, /Done not declared|A reason saved/);
-  assert.ok(!f.menu(w).some(item => item.label === "Ask to finish again"));
+  assert.ok(!f.menu(w).some(item => item.label === "Ask again"));
   await assert.rejects(f.retry(id), /cannot be retried/);
 });
 

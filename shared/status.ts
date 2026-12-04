@@ -12,6 +12,8 @@ import { SETTLE_MS, sendDecision } from "./send-decision";
  */
 export { SETTLE_MS };
 
+/** The main agent's conversation is gone (server/engine.ts): stored as the workspace's runtime reason. */
+export const MAIN_GONE_REASON = "The main agent's conversation no longer exists, so Follow-up stopped sending to it. Start a new agent in this workspace to continue.";
 /** Follow-up's own hold after the main agent's turn failed or the developer stopped it (holdOnTurnEnd). */
 export const interruptionHold = (kind: "canceled" | "failed") => kind === "canceled" ? "You stopped the main agent. Resume follow-up when ready." : "The main agent's turn failed. Check it before resuming follow-up.";
 /** The hold is Follow-up's automatic one, not one the developer set (a hold they set never lifts on its own). */

@@ -174,7 +174,7 @@ function NothingYet({ theme, layout, loadError, openOverview, openSettings }: Pa
   const steps: [string, string, string, string][] = [
     ["GitPullRequest", mergedColor(c), "Pull requests, as a stack", "Each PR the agent opens, in merge order, with checks and reviews."],
     ["CircleAlert", c.statusWarning, "What needs you", "Questions, reviews and merges, one action each."],
-    ["CircleCheck", c.statusSuccess, "When it's done", "The agent declares Done once every PR and task settles."],
+    ["CircleCheck", c.statusSuccess, "When it's done", "It's confirmed finished once every PR and task settles."],
   ];
   return <View style={{ flex: 1, backgroundColor: c.surface0 }}>
     <PanelTop theme={theme} compact={compact} openOverview={openOverview} openSettings={openSettings} />
@@ -612,7 +612,7 @@ function WorkspaceViewBody({ theme, layout, workspace: w, navigation, loadError,
         <ViewR workspace={w} theme={theme} compact={compact} now={now} place={place} wide={wideR} width={width} header={rHead} top={place === "home" ? top : undefined} jump={jump} rows={rows} openAgent={openAgent}
           browserReady={browser.data?.ready ?? false}
           parts={{ messages: guard("messages", <MessagesCard workspace={w} theme={theme} compact={compact} openAgent={openAgent} now={now} />), permissions: permissions?.node ?? null, permissionCount: permissions?.count ?? 0,
-            brief: ask?.card ? { title: mainBrief?.ask || "The main agent asks", card: guard("brief", ask.card), ask: ask.brief } : null, editLinks: linkSheets.open }} />
+            brief: ask?.card ? { title: mainBrief?.ask || "The agent asks", card: guard("brief", ask.card), ask: ask.brief } : null, editLinks: linkSheets.open }} />
       </PeekHost>
       {guard("pr-sheet", <PrSheet workspace={w} prKey={detailPending ? null : sheet?.key ?? null} intent={sheet?.intent ?? null} theme={theme} compact={compact} browserReady={browser.data?.ready ?? false} onClose={() => setSheet(null)} />)}
       {guard("question-sheet", <QuestionSheet workspace={w} questionId={detailPending ? null : question} fallback={oldQuestion} theme={theme} compact={compact} openAgent={openAgent} onClose={() => setQuestion(null)} />)}

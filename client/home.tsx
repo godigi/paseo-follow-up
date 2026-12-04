@@ -1,3 +1,4 @@
+import { drawn, sendToast } from "../shared/plain-words";
 import { useText } from "./i18n";
 import { MOVE_TEST_IDS } from "./move-testids";
 import { allQuestions } from "../shared/outside-run";
@@ -21,7 +22,7 @@ import { useQuery } from "@tanstack/react-query";
 import { browserStatusRpc, controlRpc, inboxBriefRpc, sendRpc } from "../shared/contracts";
 import { needsYou, workspaceSnoozed } from "../shared/attention";
 import { briefAsks, briefCardShown, liveBrief } from "../shared/brief";
-import { HOME_GROUPS, briefPane, followUpLog, lastWorkdayEnd, nextNeeds, paneButtons, prChipSpoken, sameText, sinceLabel, type HomeGroupId, type HomeModel, type LogLine, type Workstream } from "../shared/home";
+import { drawnRow, HOME_GROUPS, briefPane, followUpLog, lastWorkdayEnd, nextNeeds, paneButtons, prChipSpoken, sameText, sinceLabel, type HomeGroupId, type HomeModel, type LogLine, type Workstream } from "../shared/home";
 import { age, backLabel, snoozeUntil, type InboxRow } from "../shared/inbox";
 import { errorText } from "../shared/errors";
 import { prLinksByNumber } from "../shared/presentation";
@@ -225,7 +226,8 @@ function HomeBody(props: PluginScreenProps & { deps: HomeDeps; onboarding: Onboa
     try {
       const after = await send({ workspaceId: s.workspaceId, batchId: s.sendNow.batchId });
       const b = after.batches.find(x => x.id === s.sendNow!.batchId);
-      toast.show(!b || ["sent", "sending", "completed"].includes(b.state) ? `Sent to ${s.title}` : b.result || "Queued. It goes out when the main agent is free.", { variant: !b || ["sent", "sending", "completed"].includes(b.state) ? "success" : "info" });
+      const said = sendToast(b, s.title);
+      toast.show(said.text, { variant: said.variant });
     } catch (e) { toast.error(errorText(e)); } finally { deps.sources.live.refresh(); }
   }, [send, toast, deps.sources.live]);
   // The omnibox's "Ask the Overseer" row: send, then show the conversation it lands in.
@@ -502,8 +504,8 @@ function DetailSendNow({ s, theme, compact, deps }: { s: Workstream; theme: Them
     try {
       const after = await send({ workspaceId: s.workspaceId, batchId: s.sendNow.batchId });
       const b = after.batches.find(x => x.id === s.sendNow!.batchId);
-      const out = !b || ["sent", "sending", "completed"].includes(b.state);
-      toast.show(out ? `Sent to ${s.title}` : b.result || "Queued. It goes out when the main agent is free.", { variant: out ? "success" : "info" });
+      const said = sendToast(b, s.title);
+      toast.show(said.text, { variant: said.variant });
     } catch (e) { toast.error(errorText(e)); } finally { setBusy(false); deps.sources.live.refresh(); }
   };
   return <View style={{ flexDirection: "row" }}>
@@ -551,7 +553,9 @@ function DetailPane({ s, model, theme, compact, deps, openFull, signOffNext, ask
   const asks = w ? needsYou(w) : [];
   const items = asks.map(i => i.kind);
   // Say it once: when a Needs-you row already carries the row's line (a question's title or detail), skip the headline.
-  const echoed = !!s.line && asks.some(i => sameText(i.title, s.line) || ("detail" in i && sameText(i.detail, s.line)));
+  // The words on screen, compared with the words on screen (plain-words-are-drawn-never-stored).
+  const words = drawnRow(s);
+  const echoed = !!words.line && asks.map(drawn).some(i => sameText(i.title, words.line) || sameText(i.detail ?? "", words.line));
   // Phones: one primary per screen. An actionable Needs-you item (Answer, Merge…) outranks Sign off.
   const itemFirst = compact && asks.length > 0;
   const [laterSheet, setLaterSheet] = useKept(`home:${s.key}:later-sheet`, false);
@@ -595,9 +599,9 @@ function DetailPane({ s, model, theme, compact, deps, openFull, signOffNext, ask
     {!writing && <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 44 }}>
       <Icon name={s.icon} size={14} color={color} />
       {/* Read as one line, with the PR summary in words: a nested Text can't carry its own label. */}
-      <Text numberOfLines={1} accessibilityLabel={[s.word, metaRest, s.pr && prChipSpoken(s.pr)].filter(Boolean).join(" · ")} style={[t.meta, { flex: 1, minWidth: 0 }]}>
-        {!!s.word && <Text style={{ color, fontWeight: "600" }}>{s.word}</Text>}
-        {metaRest ? (s.word ? ` · ${metaRest}` : metaRest) : ""}
+      <Text numberOfLines={1} accessibilityLabel={[words.word, metaRest, s.pr && prChipSpoken(s.pr)].filter(Boolean).join(" · ")} style={[t.meta, { flex: 1, minWidth: 0 }]}>
+        {!!words.word && <Text style={{ color, fontWeight: "600" }}>{words.word}</Text>}
+        {metaRest ? (words.word ? ` · ${metaRest}` : metaRest) : ""}
         <PrSummaryText s={s} c={c} lead=" · " />
       </Text>
       <IconButton theme={theme} compact icon="PanelRightOpen" label="Open full" onPress={() => openFull(s)} />
@@ -613,7 +617,7 @@ function DetailPane({ s, model, theme, compact, deps, openFull, signOffNext, ask
     {s.workspaceId && w && <ReferencesLine key={`refs:${s.workspaceId}`} workspace={w} theme={theme} compact={false} />}
     {s.workspaceId && w && <WhyItMatters key={`why:${s.workspaceId}`} workspace={w} theme={theme} compact={false} openAgent={openAgent} />}
     <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-      {!!s.word && <Text style={{ color, fontSize: 12, fontWeight: "600" }}>{s.word}</Text>}
+      {!!words.word && <Text style={{ color, fontSize: 12, fontWeight: "600" }}>{words.word}</Text>}
       <Text style={t.meta}>{[laterText, s.at ? age(s.at, Date.now()) === "now" ? "just now" : `${age(s.at, Date.now())} ago` : "", s.project].filter(Boolean).join(" · ")}</Text>
       {s.badges.map(x => <BadgeView key={x.text} b={x} c={c} />)}
       <PrChipView s={s} c={c} />
@@ -742,8 +746,8 @@ function DetailPane({ s, model, theme, compact, deps, openFull, signOffNext, ask
       {agent.permissions.map(p => <PermissionBlock key={p.id} p={p} theme={theme} compact={compact} busy={busy === `perm:${p.id}`} primary={plan.primary === "allow"} onRespond={r => void respond(p, r)} />)}
       {showBrief ? inBlock ? null : <BriefCard {...({ embedded: true, snoozed: !!later, item: { data: b }, theme, layout: { compact }, agentId: s.agentId, deps: deps.briefDeps } as unknown as Parameters<typeof BriefCard>[0])} />
         : echoed || (b && compact && b.source === "none" && asks.length) ? null
-        : row?.needs && !agent.permissions.length && !b ? <Text style={compact ? t.ask : [t.body, { fontSize: 15, lineHeight: 21, fontWeight: "600" }]}>{s.line || s.word || "Needs you"}</Text>
-        : !row?.needs && s.line ? <Text style={t.body}>{s.line}</Text> : null}
+        : row?.needs && !agent.permissions.length && !b ? <Text style={compact ? t.ask : [t.body, { fontSize: 15, lineHeight: 21, fontWeight: "600" }]}>{drawnRow(s).line || drawnRow(s).word || "Needs you"}</Text>
+        : !row?.needs && s.line ? <Text style={t.body}>{drawnRow(s).line}</Text> : null}
       {!row?.needs && s.sendNow && <DetailSendNow s={s} theme={theme} compact={compact} deps={deps} />}
       {w && <NeedsYouBlock workspace={w} theme={theme} compact={compact} now={Date.now()} style={{ marginHorizontal: 0, marginTop: 0 }}
         brief={inBlock ? b : null} briefCard={inBlock && <BriefCard {...({ embedded: true, bare: true, item: { data: b }, theme, layout: { compact }, agentId: s.agentId, deps: deps.briefDeps } as unknown as Parameters<typeof BriefCard>[0])} />}

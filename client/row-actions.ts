@@ -1,3 +1,5 @@
+import { QUEUED_FOR_YOU, sendToast } from "../shared/plain-words";
+import { completionCheck } from "../shared/model";
 import { displayValues } from "./display";
 import { useEffect, useMemo, useRef } from "react";
 import { usePaseo, useRpc } from "@getpaseo/plugin/client";
@@ -90,15 +92,13 @@ export function useRowMenu(host: RowMenuHost) {
         case "answer": return runAction({ label: "Answer", run: async () => openQuestion(s, arg), success: null });
         case "send_repairs": return runAction({ label: "Send repairs", run: async () => { const r = await send({ workspaceId, batchId: arg }); after(); return r; },
           success: r => {
-            const b = r.batches.find(x => x.id === arg);
-            if (!b || ["sent", "sending", "completed"].includes(b.state)) return "Sent to the main agent";
-            if (b.state === "pending") return "Queued. It goes out when the agent is free.";
-            if (b.state === "uncertain") return "Delivery wasn't confirmed. Check the agent before retrying.";
-            throw new Error(b.result || "The repairs couldn't be sent.");
+            const said = sendToast(r.batches.find(x => x.id === arg));
+            if (said.variant === "error") throw new Error(said.text);
+            return said.text;
           } }, `send:${workspaceId}`);
         case "retry_batch": return runAction({ label: "Retry message", run: async () => { const w = await control({ workspaceId, retryBatchId: arg }); after(); return w; },
-          // Ask to finish again sends the new Done check in the same click (controlAndSend).
-          success: w => w.batches.find(b => b.id === arg)?.movedOn?.reason === "Asked again." ? "Asked the main agent to finish" : "Queued to send again" }, `retry:${workspaceId}`);
+          // Ask again sends the new Done check in the same click (controlAndSend); a stuck check's retry only queues it.
+          success: w => { const old = w.batches.find(b => b.id === arg); return old?.movedOn?.reason === "Asked again." ? "Asked an agent to check" : old && completionCheck(old) ? QUEUED_FOR_YOU : "Queued to send again"; } }, `retry:${workspaceId}`);
         case "clear_hold": return runAction({ label: "Resume follow-up", run: async () => { await control({ workspaceId, clearHold: true }); after(); }, success: "Follow-up resumed" }, `hold:${workspaceId}`);
         case "open_chat": return runAction({ label: "Open", run: async () => openFull(s), success: null });
         case "settings": return runAction({ label: "Follow-up settings", run: async () => deps().host.openSettings?.(), success: null });

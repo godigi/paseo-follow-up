@@ -78,7 +78,11 @@ export type WorkstreamRow = {
   dormant: boolean;
   /** Home's Sending row (shared/sending.ts): queued or sent, when and why, and whether send_repairs would go through. */
   sending?: Sending | null;
+  /** What the digest and the workstreams page draw instead (shared/home.ts Workstream.plain); routing reads the data. */
+  plain?: { ask: string | null; askKind: string | null; activity: string | null };
 };
+/** The row as the Overseer reads it. */
+const drawnStream = ({ plain, ...r }: WorkstreamRow): WorkstreamRow => plain ? { ...r, ...plain } : r;
 
 const KEY = /\b[A-Z][A-Z0-9]{1,9}-\d{1,6}\b/g;
 export const linearKeys = (...texts: (string | null | undefined)[]): string[] =>
@@ -134,11 +138,11 @@ function resting(r: WorkstreamRow, w: Workspace | undefined, now: number, window
 function rowOf(s: Workstream, w: Workspace | undefined, p: PaseoWorkspaceLite | undefined, status: string | null): WorkstreamRow {
   const prs = (w?.prs ?? []).map(pr => ({ key: pr.key, number: pr.number, state: pr.snapshot?.state ?? "unknown", checks: prChecks(pr), threads: pr.snapshot?.threads?.length ?? 0, url: pr.snapshot?.url ?? null }));
   const needs = s.group === "needs";
+  const words = (x: { word: string | null; line: string }) => ({ ask: needs ? [x.word, x.line].filter(Boolean).join(": ") || null : null, askKind: needs ? x.word : null, activity: needs ? null : x.line || null });
   return {
     workspaceId: s.workspaceId!, key: s.key, title: s.title, project: s.project, branch: p?.branch ?? null, group: s.group,
     agentId: s.agentId, agentStatus: status ?? (s.group === "running" ? "running" : null), prs,
-    ask: needs ? [s.word, s.line].filter(Boolean).join(": ") || null : null, askKind: needs ? s.word : null,
-    activity: needs ? null : s.line || null, activityAt: s.activityAt ?? s.at,
+    ...words(s), ...(s.plain ? { plain: words(s.plain) } : {}), activityAt: s.activityAt ?? s.at,
     priority: s.priority ? { score: s.priority.score, reason: s.priority.reason } : null,
     keys: linearKeys(s.title, p?.branch, p?.pr?.title, ...(w?.prs ?? []).map(x => x.snapshot?.title)),
     dormant: false,
@@ -182,7 +186,7 @@ export function pageRows(rows: WorkstreamRow[], opts: { page?: number; size?: nu
   const pages = Math.max(1, Math.ceil(filtered.length / size));
   const page = Math.min(Math.max(opts.page ?? 1, 1), pages);
   // Resting workspaces come last and compact: no per-workspace detail, and their agents are likely unloaded.
-  const slice = filtered.slice((page - 1) * size, page * size).map(r => r.dormant ? { workspaceId: r.workspaceId, title: r.title, agentId: r.agentId, dormant: true as const } : r);
+  const slice = filtered.slice((page - 1) * size, page * size).map(r => r.dormant ? { workspaceId: r.workspaceId, title: r.title, agentId: r.agentId, dormant: true as const } : drawnStream(r));
   return { page, pages, total: filtered.length, resting: filtered.filter(r => r.dormant).length, rows: slice };
 }
 
@@ -207,12 +211,15 @@ export type DigestFile = {
   compass?: string[];
 };
 const hash = (s: string) => { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36); };
+/** What a digest's lines read, so a rewrite for new wording alone can happen without a new content hash. */
+export const digestWords = (file: { rows?: readonly { line: string }[] } | null | undefined): string => hash((file?.rows ?? []).map(r => r.line).join("\n"));
 /** The digest file. Only meaningful fields go into the hash, so a ticking age never counts as a change. */
 export function digestFile(agentId: string, rows: WorkstreamRow[], now: number, compass: readonly string[] = []): DigestFile {
   const ordered = orderRows(rows);
   const out = ordered.map(r => {
     if (r.dormant) { const line = `${clip(r.title, 50)} ws=${r.workspaceId}`; return { id: r.workspaceId, group: r.group, line, hash: hash(`rest|${line}`), resting: true as const }; }
-    const line = digestLine(r); return { id: r.workspaceId, group: r.group, line, hash: hash(`${r.group}|${line}`) };
+    // The hash is the data's line, so new wording alone is never a "changed" row (plain-words-are-drawn-never-stored).
+    return { id: r.workspaceId, group: r.group, line: digestLine(drawnStream(r)), hash: hash(`${r.group}|${digestLine(r)}`) };
   });
   return {
     version: 1, agentId, at: new Date(now).toISOString(), total: ordered.length, needs: ordered.filter(r => r.group === "needs").length,

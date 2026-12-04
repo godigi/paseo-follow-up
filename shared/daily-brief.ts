@@ -153,7 +153,8 @@ const TOOL: Partial<Record<HeadlineKey, string>> = {
 
 function needsItem(w: Workstream): TodayItem {
   const key = keyOf(w.word);
-  const why = [w.word, w.line].filter(Boolean).join(" · ");
+  const shown = w.plain ?? w;
+  const why = [shown.word, shown.line].filter(Boolean).join(" · ");
   return { id: w.key, kind: "needs", title: w.title, why, where: w.pr?.label ?? w.project ?? "Open", open: { kind: "row", key: w.key }, tool: (key && TOOL[key]) ?? "inbox_act",
     section: key === "merge" || key === "reviewers" || key === "review" ? "work" : "needs" };
 }

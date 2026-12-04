@@ -214,7 +214,7 @@ back (`heldTasks`), or a settled message (Done). The batch is the internal deliv
 
 - **One rule for every task in a message.** Repairs and Auto tasks (obligations with Auto and a due trigger) ride the
   same message and get the same states: Queued, Sent, Needs you (capped), Done. The Done check isn't a task: it stays
-  "Ready to finish" in Needs you.
+  "Not yet confirmed finished" in Needs you.
 - **Say it once.** The strip at the top of the Messages to the agent card ("Next message to Billing fix · 4 tasks · sends at 14:32 · waits a
   minute so new changes join the same message", with Preview and Send now) carries when and why, from `sendDecision`.
   A row in the message says only Queued or Sent (invariant `message-rows-say-it-once`). Send now shows only where the
@@ -262,21 +262,25 @@ turn, the open batch, an idle agent Follow-up won't wake, setup, or you) and its
 and who it waits on come from `sendDecision`, never a copy of its rules. Home's bucket (`trackedGroup` in `shared/home.ts`), the header live line (`liveLine`) and Needs you
 all read it (`agentCard` stays as a pure helper for the invariants; the panel no longer draws an agent card). Rules it encodes:
 
-- "Main agent is on it" only while a batch is really sent; a queued one reads "Queued for the main agent".
+- "The agent is on it" only while a batch is really sent; a queued one reads "Queued for the agent".
 - Home's "Sending" (it replaced "Follow-up is fixing") only for a message in flight or queued to go out without the
   developer; one that waits on the developer is in Needs you only (`sending-never-waits-on-you`).
-- The Done check never auto-sends, so it waits on you: Needs you shows "Ready to finish · ask the main agent to
-  declare Done" with **Ask to finish**, whether Auto is on or off. Done settles any open Done check
-  (`settleDoneChecks`).
+- The Done check never auto-sends, so it waits on you: Needs you shows "Not yet confirmed finished · An agent can
+  check and confirm it" with **Ask an agent to check**, whether Auto is on or off. Going out it reads "Sending the
+  check", then "Check sent, waiting for confirmation". Done settles any open Done check (`settleDoneChecks`).
 - After a sent check settles without a declaration, the same completion condition stays delivered. The workspace row
-  says **Done not declared** with the agent's acknowledgment when recorded. **Ask to finish again** in the row menu sends a new
-  check in that one click (`controlAndSend`); it's refused while another message is queued or awaits acknowledgment. An older acknowledgment saved without a send timestamp has no reason or Ask again
+  says **Not confirmed finished** with the agent's acknowledgment when recorded, labelled as the agent's words. **Ask
+  again** in the row menu sends a new check in that one click (`controlAndSend`); it's refused while another message is
+  queued or awaits acknowledgment. An older acknowledgment saved without a send timestamp has no reason or Ask again
   action.
 - A queued batch never claims it "sends when the agent is idle". Repairs Auto won't send because the agent is idle
   and unloaded wait on you: Needs you offers Send (`waits-on-you-means-needs-you`).
-- The Done check uses one wording everywhere (`FINISH_WORD`, `FINISH_ASK`, `FINISH_LINE`) and its own icon, never
-  a wrench or a green check. A stuck Done check reads "The Done check didn't go through", never "repairs"
-  (`stuckLine`).
+- Chore cards are worded in one place (`shared/plain-words.ts`, invariant 252): the data keeps `FINISH_WORD`,
+  `FINISH_ASK` and `FINISH_LINE` for keys, dismissals and the Overseer's hashes, and every surface draws the plain
+  words. A stuck check whose attempts remain offers **Queue another check** (it only queues) and **Open chat**.
+- The Done check has its own icon, never a wrench or a green check. A stuck one reads "An agent couldn't confirm
+  this is finished", "Not confirmed finished: the check didn't go through" or "…: the request may not have arrived",
+  never "repairs".
 - A Done with an unconfirmed deploy says so in the header and live line, and both cards use `unconfirmedNote`.
 
 The invariants in `shared/status-invariants.ts` check these over a grid of states

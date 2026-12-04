@@ -3,7 +3,7 @@ import { NEW_NAME } from "../shared/new-name";
 import { Platform, View, type FlatList as NativeFlatList } from "react-native";
 import { Pressable, Text } from "./text";
 import { Icon, FlatList } from "@getpaseo/plugin/client/ui";
-import { type Badge, type HomeGroupId, type HomeModel, type Workstream, blocksOn, hiddenChips, lineBasis, lineFloor, lineFloorCss, markFloorCss, titleMaxCss, lineWidth, rowReserve, titleFloor, prChipSpoken, railChips, railKeeps, runningMark } from "../shared/home";
+import { drawnRow, type Badge, type HomeGroupId, type HomeModel, type Workstream, blocksOn, hiddenChips, lineBasis, lineFloor, lineFloorCss, markFloorCss, titleMaxCss, lineWidth, rowReserve, titleFloor, prChipSpoken, railChips, railKeeps, runningMark } from "../shared/home";
 import { ASK_KEY, excerpt, FIELD_LABEL, type OmniboxItem, type Range, type RowHit, type SearchHit, sameHit } from "../shared/search";
 import { AskRow, PriorityLine } from "./home-chrome";
 import { age, wakeLabel, wakeShort } from "../shared/inbox";
@@ -458,8 +458,9 @@ const lineText = (s: Workstream, hit: RowHit | null): string => hit?.via ? `${FI
 type RowProps = { s: Workstream; sig: string; detail?: RowDetail; detailSig?: string; theme: Theme; dense: boolean; touch: boolean; selected: boolean; onSelect: (key: string) => void; onOpen?: (key: string) => void; onMenu: OpenRowMenu; menuOpen?: boolean; hit?: RowHit | null; onSendNow?: (s: Workstream) => Promise<void>; selectedBg?: string; onChip?: (s: ChipRow, chip: RowChip) => void };
 const Row = memo(function Row({ s: raw, theme, dense, touch, selected, onSelect, onOpen, onMenu, menuOpen = false, hit = null, onSendNow, selectedBg, detail, onChip }: RowProps) {
   rowDraws++;
-  // Title › Branch name swaps the row's title; everything else reads the workstream as built.
-  const s = detail && detail.title !== raw.title ? { ...raw, title: detail.title } : raw;
+  // Title › Branch name swaps the row's title; everything else reads the workstream as built, its words as drawn.
+  const built = drawnRow(raw);
+  const s = detail && detail.title !== built.title ? { ...built, title: detail.title } : built;
   const showTime = detail?.time ?? true;
   // Show › Pull request off takes the PR chip off the wide row's rail too.
   const railed = detail && !detail.pr ? { ...s, pr: null } : s;

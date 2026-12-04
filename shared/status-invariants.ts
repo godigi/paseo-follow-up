@@ -18,7 +18,7 @@ import { HOME_GROUPS, homeCounts, prChip, trackedGroup, type HomeModel } from ".
 import { needsEntries } from "./view-r";
 import { freshPriorities, type Priority } from "./priorities";
 import { agentCard, automaticHold, batchView, finishLine, holdSuperseded } from "./status";
-import { conditionId, isCapped, mainWait, NO_PROGRESS_CAP, personHeld, personPart, sendDecision, stuckRepair } from "./send-decision";
+import { answeredByAgent, conditionId, isCapped, mainWait, NO_PROGRESS_CAP, personHeld, personPart, sendDecision, stuckRepair } from "./send-decision";
 import { messageStrip, obligationDelivery, repairRows } from "./task-rows";
 import { followUpObligations } from "./follow-up";
 import { PRESENCE, claimsWorking, taskStatus, waitedAgent } from "./task-status";
@@ -31,6 +31,7 @@ import { agentMerges, whoMerges } from "./pr-workflow";
 import { mergeScope } from "./merge-click";
 import { reviewersScope } from "./reviewers-click";
 import { GONE_REASON } from "./queue";
+import { drawn } from "./plain-words";
 import { taskSchedule } from "./task-trigger";
 import { taskDue } from "./task-due";
 import { taskViewRows } from "./task-view";
@@ -601,6 +602,24 @@ export const INVARIANTS: Invariant[] = [
           brief: { kind: "done" as const, source, state: "open" as const, ask: "Nothing needed", questionIds: [] } };
         const v = doneBriefViolations(row, items, now)[0];
         if (v) return `${reason}/${source}: ${v.detail}`;
+      }
+      return null;
+    },
+  },
+  {
+    id: "plain-words-are-drawn-never-stored",
+    why: "godigi chore cards: Follow-up's own cards said \"ask the main agent to check and declare Done\", \"The main agent reported a blocker\" and \"Repairs stuck\" over a Done check. They read plainly where drawn; the data keeps its words, so dismissals, Later and the Overseer's hashes survive, and \"The agent's words:\" labels only what a record shows the agent wrote.",
+    check(w, now) {
+      const OLD = /main agent|declares? done|\bbatch/i;
+      for (const i of needsYou(w, now)) {
+        const d = drawn(i);
+        if (d.key !== i.key) return `${i.key} changes its key when drawn`;
+        const check = !!i.plain?.check;
+        const owned = [check ? d.title : "", check && i.kind === "send" ? d.detail : "", i.kind === "capped" ? d.detail : "", i.kind === "hold" && automaticHold(w) ? d.detail : "",
+          i.kind === "person" && i.prKey && !i.review ? d.title : ""].find(text => !!text && OLD.test(text));
+        if (owned) return `${i.key} reads "${owned}"`;
+        if (i.kind === "retry" && d.detail?.startsWith("The agent's words:") && !w.batches.some(b => b.id === i.batchId && answeredByAgent(b))) return `${i.key} quotes an agent with no answer on record`;
+        if (i.kind === "person" && !i.part && d.detail?.startsWith("The agent's words:") && !w.batches.some(b => b.humanOnly && b.state === "completed" && b.tasks.some(t => t.key === i.taskKey))) return `${i.key} quotes an agent with no answer on record`;
       }
       return null;
     },

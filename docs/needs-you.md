@@ -104,7 +104,7 @@
   Call sites: the Chat section and the Overseer's digest (`tailSteps`, `transcriptSteps`), Summary inputs (`tailLines`,
   `readTranscript`), discovery's goal (`extractHistory`), linked items (`timelineRefs`), Needs-you clearing (`classify`)
   and the Overseer's new-workspace gate (`lastDeveloperMessage`). Only `developer` shows as "You"; others show as
-  "From <agent>", "<agent> finished", "Follow-up batch" or "You, via Overseer", never with the raw envelope
+  "From <agent>", "<agent> finished", "Follow-up message" or "You, via Overseer", never with the raw envelope
   (`senderViolations` in `shared/status-invariants.ts`, `tests/message-sender.test.ts`). Follow-up's own words never
   read as work: `followUpTextViolations` (`no-follow-up-text-as-work`, `tests/follow-up-text.test.ts`).
 - **Who started a turn** (`server/inbox-classifier.ts`):
@@ -245,8 +245,8 @@ Queued with when it retries, Retrying, Failed with **Retry**, Not sent) and clea
   status model ([workspaces.md](workspaces.md#status-model)).
 - **One ask reads the same everywhere** (invariant 249, `one-ask-reads-the-same-everywhere`): every Home-level
   Needs-you number reads `useHomeCounts` (Display's filters applied); a running agent never hides its workspace's ask
-  (an approved PR reads Merge with "· 1 running"); a finish after Ask again reads that the Done check is out
-  (`finishLine`); a row keeps the "#N" in the agent's own words (`rowLine`); a fresh install's backlog (invariant 203)
+  (an approved PR reads Merge with "· 1 running"); a finish after Ask again reads that the Done check is going
+  out or sent (`finishLine`); a row keeps the "#N" in the agent's own words (`rowLine`); a fresh install's backlog (invariant 203)
   is one line, "N repairs waiting for your OK", that counts once and opens to its workspaces, each with its own Send.
 - **Running beside an ask** (invariant `running-and-needs-you-are-separate`): the group says what a row needs, never
   whether its agents run. `runningIn` counts each workspace's running root agents and every row carries the count

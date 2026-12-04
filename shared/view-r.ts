@@ -3,7 +3,7 @@ import type { Pr, Workspace } from "./model";
 import { agentRunning, type InboxRow } from "./inbox";
 import { rowChips, type RowChips } from "./row-chips";
 import { needsYouBlock, type BlockBrief } from "./needs-block";
-import { briefKey, HEADLINE_ICON, HEADLINE_TONE, HEADLINE_WORD, rowWord, workspaceHeadline, type HeadlineKey, type HeadlineTone } from "./headline";
+import { briefKey, drawnHead, HEADLINE_ICON, HEADLINE_TONE, HEADLINE_WORD, rowWord, workspaceHeadline, type HeadlineKey, type HeadlineTone } from "./headline";
 import type { BriefKind } from "./brief";
 import type { Question } from "./questions";
 
@@ -60,13 +60,13 @@ export const needsCount = (items: readonly NeedItem[], extra: EntriesExtra): num
 export type NeedLook = { key: HeadlineKey; icon: string; tone: HeadlineTone; word: string; state: string };
 const STATE: Record<HeadlineKey, string> = {
   permission: "a tool waits for your OK", error: "an agent stopped on an error", paused: "an agent is paused", blocked: "something is blocked on you",
-  decision: "a decision waits", question: "a question waits", action: "an action waits for you", repairs: "repairs to send", finish: "ready to finish",
+  decision: "a decision waits", question: "a question waits", action: "an action waits for you", repairs: "repairs to send", finish: "not yet confirmed finished",
   merge: "a merge waits", reviewers: "reviewers to add", review: "a review waits", finished: "an agent finished", flagged: "a check failed",
   pr_closed: "a PR closed", pr_merged: "a PR merged",
 };
 export function needLook(e: NeedEntry): NeedLook {
   const key: HeadlineKey = e.kind === "permissions" ? "permission" : e.kind === "brief" ? (e.briefKind ? briefKey(e.briefKind) : "decision") : workspaceHeadline([e.item])!.key;
-  const h = e.kind === "item" ? workspaceHeadline([e.item])! : null;
+  const h = e.kind === "item" ? drawnHead(workspaceHeadline([e.item])!) : null;
   const stopped = e.kind === "item" && e.item.kind === "question" && e.item.state === "stopped";
   return { key, icon: HEADLINE_ICON[key], tone: HEADLINE_TONE[key], word: h ? rowWord(h) : HEADLINE_WORD[key], state: stopped ? "an agent stopped for your answer" : STATE[key] };
 }

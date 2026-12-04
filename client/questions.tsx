@@ -43,7 +43,7 @@ import { answerImagesKey, clearPendingAnswer, confirmPendingAnswer, failPendingA
 import { inFlight } from "../shared/optimistic-answers";
 import { Field } from "./field";
 
-const who = (w: Pick<ListWorkspace, "mainAgentId">, agentId: string | null) => !agentId || agentId === w.mainAgentId ? "the main agent" : "a root session";
+const who = (w: Pick<ListWorkspace, "mainAgentId">, agentId: string | null) => !agentId || agentId === w.mainAgentId ? "the agent" : "a root session";
 
 /**
  * What the agent is doing while the question is open, in the developer's terms. `pending` is required, so every

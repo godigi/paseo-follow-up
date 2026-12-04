@@ -22,7 +22,7 @@ import { PASEO_UNREACHABLE, deliveryOf, type NewQueueItem, type QueueItem, type 
 import { recordSnapshot } from "./deployment-anchor";
 import { askRefusal } from "../shared/reopen";
 import { pruneUnsent } from "./batch-archive";
-import { holdSuperseded, liftHold } from "../shared/status";
+import { holdSuperseded, liftHold, MAIN_GONE_REASON } from "../shared/status";
 import { agentAnswered, autoSentLastHour, autoTurnsPerHour, DEFAULT_MAX_AUTO_SENDS, runningAutoTurns, changedNotGone, conditionId, holdsQueue, inProgressHolds, IN_PROGRESS_MAX_MS, isCapped, MAIN_WAIT, movedOnReason, personHeld, personPart, QUIET_WAIT, readSince, repairWait, sendDecision, settleUnacknowledged, stillApplies, stuckRepair, UNACKNOWLEDGED_MS, type MainWait } from "../shared/send-decision";
 import { isRepair } from "../shared/task-rows";
 import { outsideQuestions, parseOutsideId, type OutsideRun } from "../shared/outside-run";
@@ -52,7 +52,7 @@ export interface Runtime {
   /** The main agent's provider conversation no longer exists. */
   gone?: string | null;
 }
-const GONE_REASON = "The main agent's conversation no longer exists, so Follow-up stopped sending to it. Start a new agent in this workspace to continue.";
+const GONE_REASON = MAIN_GONE_REASON;
 /** A batch that asks the agent to verify it's finished and declare Done. These never go out on their own. */
 export { interruptionHold };
 export interface Gateway {

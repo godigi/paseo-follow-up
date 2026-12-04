@@ -82,7 +82,7 @@ Paseo app (web, desktop, phone)          Paseo daemon (host)                    
 | --- | --- | --- |
 | Worker entry, RPC wiring, session attach, teardown | `index.server.ts`, `shared/contracts.ts`, `server/feeds.ts`, `server/rpc-timing.ts`, `server/teardown.ts`, `server/daemon.ts`, `server/shared-file.ts`, `server/directory.ts`, `server/request-trace.ts`, `server/store.ts`, `server/cow.ts`, `server/json-file-store.ts`, `server/write-behind.ts`, `server/list-cache.ts`, `shared/list.ts`, `server/etag.ts` | [architecture](docs/architecture.md) |
 | Discovery, ownership, main agent | `server/discovery.ts`, `server/turn-events.ts`, `server/workspace-agent.ts`, `server/background-agents.ts`, `server/submissions.ts`, `server/pr-owner.ts`, `server/exclusions.ts`, `server/history-cache.ts`, `server/recovery-handoff.ts`, `server/recovery-config.ts`, `shared/settings.ts`, `shared/reopen.ts` | [workspaces](docs/workspaces.md) |
-| Batches, repairs, tasks, questions, spec, Done, status invariants | `server/engine.ts`, `shared/status.ts`, `shared/send-decision.ts`, `shared/task-rows.ts`, `shared/send-words.ts`, `shared/task-status.ts`, `shared/status-invariants.ts`, `shared/spin.ts`, `server/status-check.ts`, `server/tasks.ts`, `server/obligations.ts`, `server/batch-archive.ts`, `server/questions.ts`, `server/spec.ts`, `server/delivery.ts`, `server/message-queue.ts`, `shared/queue.ts`, `server/session-guard.ts`, `shared/follow-up.ts`, `shared/model.ts`, `shared/questions.ts`, `shared/put-in-chat.ts`, `shared/spec.ts`, `shared/task-trigger.ts`, `server/scheduled-tasks.ts`, `shared/task-due.ts`, `shared/task-view.ts`, `shared/task-dup.ts`, `shared/communication.ts`, `shared/activity.ts` | [workspaces](docs/workspaces.md) |
+| Batches, repairs, tasks, questions, spec, Done, status invariants | `server/engine.ts`, `shared/status.ts`, `shared/send-decision.ts`, `shared/task-rows.ts`, `shared/send-words.ts`, `shared/plain-words.ts`, `shared/task-status.ts`, `shared/status-invariants.ts`, `shared/spin.ts`, `server/status-check.ts`, `server/tasks.ts`, `server/obligations.ts`, `server/batch-archive.ts`, `server/questions.ts`, `server/spec.ts`, `server/delivery.ts`, `server/message-queue.ts`, `shared/queue.ts`, `server/session-guard.ts`, `shared/follow-up.ts`, `shared/model.ts`, `shared/questions.ts`, `shared/put-in-chat.ts`, `shared/spec.ts`, `shared/task-trigger.ts`, `server/scheduled-tasks.ts`, `shared/task-due.ts`, `shared/task-view.ts`, `shared/task-dup.ts`, `shared/communication.ts`, `shared/activity.ts` | [workspaces](docs/workspaces.md) |
 | What each agent is working on now (the agent line on the panel and Home rows; sync_workspace `milestone`, `workspace_now`); what a PR's checks are doing (`checksState`) | `shared/now.ts`, `shared/pr-status.ts`, `client/now-lines.tsx` | [workspaces](docs/workspaces.md#what-each-agent-is-working-on) |
 | Agent peek: an agent's current turn on hover (panel lines, Home rows) or a phone sheet; `TurnView` rows, "timeline already on screen" | `shared/turn.ts`, `shared/peek.ts`, `client/turn-view.tsx`, `client/on-screen.tsx`, `server/transcript.ts` | [client](docs/client.md#agent-peek) |
 | Needs-you inbox, brief, Home | `server/inbox.ts`, `server/brief-timeline.ts`, `server/inbox-classifier.ts`, `shared/message-sender.ts`, `server/inbox-directory.ts`, `server/turn-timeline.ts`, `shared/inbox.ts`, `shared/brief.ts`, `shared/headline.ts`, `shared/optimistic-answers.ts`, `shared/optimistic-removals.ts`, `client/pending-removals.ts`, `shared/home.ts`, `shared/home-arrange.ts`, `shared/sending.ts`, `shared/needs-block.ts`, `shared/search.ts`, `shared/sort.ts`, `shared/attention.ts`, `server/dismiss.ts`, `client/dismiss.tsx`, `shared/catch-up.ts`, `client/catch-up.tsx`, `client/more-context.tsx`, `client/question-context.tsx`, `shared/question-draft.ts`, `client/question-draft.ts`, `shared/dictation.ts`, `client/dictation.tsx`, `server/context-requests.ts`, `shared/your-questions.ts`, `client/chat-seen.tsx`, `shared/row-chips.ts`, `client/row-chips.tsx` | [needs-you](docs/needs-you.md) |
@@ -2705,8 +2705,8 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    and maintainers can merge. Guarded by `tests/who-merges.test.ts`, `tests/pr-workflow.test.ts` and `INVARIANTS`
    ([docs/prs.md](docs/prs.md#who-merges)).
 209. **A settled Done check is not queued again** (`a-settled-done-check-is-not-queued-again`). A sent Done check
-   that settles without a declaration stays delivered for the same completion condition. Its row reads “Done not
-   declared” and includes any recorded acknowledgment. Ask to finish again in the row menu sends a new check in that one
+   that settles without a declaration stays delivered for the same completion condition. Its row reads “Not confirmed
+   finished” (stored as “Done not declared”, invariant 252) with any recorded acknowledgment. Ask again in the row menu sends a new check in that one
    click (refused while another message is queued or awaits acknowledgment) and leaves earlier delivery evidence in place. An older acknowledgment with no send timestamp
    carries no reason or Ask again action. Only a main agent’s declaration can record Done. Guarded by
    `tests/done-check.test.ts` and
@@ -2891,7 +2891,7 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    - **The agent's words stay whole.** A row drops a PR ref its chip shows only from Follow-up's own lines
      (`rowLine`, `Headline.agentWords`): a question, a decision or a brief's ask keeps its "#N".
    - **One Done-check line.** A finish that stated no ask reads the settled check's line, or, while Ask again's check is
-     out, that the agent is checking (`finishLine`, `shared/status.ts`), on Home, the pill, `inbox_list` and the
+     out, that it is going out or sent (`finishLine`, `shared/status.ts`, drawn by `plainFinishLine`), on Home, the pill, `inbox_list` and the
      Overseer (`rowFlagHeadline`), never "No ask stated".
    - **A running agent never hides an ask.** A running root agent's Working row leaves its workspace uncovered while
      the workspace asks something (`activeNeeds`): the workspace's own Needs-you row shows (an approved PR reads Merge)
@@ -2925,6 +2925,20 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    "You replied · Answered" either. 2026-12-04, the side-panel prototype's small workspace: the first turn's "Nothing
    needed" card turned into "You replied · Answered 12:25 PM" when the next task was sent. Guarded by
    `tests/done-brief.test.ts` and the status invariant of the same id.
+252. **Plain words are drawn, never stored** (`plain-words-are-drawn-never-stored`). Follow-up's chore cards (the Done
+   check, stuck and capped repairs, asks only a person can move, automatic pauses, a gone chat, wait reasons) read in
+   plain words wherever they are drawn, from one module (`shared/plain-words.ts`): "Not yet confirmed finished", "the
+   agent" for "the main agent", "message" for "batch". The data keeps today's text, because it is compared and
+   remembered: a Needs-you item's `title` and `detail` (`needKey`, `dismissPrint`) with its drawn copy in `plain`
+   (`drawn`), a headline's and a Home row's `word` and `line` with `plain` (`drawnHead`, `drawnRow`), stored reasons,
+   and the Overseer's digest hashes and routing (a digest an earlier release wrote is reworded under the same hash and
+   last-change time). Only Follow-up's own sentences are mapped; unrecognised text passes through. "The agent's words:"
+   labels a text only when the record shows the agent wrote it (`answeredByAgent`, carried into list copies as
+   `agentAnswer`; `humanOnly` by the held condition's fingerprint; `waitingOn`; an acknowledged Done check). A stuck
+   Done check's move says what it does: Queue another check only queues (it goes on the developer's Send), Open chat
+   once attempts are spent; Ask again, on a settled check, sends. Not covered: the main-agent role's own controls,
+   the Ask the main agent field, settings, docs and text agents read. Guarded by `tests/plain-chore-words.test.ts`,
+   `tests/plain-chore-words-render.test.ts` and `INVARIANTS` ([docs/workspaces.md](docs/workspaces.md)).
 
 ## Bugs
 

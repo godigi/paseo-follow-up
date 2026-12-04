@@ -193,7 +193,8 @@ test("the row: every kind draws the x top right, and it sends only follow.dismis
     assert.equal(labels.length, items.length, `${k.kind}: one x per row`);
     rpcCalls.length = 0;
     // Two clicks in place (dismiss-takes-two-clicks-in-place): the first arms the x and sends nothing.
-    const name = String(xs[0].props.accessibilityLabel).split(": ")[0];
+    // The x reads "<Remove item>: <what dismissing does>"; an item's own title may hold a colon.
+    const name = String(xs[0].props.accessibilityLabel).replace(/: it no longer needs you.*$/, "");
     await act(async () => { xs[0].props.onPress(); await new Promise(res => setTimeout(res, 20)); });
     assert.equal(rpcCalls.length, 0, `${k.kind}: one click sends nothing`);
     const armed = r.root.findAll(n => typeof n.props.onPress === "function" && n.props.accessibilityLabel === name);

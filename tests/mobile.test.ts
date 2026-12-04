@@ -19,7 +19,7 @@ test("sameText: the headline and a question's detail count as one sentence", () 
 
 test("Home's detail pane drops its headline when a Needs-you row already says it", async () => {
   const home = await source("client/home.tsx");
-  assert.match(home, /const echoed = !!s\.line && asks\.some\(i => sameText\(i\.title, s\.line\) \|\| \("detail" in i && sameText\(i\.detail, s\.line\)\)\)/);
+  assert.match(home, /const echoed = !!words\.line && asks\.map\(drawn\)\.some\(i => sameText\(i\.title, words\.line\) \|\| sameText\(i\.detail \?\? "", words\.line\)\)/, "the words on screen, compared with the words on screen");
   const pane = home.slice(home.indexOf("function DetailPane"), home.indexOf("function OverseerPane"));
   assert.match(pane, /: echoed \|\|/, "the headline branch is skipped when echoed");
 });
@@ -50,13 +50,13 @@ test("phones: the composer dock clears the bottom inset and keeps its hint off t
 
 test("the pill's title names the kind of ask, so the phone sheet doesn't repeat the ask under it", async () => {
   const pill = await source("client/pill.tsx");
-  assert.match(pill, /`Follow-up · \$\{state\.headline\.label\}/);
+  assert.match(pill, /`Follow-up · \$\{drawnHead\(state\.headline\)\.label\}/);
   assert.doesNotMatch(pill, /`Follow-up: \$\{state\.headline\.line\}/);
 });
 
 test("a Needs-you row doesn't repeat its question as its detail", async () => {
   const needs = await source("client/needs-you.tsx");
-  const guarded = [...needs.matchAll(/!!item\.detail && !sameText\(item\.detail, item\.title\.replace\(\/\^Q\\d\+ · \/, ""\)\)/g)].length;
+  const guarded = [...needs.matchAll(/!!shown\.detail && !sameText\(shown\.detail, shown\.title\.replace\(\/\^Q\\d\+ · \/, ""\)\)/g)].length;
   assert.equal(guarded, 2, "both row layouts skip a detail that only repeats the title");
   assert.ok(sameText("Q1 · Which fix should ship?".replace(/^Q\d+ · /, ""), "Which fix should ship?"));
 });
