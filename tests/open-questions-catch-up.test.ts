@@ -194,6 +194,7 @@ for (const compact of [true, false]) {
       assert.deepEqual(deck.names(/^Snooze agent flag/), [], "a question's card offers none");
       assert.equal(deck.names(/^No Later: questions stay/, true).length, 1, "and says why");
       await deck.press(/^Back/); await deck.press(/^Back/);
+      native.rpcCalls.length = 0;
       await deck.press(/^Snooze agent flag/);
       await deck.press(/^Tomorrow/);
       assert.deepEqual(moves.filter(m => m.name === "snooze").map(m => m.args[0]), [[MAIN]], "the flag alone");
