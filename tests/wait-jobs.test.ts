@@ -273,3 +273,40 @@ for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) for (const group 
     }
   });
 }
+
+/**
+ * a-stop-reaches-a-job-that-just-started (2026-12-04): the native launcher spawned the job's runner (its own session)
+ * and only then installed the TERM/INT/HUP handlers that forward a stop to it. A signal in between hit Node's default
+ * action: the launcher died and the job, out of reach in its own session, ran on (main's 1f0a4b08 run: SIGHUP, group,
+ * still_pending after 5 s against an 8 s sleep). A preload stalls the launcher right after spawn, so the signal lands in
+ * that window every time.
+ */
+for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
+  test(`native launcher forwards ${signal} that lands right after the job spawns`, async () => {
+    const f = await fixture();
+    let launcher: ReturnType<typeof spawn> | undefined;
+    try {
+      const ready = join(f.directory, 'ready'); const stopped = join(f.directory, 'stopped');
+      const stall = join(f.directory, 'stall-after-spawn.cjs');
+      // Holds the launcher's main thread for a while once spawn returns, as a loaded runner can.
+      await writeFile(stall, `const cp = require('node:child_process'); const spawn = cp.spawn;
+cp.spawn = (...args) => { const child = spawn(...args); const until = Date.now() + 1500; while (Date.now() < until && !require('node:fs').existsSync(${JSON.stringify(ready)})) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300); return child; };
+`);
+      const job = await f.jobs.prepare(f.owner, {
+        description: 'early termination', timeoutSeconds: 15,
+        command: `trap 'printf stopped > "${stopped}"; exit 143' TERM INT HUP; printf ready > "${ready}"; sleep 8; printf escaped > "${stopped}"`,
+      }, 'background-bash');
+      launcher = spawn('bash', ['-c', job.bashCommand], { detached: true, stdio: 'ignore', cwd: f.owner.cwd, env: { ...process.env, NODE_OPTIONS: `--require ${stall}` } });
+      const exited = new Promise<number | null>((resolve, reject) => { launcher!.once('exit', resolve); launcher!.once('error', reject); });
+      await waitForFile(ready);
+      process.kill(-launcher.pid!, signal);
+      const receipt = await f.jobs.wait(f.owner, { jobId: job.jobId, max_wait_seconds: 5 });
+      assert.equal(receipt.outcome, 'failed', 'the stop reached the job');
+      assert.equal(await exited, receipt.exitCode, 'native Bash gets the runner exit');
+      assert.equal(await readFile(stopped, 'utf8'), 'stopped', 'the command receives the signal and exits');
+    } finally {
+      if (launcher?.pid) { try { process.kill(-launcher.pid, 'SIGKILL'); } catch {} }
+      await f.close();
+    }
+  });
+}

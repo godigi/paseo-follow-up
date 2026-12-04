@@ -5,7 +5,7 @@ import { graphiteAuthToken } from "./graphite";
 import { WriteBehind } from "./write-behind";
 import { repoKey } from "../shared/reviewers";
 import {
-  commandName, detect, emptyPrWorkflowConfig, prWorkflowConfigSchema, repoSetting, resolveWorkflow, reviewFixFor,
+  commandName, detect, emptyPrWorkflowConfig, prWorkflowConfigSchema, repoSetting, resolveWorkflow, reviewFixFor, reviewCommentsFor, workspaceReviewComments, type ReviewComments,
   noReviewRepos, repoReview, setNoReviewRepos, type AgentWorkflow, type Detection, type PrWorkflow, type PrWorkflowConfig, type PrWorkflowView, type RepoWorkflowView, type ReviewFix,
 } from "../shared/pr-workflow";
 
@@ -107,7 +107,7 @@ export class PrWorkflowStore {
     const next = this.tail.then(async () => {
       const config = structuredClone(await this.read());
       work(config);
-      for (const [key, value] of Object.entries(config.repos)) { if (value.review === "team") delete value.review; if (!value.workflow && !value.mergeMethod && !value.reviewFix && !value.review && !value.deploy) delete config.repos[key]; }
+      for (const [key, value] of Object.entries(config.repos)) { if (value.review === "team") delete value.review; if (!value.workflow && !value.mergeMethod && !value.reviewFix && !value.reviewComments && !value.review && !value.deploy) delete config.repos[key]; }
       const parsed = prWorkflowConfigSchema.parse(config);
       this.cached = parsed; setNoReviewRepos(noReviewRepos(parsed));
       this.persist.set(parsed);
@@ -181,13 +181,16 @@ export class PrWorkflowStore {
    * hook text is per workspace, not per PR.
    */
   agentWorkflow(repo: string | null, repos: Iterable<string> = repo ? [repo] : []): AgentWorkflow {
-    const workflow: AgentWorkflow = { mode: this.cachedWorkflow(repo), reviewFix: commandName(reviewFixFor(this.current(), repo)) };
     const all = [...repos];
+    const comments = workspaceReviewComments((all.length ? all : [repo]).map(r => reviewCommentsFor(this.current(), r)));
+    // "reply" is today's text, so it isn't written: scopes.json and the hook stay byte-for-byte what they were.
+    const workflow: AgentWorkflow = { mode: this.cachedWorkflow(repo), reviewFix: commandName(reviewFixFor(this.current(), repo)), ...(comments !== "reply" ? { reviewComments: comments } : {}) };
     return all.length && all.every(r => repoReview(r) === "none") ? { ...workflow, noReview: true } : workflow;
   }
   reviewFix(repo: string | null): ReviewFix { return reviewFixFor(this.current(), repo); }
+  reviewComments(repo: string | null): ReviewComments { return reviewCommentsFor(this.current(), repo); }
 
-  async view(repos: Iterable<string>, fresh = false, github: (repo: string) => RepoWorkflowView["github"] = () => null): Promise<PrWorkflowView> {
+  async view(repos: Iterable<string>, fresh = false, github: (repo: string) => RepoWorkflowView["github"] = () => null, canMerge: (repo: string) => boolean | null = () => null): Promise<PrWorkflowView> {
     const config = await this.read();
     const machine = await this.machineState(fresh);
     const rows: RepoWorkflowView[] = [];
@@ -195,9 +198,9 @@ export class PrWorkflowStore {
       const d = await this.detect(repo, fresh, false);
       const { setting, inherits } = repoSetting(config, repo);
       const own = config.repos[repo];
-      rows.push({ repo, setting, inherits, detected: d.workflow, effective: resolveWorkflow(setting, d.workflow), reason: d.reason, path: d.path, mergeMethod: own?.mergeMethod ?? null, reviewFix: own?.reviewFix ?? null, review: own?.review ?? "team", deploy: own?.deploy ?? null, github: github(repo) });
+      rows.push({ repo, setting, inherits, detected: d.workflow, effective: resolveWorkflow(setting, d.workflow), reason: d.reason, path: d.path, mergeMethod: own?.mergeMethod ?? null, reviewFix: own?.reviewFix ?? null, reviewComments: own?.reviewComments ?? null, review: own?.review ?? "team", deploy: own?.deploy ?? null, github: github(repo), canMerge: canMerge(repo) });
     }
-    return { gt: { installed: machine.gtInstalled, signedIn: machine.signedIn }, default: config.default, reviewFix: config.reviewFix, repos: rows };
+    return { gt: { installed: machine.gtInstalled, signedIn: machine.signedIn }, default: config.default, reviewFix: config.reviewFix, reviewComments: config.reviewComments, repos: rows };
   }
 
 }

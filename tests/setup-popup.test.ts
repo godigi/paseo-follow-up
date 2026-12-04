@@ -2,12 +2,12 @@
 // the steps to done, on whichever Follow-up surface mounts first. Close (X) only puts it away on this device: setup stays
 // on its step, the server hears nothing, and Home keeps a "Finish setup" line that opens it again on that step. Existing
 // installs and upgrades see no popup and keep What's new; agents' setup tools are unchanged. The gate renders under the
-// strict native stand-in; fixtures are fictional.
+// strict native stand-in; fixtures are fictional. Since setup-never-shows-twice (invariant 244) Close is the host's.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import { readFileSync } from "node:fs";
-import { createElement as ce } from "react";
+import { Fragment, createElement as ce } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { testQueryClient } from "./support/query-client";
 import { ONBOARDING_ACTIONS, type OnboardingView } from "../shared/onboarding";
@@ -21,25 +21,27 @@ type Root = { root: { findAll(f: (n: Node) => boolean): Node[] }; unmount(): voi
 const { create, act } = await import("react-test-renderer" as string) as { create: (el: unknown, o?: unknown) => Root; act: (f: () => Promise<void> | void) => Promise<void> };
 const { rpc, rpcCalls } = await import("./support/native/plugin-client.mjs" as string) as { rpc: { reply: (name: string, input: unknown) => unknown }; rpcCalls: { name: string; input: unknown }[] };
 const { SetupGate, FinishSetupLine, resetSetupSession } = await import("../client/setup-gate");
-const { deviceStorage } = await import("../shared/settings-nav");
+const { deviceStorage, setViewStatus } = await import("../shared/settings-nav");
+// No device document in these renders: this device's Close is known (setup-never-shows-twice waits while it loads).
+setViewStatus("none");
 
-const view = (over: Partial<OnboardingView> = {}): OnboardingView => ({ install: "fresh", status: "new", step: "intro", show: true, offer: false, holdsAutoSends: true, ...over });
+const view = (over: Partial<OnboardingView> = {}): OnboardingView => ({ install: "fresh", status: "new", step: "intro", show: true, offer: false, holdsAutoSends: true, closed: false, reopened: false, ...over });
 const note = (version: string): ReleaseNote => ({ version, date: "2026-11-20", items: ["A change."] });
 
 // ---------- the rules ----------
 
 test("a first install opens the popup; existing installs, upgrades and settled setups never do", () => {
   assert.equal(setupPopup({ view: view(), closed: false, done: false }), "open");
-  assert.equal(setupPopup({ view: view({ status: "active", step: "defaults" }), closed: false, done: false }), "open");
+  assert.equal(setupPopup({ view: view({ status: "active", step: "setup" }), closed: false, done: false }), "open");
   for (const status of ["idle", "done", "skipped"] as const)
     assert.equal(setupPopup({ view: view({ install: "existing", status, show: false, holdsAutoSends: false }), closed: false, done: false }), "none", status);
   assert.equal(setupPopup({ view: undefined, closed: false, done: false }), "none", "nothing decides before the view loads");
 });
 
-test("Close puts the popup away on this device only; Home's Finish setup line names where setup stopped", () => {
-  const v = view({ status: "active", step: "defaults" });
+test("Close puts the popup away; Home's Finish setup line names where setup stopped", () => {
+  const v = view({ status: "active", step: "setup" });
   assert.equal(setupPopup({ view: v, closed: true, done: false }), "closed");
-  assert.deepEqual(finishSetupLine(v, true), { label: "Finish setup", step: "defaults" });
+  assert.deepEqual(finishSetupLine(v, true), { label: "Finish setup", step: "setup" });
   assert.equal(finishSetupLine(v, false), null, "no line while the popup is open");
   assert.equal(finishSetupLine(view({ install: "existing", status: "done", show: false }), true), null, "no line once setup is over");
   assert.equal(SETUP_CLOSED_KEY, "follow-up.setup.closed");
@@ -63,7 +65,7 @@ test("upgrades keep What's new; a first install shows no notes during or after s
 });
 
 test("agents' setup tools are unchanged: same actions, same tools", () => {
-  assert.deepEqual([...ONBOARDING_ACTIONS], ["start", "step", "finish", "skip", "restart", "dismiss-offer"]);
+  assert.deepEqual([...ONBOARDING_ACTIONS], ["start", "step", "finish", "skip", "restart", "dismiss-offer", "close"]);
   const mcp = readFileSync(new URL("../server/mcp.mjs", import.meta.url), "utf8");
   for (const tool of ["onboarding_status", "onboarding_checks", "set_onboarding"]) assert.match(mcp, new RegExp(`\\["${tool}", `), tool);
 });
@@ -86,10 +88,13 @@ rpc.reply = (name: string, input: unknown) => {
   if (name === "follow.set-onboarding") {
     const { action, step } = input as { action: string; step?: OnboardingView["step"] };
     if (action === "step" && step) current = { ...current, status: "active", step };
+    if (action === "close") current = { ...current, closed: true };
+    if (action === "start") current = { ...current, closed: false };
     return current;
   }
   if (name === "follow.onboarding-checks") return { checks: [], checkedAt: "2026-11-26T10:00:00.000Z" };
   if (name === "follow.pr-workflow") return { repos: [] };
+  if (name === "follow.agent-settings") return { roles: [], invalid: [], catalog: null };
   if (name === "follow.reviewer-settings") return { repos: [], config: { defaults: [], repos: {} } };
   if (name === "follow.updates") return { installKind: "git", phase: { kind: "idle" } };
   if (name === "follow.follow-settings") return { workspaces: [], enable_follow_every: true, enable_auto_sends_default: false };
@@ -117,25 +122,27 @@ test("a first install pops the popup on whichever surface mounts first, once", a
   await act(async () => { sidebar.unmount(); panel.unmount(); });
 });
 
-test("Close keeps the step and tells the server nothing; Finish setup reopens there; Continue moves through the same RPC", async () => {
-  current = view({ status: "active", step: "defaults" }); resetSetupSession(); deviceStorage.set(SETUP_CLOSED_KEY, null as never);
-  const gate = await mount(createElement(SetupGate, { surface: "home", theme, compact: desktop }));
+test("Close keeps the step and tells the host (every device); Finish setup reopens there; Continue moves through the same RPC", async () => {
+  current = view({ status: "active", step: "setup" }); resetSetupSession(); deviceStorage.set(SETUP_CLOSED_KEY, null as never);
+  // Home: the gate and its Finish setup line on one query cache, as in the app.
+  const gate = await mount(createElement(Fragment, null, createElement(SetupGate, { surface: "home", theme, compact: desktop }), createElement(FinishSetupLine, { theme, compact: desktop })));
+  const line = gate;
   assert.equal(dialogs(gate), 1);
   assert.match(progress(gate) ?? "", /^Step 2 of \d+$/, "opens on the saved step");
   const before = rpcCalls.filter(c => c.name === "follow.set-onboarding").length;
   await act(async () => { (pressable(gate, "Close")!.props.onPress as () => void)(); }); await tick();
   assert.equal(dialogs(gate), 0, "Close puts it away");
-  assert.equal(rpcCalls.filter(c => c.name === "follow.set-onboarding").length, before, "Close sends nothing: setup stays on its step");
-  assert.equal(current.step, "defaults");
-  const line = await mount(createElement(FinishSetupLine, { theme, compact: desktop }));
+  assert.deepEqual(rpcCalls.filter(c => c.name === "follow.set-onboarding").slice(before).map(c => c.input), [{ action: "close" }], "Close tells the host, and nothing else: setup stays on its step");
+  assert.equal(current.step, "setup");
   const open = pressable(line, "Finish setup");
   assert.ok(open, "Home shows Finish setup");
   await act(async () => { (open!.props.onPress as () => void)(); }); await tick();
   assert.equal(dialogs(gate), 1, "Finish setup opens the popup again");
   assert.match(progress(gate) ?? "", /^Step 2 of \d+$/, "on the step it was left on");
-  await act(async () => { (pressable(gate, "Continue")!.props.onPress as () => void)(); }); await tick();
+  // The one step is the last: its moves are Back (to the welcome page) and Finish, both through set-onboarding.
+  await act(async () => { (pressable(gate, "Back")!.props.onPress as () => void)(); }); await tick();
   assert.deepEqual(rpcCalls.filter(c => c.name === "follow.set-onboarding").at(-1)?.input, { action: "step", step: current.step }, "a move is the same set-onboarding step agents send");
-  await act(async () => { gate.unmount(); line.unmount(); });
+  await act(async () => { gate.unmount(); });
 });
 
 test("an existing install or an upgrade sees no popup and no Finish setup line", async () => {

@@ -17,12 +17,12 @@ import { prStatsInputSchema, prStatsOutputSchema, setPrStatsInputSchema, statsRe
 import { defineRpc, type PluginSubscriptionContract } from "@getpaseo/plugin";
 import { CONTEXT_ANSWER_MAX, CONTEXT_TARGETS, contextRequestSchema } from "./catch-up";
 import { HISTORY_FILTERS, QUESTION_ACTIONS } from "./your-questions";
-import { ONBOARDING_ACTIONS, ONBOARDING_STEPS, checksSchema, onboardingViewSchema } from "./onboarding";
+import { ONBOARDING_ACTIONS, stepSchema, checksSchema, onboardingViewSchema } from "./onboarding";
 import { z } from "zod";
 import { HISTORY_KINDS, pageInput } from "./paged";
 import { batchGlanceSchema, prGlanceSchema, questionGlanceSchema, taskGlanceSchema, prActionGlanceSchema } from "./history";
 import { actionChangeSchema, dispatchActionSchema, dispatchInputSchema, dispatchRecordSchema, settingsChangeSchema } from "./dispatch";
-import { inboxRowSchema } from "./inbox";
+import { agentTreeNodeSchema, inboxRowSchema } from "./inbox";
 import { briefSchema } from "./brief";
 import { batchSchema, idSchema, prSchema, textSchema, workspaceSchema } from "./model";
 import { listEntrySchema, readStampsSchema } from "./list";
@@ -95,7 +95,7 @@ export const agentCommandsRpc = defineRpc({ name: "follow.agent-commands", input
     pending: z.boolean().optional() }) });
 export const syncWorkspaceRpc = defineRpc({ name: "follow.sync", input: z.strictObject({ agentId: idSchema, summary: z.string().trim().min(1).max(1000),
   /** What the caller is working on toward the goal (shared/now.ts). Omitted keeps the last one; null clears it. */
-  milestone: milestoneInputSchema.optional() }), output: z.object({ workspaceId: idSchema, synced: z.literal(true) }) });
+  milestone: milestoneInputSchema.optional() }), output: z.object({ workspaceId: idSchema, synced: z.literal(true), /** The caller's due tasks, said here so its turn ends with no Stop block (invariant 246). */ due: z.string().optional() }) });
 const nowLineSchema = z.object({
   agentId: idSchema, role: z.enum(["main", "contributor"]),
   work: z.object({ text: z.string(), source: z.enum(NOW_SOURCES), done: z.array(z.string()), next: z.array(z.string()), position: z.object({ at: z.number().int(), of: z.number().int() }).nullable() }).nullable(),
@@ -109,7 +109,7 @@ export const registerPrRpc = defineRpc({ name: "follow.register-pr", input: z.st
 export const obligationRpc = defineRpc({ name: "follow.obligation", input: z.strictObject({ agentId: idSchema, workingAgentId: idSchema.optional(), id: idSchema.optional(), title: textSchema, status: z.enum(["pending", "waiting", "working", "blocked", "done", "waived"]), afterPrs: z.array(idSchema).optional(), dependencyStage: z.enum(["merged", "deployed"]).optional(), evidence: z.string().max(4000).optional(), ask: z.string().trim().min(1).max(1000).optional(), question: z.string().regex(/^Q\d+$/).optional(), need: z.enum(["decision", "action"]).optional(), enable_follow_up: z.boolean().optional(), communication: agentCommunicationSchema.optional(), trigger: taskTriggerInputSchema.strict().nullable().optional(), recheck: z.string().trim().min(1).max(40).optional(), new: z.boolean().optional() }), output: workspaceSchema.extend({ updatedObligationId: idSchema, note: z.string().optional() }) });
 export const declareDoneRpc = defineRpc({ name: "follow.done", input: z.strictObject({ agentId: idSchema, summary: textSchema }), output: z.object({ workspace: workspaceSchema, blockers: z.array(z.string()), unconfirmed: z.array(z.string()).default([]), alreadyDone: z.boolean().default(false), next: z.string().default("") }) });
 export const acknowledgeRpc = defineRpc({ name: "follow.acknowledge", input: z.strictObject({ agentId: idSchema, batchId: idSchema, /** in_progress: the agent or its own subagent is already on it (Batch.inProgress). */ outcome: z.enum(["completed", "blocked", "in_progress"]), result: textSchema, /** With blocked: only a person can move what is still open (Batch.humanOnly). */ humanOnly: z.boolean().optional(), /** The part only a person can move, with any outcome (Batch.waitingOn). */ waitingOn: z.string().max(500).optional() }), output: workspaceSchema });
-export const controlRpc = defineRpc({ name: "follow.control", input: z.object({ workspaceId: idSchema, enable_auto_sends: z.boolean().optional(), clearHold: z.boolean().optional(), retryBatchId: idSchema.optional(), /** Retry one capped task (Q49): its key. */ retryTask: z.string().max(400).optional(), /** Auto per task: a task key and whether Follow-up sends it. */ taskAuto: z.object({ key: z.string().max(400), auto: z.boolean() }).optional(), /** The developer's "Make main agent": one of the workspace's other root agents. */ mainAgentId: idSchema.optional(),
+export const controlRpc = defineRpc({ name: "follow.control", input: z.object({ workspaceId: idSchema, /** Add to repairs (invariant 222): a failing optional check joins the PR's checks repair. */ repairCheck: z.strictObject({ prKey: idSchema, check: z.string().trim().min(1).max(200) }).optional(), enable_auto_sends: z.boolean().optional(), clearHold: z.boolean().optional(), retryBatchId: idSchema.optional(), /** Retry one capped task (Q49): its key. */ retryTask: z.string().max(400).optional(), /** Auto per task: a task key and whether Follow-up sends it. */ taskAuto: z.object({ key: z.string().max(400), auto: z.boolean() }).optional(), /** The developer's "Make main agent": one of the workspace's other root agents. */ mainAgentId: idSchema.optional(),
   /** Later on a workspace-only Needs-you row; null is Bring back now. */ snooze: z.object({ until: z.string().trim().min(1).max(200) }).nullable().optional() }), output: workspaceSchema });
 export const refreshRpc = defineRpc({ name: "follow.refresh", input: z.object({ workspaceId: idSchema.optional() }), output: z.object({ ok: z.boolean() }) });
 
@@ -262,6 +262,8 @@ export const linkedIndexRpc = defineRpc({ name: "follow.linked-index", input: z.
  * `etag` (1.4.0): the client sends the tag of the answer it holds; when nothing changed the reply is
  * `{ unchanged: true }` with empty rows instead of the whole list again. Older clients omit it and get full answers.
  */
+/** A root agent's subagents as a tree (invariant 221), from the worker's directory snapshot: never a daemon read or a wake. */
+export const agentTreeRpc = defineRpc({ name: "follow.agent-tree", input: z.strictObject({ agentId: idSchema }), output: z.object({ nodes: z.array(agentTreeNodeSchema), more: z.number().int().nonnegative() }) });
 export const inboxListRpc = defineRpc({ name: "follow.inbox-list", input: z.object({ etag: z.string().max(64).optional() }), output: z.object({ etag: z.string().optional(), unchanged: z.boolean().optional(), enabled: z.boolean(), rows: z.array(inboxRowSchema), unsorted: z.array(inboxRowSchema).nullable(), firstRun: z.boolean(), batchUndo: z.object({ at: z.string(), count: z.number().int() }).nullable(), signOffs: z.number().int(), error: z.string().nullable(),
   /** Adoption share of needs_you over the last 7 days of flagged turns (R2). Optional for older daemons. */
   briefStats: z.object({ days: z.number().int(), total: z.number().int(), tool: z.number().int(), structured: z.number().int(), extraction: z.number().int(), fallback: z.number().int() }).optional(),
@@ -283,7 +285,7 @@ export const needsYouRpc = defineRpc({ name: "follow.needs-you", input: z.strict
   questions: z.array(z.string()).optional(),
   context: z.string().optional(),
   links: z.array(z.strictObject({ label: z.string(), url: z.string().optional(), path: z.string().optional(), pr: z.string().optional() })).optional(),
-}), output: z.object({ ok: z.literal(true), briefId: z.string(), /** Decisions the developer had dismissed: left off the card, and why. */ note: z.string().optional() }) });
+}), output: z.object({ ok: z.literal(true), briefId: z.string(), /** The caller's due tasks (invariant 246). */ due: z.string().optional(), /** Decisions the developer had dismissed: left off the card, and why. */ note: z.string().optional() }) });
 /** Home's detail pane: the full stored brief for one agent (the list carries only its one-liner). */
 // The message queue (server/message-queue.ts): what waits to go to agents, and Retry or Cancel on one item.
 export const queueListRpc = defineRpc({ name: "follow.queue-list", input: z.strictObject({ workspaceId: idSchema.optional(), agentId: idSchema.optional() }), output: z.object({ items: z.array(queueViewSchema), recent: z.array(queueViewSchema) }) });
@@ -344,6 +346,20 @@ export const contextListRpc = defineRpc({ name: "follow.context-list", input: z.
 export const questionActionRpc = defineRpc({ name: "follow.question-action", input: z.strictObject({ id: z.string().min(1).max(80), action: z.enum([...QUESTION_ACTIONS, "seen"]),
   text: z.string().trim().min(1).max(2000).optional(), images: imageUploadsSchema.optional() }),
   output: z.object({ request: contextRequestSchema, reply: contextRequestSchema.optional(), taskId: z.string().optional() }) });
+/**
+ * The daily brief (shared/daily-brief.ts, invariant 197): Home's brief pane and `daily_brief` read the same model.
+ * `meetings` is the morning read's calendar for today (null: none read today); the client builds the rest live.
+ */
+const dailyBriefItemSchema = z.object({ id: z.string(), kind: z.enum(["needs", "nobody"]), title: z.string(), why: z.string(), where: z.string(),
+  open: z.union([z.object({ kind: z.literal("row"), key: z.string() }), z.object({ kind: z.literal("issue"), key: z.string(), url: z.string().nullable() })]), tool: z.string(),
+  section: z.enum(["needs", "work"]).nullable() });
+export const dailyBriefRpc = defineRpc({ name: "follow.daily-brief", input: z.strictObject({}), output: z.object({
+  meetings: z.array(z.object({ title: z.string(), start: z.string().nullable(), end: z.string().nullable().optional(), url: z.string().nullable() })).nullable(),
+  meetingsAt: z.string().nullable(), timeZone: z.string(),
+  brief: z.object({ headline: z.string(),
+    day: z.object({ from: z.number(), to: z.number(), now: z.number().nullable(), meetings: z.array(z.object({ title: z.string(), url: z.string().nullable(), from: z.number(), to: z.number(), time: z.string() })),
+      minute: z.number(), open: z.array(z.object({ from: z.number(), to: z.number() })), longest: z.object({ from: z.number(), to: z.number() }).nullable() }).nullable(),
+    today: z.array(dailyBriefItemSchema), more: z.number().int(), sorted: z.object({ cleared: z.string().nullable(), away: z.number().int(), waiting: z.number().int() }) }) }) });
 /** Catch up's deck as the developer's Home would deal it (agent parity: an agent sees what the developer goes through). */
 export const catchUpDeckRpc = defineRpc({ name: "follow.catch-up-deck", input: z.strictObject({}), output: z.object({
   cards: z.array(z.object({ key: z.string(), kind: z.string(), workspaceId: z.string().nullable(), agentId: z.string().nullable(), title: z.string(), line: z.string(),
@@ -375,7 +391,7 @@ export const setOutsideRunsRpc = defineRpc({ name: "follow.set-outside-runs", in
 // Getting started (1.4.0-beta.10): the setup flow's progress and its readiness checks. Choices write through the
 // Settings screen's own RPCs and settings documents; these only hold where the flow is.
 export const onboardingRpc = defineRpc({ name: "follow.onboarding", input: z.object({}), output: onboardingViewSchema });
-export const setOnboardingRpc = defineRpc({ name: "follow.set-onboarding", input: z.strictObject({ action: z.enum(ONBOARDING_ACTIONS), step: z.enum(ONBOARDING_STEPS).optional() }), output: onboardingViewSchema });
+export const setOnboardingRpc = defineRpc({ name: "follow.set-onboarding", input: z.strictObject({ action: z.enum(ONBOARDING_ACTIONS), step: stepSchema.optional() }), output: onboardingViewSchema });
 /** Run on demand while the flow is open, cached a minute; `fresh` is Check again. Never polled. */
 export const onboardingChecksRpc = defineRpc({ name: "follow.onboarding-checks", input: z.object({ fresh: z.boolean().optional() }), output: checksSchema });
 /**

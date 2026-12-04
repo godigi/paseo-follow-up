@@ -13,6 +13,7 @@ import { promisify } from 'node:util';
 import { DaemonClient } from '@getpaseo/client/internal/daemon-client';
 import { harness } from "./harness.mjs";
 import { harnessEnv } from "./harness-env.mjs";
+import { launchPersistentContext } from "./harness-browser.mjs";
 await harness();
 const exec = promisify(execFile);
 const preview = JSON.parse(await readFile('.preview-isolated.json', 'utf8'));
@@ -112,7 +113,7 @@ try {
   // ── Screens before acting: panel + PR sheet (#21 ready, Auto-merge switch), desktop/phone × dark/light.
   const { chromium } = createRequire(process.env.SEND_TO_PASEO_SOURCE + '/extension/package.json')('playwright-core');
   const profile = await mkdtemp(join(tmpdir(), 'follow-github-browser-'));
-  const context = await chromium.launchPersistentContext(profile, { executablePath: process.env.STP_CHROMIUM, headless: true, viewport: { width: 1440, height: 1000 }, args: ['--disable-extensions', '--no-first-run'] });
+  const context = await launchPersistentContext(chromium, profile, { executablePath: process.env.STP_CHROMIUM, headless: true, viewport: { width: 1440, height: 1000 }, args: ['--disable-extensions', '--no-first-run'] });
   context.on('weberror', e => errors.push(String(e.error()).slice(0, 300)));
   try {
     const page = await context.newPage();

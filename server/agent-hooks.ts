@@ -5,6 +5,9 @@ import { homedir, tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { hookSource } from "./hook-source";
 import { backupOnce, writeTarget, writeThrough } from "./write-through";
+import { dueByAgent, pickNudges, type NudgeReceipt } from "../shared/task-due";
+import { dueBlock } from "../shared/turn-checks.mjs";
+import type { Workspace } from "../shared/model";
 
 
 const events = ["SessionStart", "UserPromptSubmit", "PostToolUse", "Stop"];
@@ -79,6 +82,32 @@ export class AgentHooks {
   async confirm(workspaceId: string, agentId: string, summary: string): Promise<void> {
     if (!/^[\w-]+$/.test(agentId)) throw new Error("Unsupported agent identity");
     await atomic(join(this.directory, "hook-state", `sync-${agentId}.json`), { workspaceId, at: Date.now(), summary });
+  }
+  /**
+   * Invariant 203: an agent that settled its batch (acknowledge_batch completed or blocked) has said what it did, so that
+   * counts as the turn's sidebar sync and as its needs_you, so the Stop hook asks for no continuation on top of it. A harness run
+   * of a 40-workspace install drew one such continuation per Auto-send repair turn, each larger than the repair.
+   */
+  async acknowledged(workspaceId: string, agentId: string, outcome: string, result: string): Promise<void> {
+    if (outcome === "in_progress") return;
+    await this.confirm(workspaceId, agentId, result.slice(0, 500));
+    await atomic(join(this.directory, "hook-state", `settled-${agentId}.json`), { workspaceId, at: Date.now(), outcome });
+  }
+  /**
+   * Invariant 246 (a-turn-end-reminder-is-never-an-error): the caller's due tasks, for its turn-end call's reply
+   * (sync_workspace, needs_you), counted in the receipt the Stop hook and the turn-end event read (`pickNudges`), so a
+   * turn that made its turn-end calls leaves the hook nothing to say. Undefined when nothing is due or all were said.
+   */
+  async dueFor(w: Workspace, agentId: string, now = Date.now()): Promise<string | undefined> {
+    if (!/^[\w-]+$/.test(w.id)) return undefined;
+    const due = dueByAgent(w, now)[agentId];
+    if (!due?.length) return undefined;
+    const path = join(this.directory, "hook-state", `task-nudges-${w.id}.json`);
+    const raw = await readFile(path, "utf8").then(t => JSON.parse(t) as unknown, () => null);
+    const picked = pickNudges(due, raw && typeof raw === "object" && !Array.isArray(raw) ? raw as NudgeReceipt : {}, now);
+    if (!picked.lines.length) return undefined;
+    await atomic(path, picked.receipt);
+    return dueBlock(picked.lines, true);
   }
   async stop(): Promise<void> {
     await rm(join(this.directory, "hooks-enabled.json"), { force: true });

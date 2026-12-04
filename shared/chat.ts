@@ -4,7 +4,7 @@ import { z } from "zod";
 import { toolResult } from "./tool-result";
 
 /** Follow-up's own messages and tool calls, recognised in agent chats so they render as compact rows. */
-export const FOLLOW_TOOLS = ["workspace_status", "sync_workspace", "enroll_workspace", "register_pr", "exclude_stack", "update_obligation", "acknowledge_batch", "declare_done", "ask_question", "record_answer", "withdraw_question", "set_spec", "note_question", "show_card"] as const;
+export const FOLLOW_TOOLS = ["workspace_status", "sync_workspace", "enroll_workspace", "register_pr", "exclude_stack", "update_obligation", "acknowledge_batch", "declare_done", "ask_question", "record_answer", "withdraw_question", "set_spec", "note_question", "show_card", "context_reply"] as const;
 export type FollowTool = (typeof FOLLOW_TOOLS)[number];
 
 /**
@@ -56,7 +56,7 @@ function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 /** The JSON object in a result's text (toolResult's text: Claude's { output }, MCP content, or a plain string). */
-function json(text: string | undefined): Record<string, unknown> | null {
+export function json(text: string | undefined): Record<string, unknown> | null {
   if (!text) return null;
   const parse = (body: string) => { try { const value = JSON.parse(body); return record(value) ? value : null; } catch { return null; } };
   // Some providers wrap the reply in extra text; the receipt is the outermost JSON object.
@@ -73,12 +73,12 @@ const RUNNING: Record<FollowTool, string> = {
   acknowledge_batch: "Reporting back on the message…", declare_done: "Checking whether the work is done…",
   ask_question: "Asking you a question…", record_answer: "Recording your answer…", withdraw_question: "Withdrawing a question…", set_spec: "Saving the spec link…",
   show_card: "Showing it in Follow-up…",
-  note_question: "Adding to Your questions…",
+  note_question: "Adding to Your questions…", context_reply: "Answering your question…",
 };
 const NAMES: Record<FollowTool, string> = {
   workspace_status: "Follow-up status", sync_workspace: "Follow-up sync", enroll_workspace: "Goal update", register_pr: "PR registration",
   exclude_stack: "Stack exclusion", update_obligation: "Task update", acknowledge_batch: "Message report", declare_done: "Done check",
-  ask_question: "Question", record_answer: "Answer record", withdraw_question: "Question withdrawal", set_spec: "Spec link", note_question: "Your questions", show_card: "Shown in Follow-up",
+  ask_question: "Question", record_answer: "Answer record", withdraw_question: "Question withdrawal", set_spec: "Spec link", note_question: "Your questions", show_card: "Shown in Follow-up", context_reply: "Question reply",
 };
 
 /** One line for a finished Follow-up tool call, plus the text it opens to. */
@@ -114,6 +114,7 @@ export function toolRow(tool: FollowTool, status: "running" | "completed" | "fai
       return { ...base, state: "done", tone: "warning", line: `${id ? `${id} · ` : ""}${firstLine(str(input.title) || str(question?.title))} · asked`, more: [str(input.question), str(result?.instruction)].filter(Boolean).join("\n\n") || more };
     }
     case "note_question": return { ...base, state: "done", line: "Added to Your questions", more: [str(input.question), "The answer is kept when this turn ends."].filter(Boolean).join("\n\n") };
+    case "context_reply": return { ...base, state: "done", line: "Answered your question", more: str(input.text) || more };
     case "record_answer": return { ...base, state: "done", line: `${str(input.id)} · answer recorded: ${firstLine(str(input.choice))}`, more: str(input.words) || more };
     case "withdraw_question": return { ...base, state: "done", line: `${str(input.id)} · withdrawn: ${firstLine(str(input.reason))}`, more };
     case "set_spec": {
@@ -148,23 +149,25 @@ export function toolRow(tool: FollowTool, status: "running" | "completed" | "fai
  */
 export const TOOL_PRESENTATION: Record<string, "routine" | "moment"> = {
   workspace_status: "routine", workspace_now: "routine", sync_workspace: "routine", enroll_workspace: "routine", register_pr: "routine", exclude_stack: "routine",
-  update_obligation: "routine", acknowledge_batch: "routine", record_answer: "routine", withdraw_question: "routine", show_card: "routine", workspace_cards: "routine", card_action: "routine",
+  update_obligation: "routine", acknowledge_batch: "routine", record_answer: "routine", withdraw_question: "routine", workspace_cards: "routine", card_action: "routine",
   workspace_about: "routine", agent_settings: "routine", needs_you: "routine", list_prs: "routine", add_reviewers: "routine",
   enable_merge_when_ready: "routine", disable_merge_when_ready: "routine", send_repairs: "routine", set_auto_send: "routine", clear_hold: "routine", snooze_workspace: "routine", ai_rename: "routine", pin_workspace: "routine",
   linear_queue: "routine", brief_settings: "routine", set_brief_settings: "routine", brief_plan: "routine", set_brief_plan: "routine", brief_chat_search: "routine", brief_sources: "routine", set_brief_sources: "routine", compass_find: "routine", compass_note: "routine", why_suggested: "routine", set_compass: "routine", read_compass: "routine", sweep_queue: "routine", dispatch_sources: "routine", dispatch_records: "routine", dispatch_undo: "routine", dispatch_actions: "routine", set_dispatch_actions: "routine", dispatch_settings: "routine", set_dispatch_settings: "routine",
-  retry_batch: "routine", inbox_list: "routine", sign_off: "routine", set_finish_flags: "routine", set_priorities: "routine", agent_digest: "routine",
+  retry_batch: "routine", add_repair: "routine", inbox_list: "routine", sign_off: "routine", set_finish_flags: "routine", set_priorities: "routine", agent_digest: "routine",
   route_candidates: "routine", send_to_agent: "routine", start_workspace: "routine", display_settings: "routine", set_display: "routine",
   follow_settings: "routine", set_follow_settings: "routine", project_settings: "routine", set_project_tracking: "routine", pr_workflow: "routine",
   set_pr_workflow: "routine", pr_stats: "routine", pr_stats_settings: "routine", set_pr_stats: "routine", reviewer_settings: "routine", reviewer_suggestions: "routine", save_reviewers: "routine", set_agent_setting: "routine",
   set_wait_for_jobs: "routine", set_outside_runs: "routine", onboarding_status: "routine", onboarding_checks: "routine", set_onboarding: "routine", rank_status: "routine",
-  rerank_priorities: "routine", overseer_status: "routine", overseer_start: "routine", overseer_restart: "routine", overseer_ask: "routine", catch_up_deck: "routine", context_requests: "routine", ask_context: "routine", context_reply: "routine", question_action: "routine", wait_for_checks: "routine",
+  rerank_priorities: "routine", overseer_status: "routine", overseer_start: "routine", overseer_restart: "routine", overseer_ask: "routine", catch_up_deck: "routine", daily_brief: "routine", context_requests: "routine", ask_context: "routine", context_reply: "routine", question_action: "routine", wait_for_checks: "routine",
   inbox_brief: "routine", brief_action: "routine", queue_list: "routine", queue_action: "routine", inbox_act: "routine", answer_question: "routine", dismiss_question: "routine", dismiss_item: "routine", run_recovery: "routine",
   set_workspace_spec: "routine", link_item: "routine", unlink_item: "routine", link_items: "routine", set_linked_items: "routine", set_task_trigger: "routine", pr_controls: "routine", browser_status: "routine", trust_bypass_status: "routine",
   release_notes: "routine", updates_status: "routine", check_updates: "routine", set_updates: "routine", install_update: "routine", retry_move: "routine", report_issue: "routine", report_send: "routine", make_main_agent: "routine", find_action: "routine", run_action: "routine", wait_prepare_job: "routine", wait_for_job: "routine", wait_get_job: "routine",
   // The developer's moments: the workspace is done, or the agent asked them something. needs_you runs every turn, so a
   // card there would be noise; the inbox already carries it.
   // note_question: the developer's chat question went on Your questions, one quiet line under their message.
-  declare_done: "moment", ask_question: "moment", note_question: "moment",
+  // show_card: the first show of each card, a card that opens it (shared/moments.ts); later shows and removes fold into it,
+  // as do record_answer, withdraw_question and context_reply for a drawn question (foldsIntoMoment).
+  declare_done: "moment", ask_question: "moment", note_question: "moment", show_card: "moment",
 };
 export const MOMENT_TOOLS = Object.keys(TOOL_PRESENTATION).filter(t => TOOL_PRESENTATION[t] === "moment") as FollowTool[];
 
@@ -176,25 +179,30 @@ export type MomentLedger = Map<string, string>;
 export const createMomentLedger = (): MomentLedger => new Map();
 const LEDGER_LIMIT = 500;
 
+/** One of Follow-up's tool calls, by tool name or the CLI bridge's shell form: its tool, input and result text. */
+export function followCall(item: TimelineToolCall): { tool: FollowTool; input: Record<string, unknown>; output: string | undefined; isError: boolean } | null {
+  const detail = item.detail;
+  const tool = followToolName(item.name);
+  if (tool) {
+    const input = record(detail) && record(detail.input) ? detail.input : {};
+    const output = record(detail) && "output" in detail ? toolResult(detail.output).text : undefined;
+    return { tool, input, output, isError: record(detail) && toolResult(detail.output).isError };
+  }
+  if (!record(detail) || detail.type !== "shell" || typeof detail.command !== "string") return null;
+  const call = followShellCall(detail.command);
+  if (!call) return null;
+  return { tool: call.tool, input: call.input, output: toolResult(detail.output).text || undefined, isError: toolResult(detail.output).isError };
+}
+
 /**
  * The plugin row for a Follow-up tool call, or undefined to leave it as Paseo's own grouped tool call. Pure apart from
  * the ledger, which keeps the first call that drew each Done card.
  */
 export function followTimelineItem(item: TimelineToolCall, ledger: MomentLedger): ToolRow | undefined {
-  const detail = item.detail;
-  let tool = followToolName(item.name);
-  let input: Record<string, unknown> = {};
-  let output: string | undefined;
-  if (tool) {
-    if (record(detail) && record(detail.input)) input = detail.input;
-    output = record(detail) && "output" in detail ? toolResult(detail.output).text : undefined;
-  } else if (record(detail) && detail.type === "shell" && typeof detail.command === "string") {
-    const call = followShellCall(detail.command);
-    if (!call) return undefined;
-    tool = call.tool; input = call.input; output = toolResult(detail.output).text || undefined;
-  } else return undefined;
-  if (TOOL_PRESENTATION[tool] !== "moment" || item.status !== "completed") return undefined;
-  if (record(detail) && toolResult(detail.output).isError) return undefined;
+  const call = followCall(item);
+  if (!call) return undefined;
+  const { tool, input, output } = call;
+  if (TOOL_PRESENTATION[tool] !== "moment" || item.status !== "completed" || call.isError) return undefined;
   const row = toolRow(tool, "completed", input, output);
   if (tool !== "declare_done") return row;
   if (!row.done) return undefined;

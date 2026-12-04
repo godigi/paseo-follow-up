@@ -1,5 +1,5 @@
-import { createContext, useEffect, useState } from "react";
-import { Image, Platform } from "react-native";
+import { createContext, useEffect, useRef, useState } from "react";
+import { Image, Platform, type View } from "react-native";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRpc } from "@getpaseo/plugin/client";
 import { cardActRpc, cardMediaRpc, cardsRpc } from "../shared/contracts";
@@ -112,6 +112,28 @@ export function goToCard(workspaceId: string, cardId: string, compact: boolean):
     if (on?.scrollIntoView) { on.scrollIntoView({ block: "start", behavior: "smooth" }); return; }
   }
   openCardLarge(workspaceId, cardId);
+}
+
+/** A Needs-you question as a place `revealQuestion` scrolls to (the same registry as cards, keyed `question:<id>`). */
+export function useQuestionTarget(workspaceId: string, questionId: string) {
+  const ref = useRef<View>(null);
+  useEffect(() => registerCard(workspaceId, `question:${questionId}`, { node: ref.current, open: () => undefined }), [workspaceId, questionId]);
+  return ref;
+}
+/**
+ * Scrolls to a question in a Follow-up view that is opening (a chat's question card, invariant 195): it waits up to
+ * `REVEAL_WAIT_MS` for the view to draw it, then scrolls it to the middle (web). Elsewhere the view opening is the move.
+ */
+export const REVEAL_WAIT_MS = 3000;
+export function revealQuestion(workspaceId: string, questionId: string): void {
+  if (Platform.OS !== "web") return;
+  const started = Date.now();
+  const look = () => {
+    const on = (mounted.get(key(workspaceId, `question:${questionId}`)) ?? []).map(e => e.node as DomEl | null).find(n => n?.getClientRects?.().length && (n.checkVisibility?.() ?? true));
+    if (on?.scrollIntoView) { on.scrollIntoView({ block: "center", behavior: "smooth" }); return; }
+    if (Date.now() - started < REVEAL_WAIT_MS) setTimeout(look, 150);
+  };
+  setTimeout(look, 0);
 }
 
 /** The card a screen is showing (Open large): its question's "below" row would point at the card it is docked under, so it skips it. */

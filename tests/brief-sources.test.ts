@@ -96,7 +96,7 @@ test("calendar and mail replies parse tolerantly; a time range fits whatever inp
   const json = JSON.stringify({ events: [{ summary: "Planning", start: { dateTime: "2026-11-24T10:00:00+02:00" }, htmlLink: "https://calendar.example.com/e/1" }, { title: "1:1 with bob", startTime: "2026-11-24T09:00:00Z" }, { title: "no start" }] });
   assert.deepEqual(parseEvents(json).map(e => e.title), ["1:1 with bob", "Planning"]);
   assert.deepEqual(parseEvents(JSON.stringify({ text: json }))[1].url, "https://calendar.example.com/e/1", "JSON inside a string field");
-  assert.deepEqual(parseEvents("- 09:30–10:00 Standup\n- 14:00 Design review"), [{ title: "Standup", start: "09:30", url: null }, { title: "Design review", start: "14:00", url: null }]);
+  assert.deepEqual(parseEvents("- 09:30–10:00 Standup\n- 14:00 Design review"), [{ title: "Standup", start: "09:30", url: null, end: "10:00" }, { title: "Design review", start: "14:00", url: null }]);
   assert.deepEqual(parseMail(JSON.stringify({ messages: [{ subject: "Can you review the rollout plan?", from: { name: "carol" }, date: "2026-11-24" }] })), [{ from: "carol", subject: "Can you review the rollout plan?", at: "2026-11-24", url: null }]);
   assert.deepEqual(rangeArgs(["timeMin", "timeMax", "timeZone"], "a", "b", "Europe/Paris"), { timeMin: "a", timeMax: "b", timeZone: "Europe/Paris" });
   assert.deepEqual(rangeArgs(["start", "end"], "a", "b", "Europe/Paris"), { start: "a", end: "b" });

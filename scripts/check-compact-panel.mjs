@@ -7,6 +7,7 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import { harness } from "./harness.mjs";
 import { harnessEnv } from "./harness-env.mjs";
+import { launchPersistentContext } from "./harness-browser.mjs";
 await harness();
 const preview=JSON.parse(await readFile('.preview-isolated.json','utf8'));
 assert.ok(preview.root.startsWith('/tmp/follow-install-')&&preview.home===preview.root+'/home');
@@ -29,7 +30,7 @@ const env=harnessEnv(preview.root,{home:preview.home,set:{PASEO_DAEMON_URL:`ws:/
 await promisify(execFile)('paseo',['--home',preview.home,'plugin','reload','follow-up','--json'],{env,timeout:120000});
 const {chromium}=createRequire(process.env.SEND_TO_PASEO_SOURCE+'/extension/package.json')('playwright-core');
 const profile=await mkdtemp(join(tmpdir(),'follow-compact-browser-'));
-const context=await chromium.launchPersistentContext(profile,{executablePath:process.env.STP_CHROMIUM,headless:true,viewport:{width:1440,height:1050},args:['--disable-extensions','--no-first-run']});
+const context=await launchPersistentContext(chromium, profile,{executablePath:process.env.STP_CHROMIUM,headless:true,viewport:{width:1440,height:1050},args:['--disable-extensions','--no-first-run']});
 const errors=[];context.on('weberror',e=>errors.push(String(e.error())));
 try{
 const page=await context.newPage();await fetch(`http://127.0.0.1:${preview.port}/llms.txt`);await page.goto(`http://127.0.0.1:${preview.port}/`);

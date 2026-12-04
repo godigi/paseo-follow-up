@@ -72,20 +72,25 @@ export function useQuestionContext(workspaceId: string, questionId: string): { r
  * button. Open, it is Catch up's panel (suggestions, then your own words) in Catch up's sheet; asked, the card says it
  * is waiting; answered, the answer sits on the question. `children` are the row's other quiet links (they follow it).
  */
-export function QuestionMoreContext({ workspace: w, question: q, theme, compact, openAgent, children }: { workspace: Pick<ListWorkspace, "id" | "mainAgentId">; question: Pick<ListQuestion, "id" | "title" | "askedBy">; theme: Theme; compact: boolean; openAgent?: (agentId: string) => void; children?: ReactNode }) {
+export function QuestionMoreContext({ workspace: w, question: q, theme, compact, openAgent, children, controlled }: { workspace: Pick<ListWorkspace, "id" | "mainAgentId">; question: Pick<ListQuestion, "id" | "title" | "askedBy">; theme: Theme; compact: boolean; openAgent?: (agentId: string) => void; children?: ReactNode;
+  /** The question block opens it from an icon in its action row (MoreContextButton): no text link here, only the sheet and the answer. */
+  controlled?: { open: boolean; setOpen: (open: boolean) => void } }) {
   const c = theme.colors;
   const { request, ask } = useQuestionContext(w.id, q.id);
-  const [open, setOpen] = useState(false);
+  const [own, setOwn] = useState(false);
+  const open = controlled ? controlled.open : own;
+  const setOpen = controlled ? controlled.setOpen : setOwn;
   const asking = request?.state === "asking";
   const agentId = q.askedBy ?? w.mainAgentId ?? null;
   const chatOf = request?.askedOf ?? w.mainAgentId ?? null;
   const onAsk = async (words: string, images?: ImageUpload[]) => { await ask!(words, `${q.id} · ${q.title}`, agentId, images); setOpen(false); };
-  const link = !!ask && !asking && !open && <Pressable accessibilityRole="button" accessibilityLabel={`More context on ${q.id}`} accessibilityHint="Ask the agent to explain this question" hitSlop={6} onPress={() => setOpen(true)}
+  const link = !controlled && !!ask && !asking && !open && <Pressable accessibilityRole="button" accessibilityLabel={`More context on ${q.id}`} accessibilityHint="Ask the agent to explain this question" hitSlop={6} onPress={() => setOpen(true)}
     style={({ hovered, pressed }: { hovered?: boolean; pressed: boolean }) => ({ flexDirection: "row", alignItems: "center", gap: 6, alignSelf: "flex-start", minHeight: compact ? 44 : 28, paddingHorizontal: 4, marginLeft: -4, borderRadius: 6, opacity: pressed ? 0.7 : 1, backgroundColor: hovered ? withAlpha(c.foreground, 0.05) : "transparent" })}>
     <Icon name="Sparkles" size={14} color={c.foregroundMuted} />
     <Text style={{ color: c.foregroundMuted, fontSize: 13, lineHeight: 18, fontWeight: "500" }}>{request ? "Ask more" : "More context"}</Text>
   </Pressable>;
   if (!ask && !request && !children) return null;
+  if (controlled && !request && !open) return null;
   return <View {...({ dataSet: { moreContext: q.id } } as object)} style={{ gap: 8 }}>
     {request && <ContextAnswer theme={theme} compact={compact} request={request} waiting={false} onQuestion agent="the agent"
       openChat={() => { if (chatOf) openAgent?.(chatOf); }} chatDisabled={!openAgent || !chatOf} openAgent={openAgent} />}
@@ -200,9 +205,20 @@ export function MorePanel({ theme, compact, onClose, onAsk, footnote = CATCH_UP_
     {!!error && <Text accessibilityRole="alert" style={[t.meta, { color: c.statusDanger }]}>{error}</Text>}
     <View {...({ dataSet: { askAgent: "1" } } as object)} style={{ flexDirection: "row" }}>
       <Button theme={theme} compact={compact} grow={compact} kind="primary" icon="MessageSquareText" title="Ask the agent" loading={busy} disabled={!words.trim() || busy || !!img.blocked}
-        accessibilityHint={compact ? "Asks this workspace's main agent, which may wake it" : `Asks this workspace's main agent, which may wake it. ${keyLabel("⌘↵", isMac())}`} onPress={send} />
+        accessibilityHint={compact ? "Asks this workspace's agent, which may wake it" : `Asks this workspace's agent, which may wake it. ${keyLabel("⌘↵", isMac())}`} onPress={send} />
     </View>
     </View>
   </View>;
 }
 
+
+/**
+ * More context as an icon in the question block's action row (one-question-block, invariant 206): same request and
+ * recipient as everywhere (more-context-is-the-same-on-every-surface), no row of its own. Hidden while an ask is out
+ * (the answer shows in the block) or when there is no one to ask.
+ */
+export function MoreContextButton({ workspace: w, question: q, theme, compact, open, onOpen }: { workspace: Pick<ListWorkspace, "id">; question: Pick<ListQuestion, "id">; theme: Theme; compact: boolean; open: boolean; onOpen: () => void }) {
+  const { request, ask } = useQuestionContext(w.id, q.id);
+  if (!ask || request?.state === "asking" || open) return null;
+  return <IconButton theme={theme} compact={compact} icon="Sparkles" label={`More context on ${q.id}`} tooltip onPress={onOpen} />;
+}

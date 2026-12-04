@@ -22,7 +22,7 @@ export type BriefSourcesDeps = {
   probe: (id: RecipeId | "github") => Promise<void>;
   deviceZone: () => string | null;
   /** One Ask of a server (server/ask.ts askSource, bound to the worker's directory, jobs and the Summary's role). */
-  ask?: (server: string, opts: { since: number; plan: AskPlan | null; timeZone: string }) => Promise<AskResult>;
+  ask?: (server: string, opts: { since: number; plan: AskPlan | null; timeZone: string; trigger?: "developer" | "background" }) => Promise<AskResult>;
   /** The governor says the VM is tight: the morning's asks wait (they spend model calls). */
   tight?: () => boolean;
   /**
@@ -123,12 +123,12 @@ export class BriefSources {
     if (change.retry && !this.retrying.has(change.retry)) {
       const row = rows.find(r => r.id === change.retry)!;
       this.retrying.add(row.id);
-      void (row.kind === "ask" ? this.ask(row, false) : this.retry(row)).finally(() => { this.retrying.delete(row.id); this.d.onChange?.(); });
+      void (row.kind === "ask" ? this.ask(row, false, "developer") : this.retry(row)).finally(() => { this.retrying.delete(row.id); this.d.onChange?.(); });
     }
     if (change.preview && !this.previewing.has(change.preview)) {
       const row = rows.find(r => r.id === change.preview)!;
       this.previewing.add(row.id);
-      void this.ask(row, true).finally(() => { this.previewing.delete(row.id); this.d.onChange?.(); });
+      void this.ask(row, true, "developer").finally(() => { this.previewing.delete(row.id); this.d.onChange?.(); });
     }
     this.d.onChange?.();
     return this.view();
@@ -141,13 +141,13 @@ export class BriefSources {
    * One Ask of an Ask source (a preview, a Retry or the morning's): its plan reused while fresh, its result kept as
    * the source's last ask. "Since" is its last morning ask, else a day ago.
    */
-  private async ask(row: BriefSource, preview: boolean): Promise<void> {
+  private async ask(row: BriefSource, preview: boolean, trigger: "developer" | "background" = "background"): Promise<void> {
     if (!this.d.ask || !row.server) return;
     const file = await this.d.store.read();
     const last = file.sources.asked[row.id];
     const since = last && !last.preview ? Date.parse(last.at) : this.now() - 86_400_000;
     const timeZone = clockFor(file.queue, this.d.deviceZone()).timeZone;
-    const r = await this.d.ask(row.server, { since, plan: file.sources.plans[row.server] ?? null, timeZone });
+    const r = await this.d.ask(row.server, { since, plan: file.sources.plans[row.server] ?? null, timeZone, trigger });
     await this.d.store.mutate(f => {
       f.sources.asked[row.id] = { at: r.at, preview, items: r.items, calls: r.calls, error: r.error ? r.error.slice(0, 300) : null };
       if (r.plan) f.sources.plans[row.server!] = r.plan;

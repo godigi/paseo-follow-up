@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { GROUP_TITLE, homeCounts, type HomeCounts, type HomeGroup, type HomeGroupId, type HomeModel, type PaseoWorkspaceLite, type Workstream } from "./home";
+import { GROUP_TITLE, groupLines, homeCounts, type HomeCounts, type HomeGroup, type HomeGroupId, type HomeModel, type PaseoWorkspaceLite, type Workstream } from "./home";
 
 /**
  * How Home's list and the sidebar view arrange their rows: one model for both, saved in Settings → Display
@@ -82,7 +82,7 @@ export function arrangeHome(model: HomeModel, view: HomeView, workspaces: (id: s
   const pinned = hostHasPins ? groups.flatMap(g => g.items.filter(s => pinnedAt(s)))
     .sort((a, b) => (pinnedAt(b) ?? "").localeCompare(pinnedAt(a) ?? "") || a.key.localeCompare(b.key)) : null;
   const lifted = new Set(pinned?.map(s => s.key));
-  const rest = groups.map(g => ({ ...g, all: g.items.length, items: g.items.filter(s => !lifted.has(s.key)) }));
+  const rest = groups.map(g => ({ ...g, all: groupLines(g.items), items: g.items.filter(s => !lifted.has(s.key)) }));
   let sections: HomeSection[];
   if (view.grouping === "status") {
     // A group whose rows all went to Pinned draws no header; the counts that matter (the badge, the strip) still count them.

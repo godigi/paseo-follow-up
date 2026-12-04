@@ -13,14 +13,21 @@ export const SETUP_CLOSED_KEY = "follow-up.setup.closed";
 
 export type SetupPopup = "open" | "closed" | "none";
 
-export function setupPopup({ view, closed, done }: { view: OnboardingView | undefined; closed: boolean; done: boolean }): SetupPopup {
+/**
+ * setup-never-shows-twice (invariant 244): the popup opens only when the host says setup is under way and nobody put it
+ * away, never while either is unknown. `view` undefined is the host's answer not in yet; `closed` undefined is this
+ * device's saved Close not loaded yet (the phone's device document arrives after the first paint). Close is the host's
+ * (`view.closed`, from any device); the device key is the older per-device Close, still honoured.
+ */
+export function setupPopup({ view, closed, done }: { view: OnboardingView | undefined; closed: boolean | undefined; done: boolean }): SetupPopup {
   if (done) return "open";
   if (!view?.show) return "none";
-  return closed ? "closed" : "open";
+  if (view.closed || closed) return "closed";
+  return closed === undefined ? "none" : "open";
 }
 
 /** Home's one line while the popup is put away: it opens setup again on the step it was left on. */
-export function finishSetupLine(view: OnboardingView | undefined, closed: boolean): { label: "Finish setup"; step: OnboardingStep } | null {
+export function finishSetupLine(view: OnboardingView | undefined, closed: boolean | undefined): { label: "Finish setup"; step: OnboardingStep } | null {
   return setupPopup({ view, closed, done: false }) === "closed" ? { label: "Finish setup", step: view!.step } : null;
 }
 

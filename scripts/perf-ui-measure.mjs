@@ -109,7 +109,7 @@ try {
   await page.goto(homeUrl(info.origin, info.serverId)); await page.getByRole("toolbar", { name: "Status", exact: true }).first().waitFor({ timeout: 30_000 }); await page.waitForTimeout(2000);
   await step("settings", () => measure("settings (open)", () => btn(/^Follow-up settings$/).first().click(), null, { settleMs: 2500 }));
   await page.screenshot({ path: join(shots, `${profile}-settings.png`) });
-  for (const tab of ["Following", "Reviewers", "Agents", "Inbox & display"])
+  for (const tab of ["Following", "Reviewers", "Agents", "Chats & display"])
     await step(`settings-${tab}`, () => measure(`settings tab ${tab}`, () => page.getByRole("tab", { name: new RegExp(`^${tab}`) }).or(page.getByRole("button", { name: new RegExp(`^${tab}$`) })).first().click(), null, { settleMs: 2000 }));
 
   // ---------- the chat timeline: three ask_question cards (scripts/perf-chat-seed.mjs) ----------

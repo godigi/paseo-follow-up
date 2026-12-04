@@ -31,6 +31,7 @@ import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { openHome, homeRow } from "./ui-home.mjs";
 import { harness } from "./harness.mjs";
 import { assertNoRealNames } from "./real-names.mjs";
+import { launchBrowser } from "./harness-browser.mjs";
 
 const exec = promisify(execFile);
 const argv = process.argv.slice(2);
@@ -215,7 +216,7 @@ try {
 
   // 3. The browser: light, 16:10 minus the caption band, real motion.
   const { chromium } = createRequire(join(process.env.PLAYWRIGHT_CORE, "package.json"))("playwright-core");
-  browser = await chromium.launch({ executablePath: process.env.CHROMIUM, headless: true });
+  browser = await launchBrowser(chromium, { executablePath: process.env.CHROMIUM, headless: true });
   const context = await browser.newContext({ viewport: VIEW, deviceScaleFactor: SCALE, colorScheme: "light", timezoneId: "UTC", locale: "en-US" });
   for (const script of [INIT, CURSOR, MODEL_LABEL, HIDE_HARNESS_PROJECT]) await context.addInitScript(script);
   const page = await context.newPage();

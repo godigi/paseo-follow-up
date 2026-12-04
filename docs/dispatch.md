@@ -185,7 +185,7 @@ RPCs the agent tools `set_dispatch_actions` and `set_dispatch_settings` run.
 
 The agent Dispatch starts for an action without its own is **Settings → Agents → Dispatch** (role `dispatch`). Its default
 is "Same as the Overseer": the Overseer's provider, model, mode and effort. A pick of its own is a normal row (provider,
-model, effort, permissions). The Dispatch-from-anywhere key is in Settings → Inbox & display ([settings.md](settings.md)).
+model, effort, permissions). The Dispatch-from-anywhere key is in Settings → Chats & display ([settings.md](settings.md)).
 
 ### The sidebar row is optional
 

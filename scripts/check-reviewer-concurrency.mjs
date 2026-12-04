@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { createPaseoApi } from "@getpaseo/client";
 import { harness } from "./harness.mjs";
+import { launchPersistentContext } from "./harness-browser.mjs";
 await harness();
 
 const preview = JSON.parse(await readFile(".preview-isolated.json", "utf8"));
@@ -56,7 +57,7 @@ const { chromium } = createRequire(join(process.env.SEND_TO_PASEO_SOURCE, "exten
 const profile = await mkdtemp(join(tmpdir(), "reviewer-concurrency-browser-"));
 let context;
 try {
-  context = await chromium.launchPersistentContext(profile, { executablePath: process.env.STP_CHROMIUM, headless: true, viewport: { width: 1440, height: 1050 }, args: ["--disable-extensions", "--no-first-run"] });
+  context = await launchPersistentContext(chromium, profile, { executablePath: process.env.STP_CHROMIUM, headless: true, viewport: { width: 1440, height: 1050 }, args: ["--disable-extensions", "--no-first-run"] });
   const page = await context.newPage(); await fetch(`http://127.0.0.1:${preview.port}/llms.txt`);
   await page.goto(`http://127.0.0.1:${preview.port}/`);
   await page.getByRole("button", { name: new RegExp(`^${title}`) }).click();

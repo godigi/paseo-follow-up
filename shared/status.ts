@@ -12,6 +12,8 @@ import { SETTLE_MS, sendDecision } from "./send-decision";
  */
 export { SETTLE_MS };
 
+/** The main agent's conversation is gone (server/engine.ts): stored as the workspace's runtime reason. */
+export const MAIN_GONE_REASON = "The main agent's conversation no longer exists, so Follow-up stopped sending to it. Start a new agent in this workspace to continue.";
 /** Follow-up's own hold after the main agent's turn failed or the developer stopped it (holdOnTurnEnd). */
 export const interruptionHold = (kind: "canceled" | "failed") => kind === "canceled" ? "You stopped the main agent. Resume follow-up when ready." : "The main agent's turn failed. Check it before resuming follow-up.";
 /** The hold is Follow-up's automatic one, not one the developer set (a hold they set never lifts on its own). */
@@ -34,12 +36,14 @@ export { CANCEL_CAUSES };
 /** A prompt that asks the agent to compact (`/compact`, with or without instructions): never an answer or Follow-up's work. */
 export const isCompactCommand = (prompt: string | null | undefined) => /^\/compact\b/.test((prompt ?? "").trimStart());
 export type CancelCause = typeof CANCEL_CAUSES[number];
-export function cancelCause(c: { reason: string | null | undefined; prompt?: string | null; newerTurn?: boolean; compaction?: boolean }): CancelCause {
+export function cancelCause(c: { reason: string | null | undefined; prompt?: string | null; newerTurn?: boolean; compaction?: boolean; ourSend?: boolean }): CancelCause {
   const reason = (c.reason ?? "").trim().toLowerCase();
   if (/\breload/.test(reason) || /\brestart/.test(reason)) return "reload";
   if (/\bclos/.test(reason)) return "closed";
   if (c.compaction || isCompactCommand(c.prompt)) return "compaction";
-  if (c.newerTurn) return "replaced";
+  // Invariant 247: Follow-up's own queue just sent this agent a message, which Paseo delivers by interrupting a running
+  // turn. The newer turn it starts may not be seen yet (a race), so the send itself says the turn was replaced.
+  if (c.newerTurn || c.ourSend) return "replaced";
   return "stop";
 }
 /** How long after Smart Session delivers a /compact a canceled turn is still that compaction's. */
@@ -61,6 +65,14 @@ export function compactionDelivered(items: readonly unknown[], agentId: string, 
     return sent - 5_000 <= endedAt && endedAt - sent <= COMPACTION_CANCEL_MS && !(done <= endedAt);
   });
 }
+/**
+ * How long after Follow-up's queue starts a send to an agent a cancel of that agent's turn is the send's (invariant
+ * 247, our-send-is-never-the-developer-s-stop). Paseo steers a message into a running turn and force-cancels it when
+ * the turn doesn't settle within 2 s (agent-manager `cancelAgentRun`); the margin covers the send's own round trip.
+ */
+export const OUR_SEND_CANCEL_MS = 15_000;
+/** Whether a turn that ended canceled at `endedAt` follows Follow-up's own send to that agent (`sentAt`, the send's start). */
+export const ourSendCanceled = (sentAt: number | null | undefined, endedAt: number) => typeof sentAt === "number" && sentAt - 1_000 <= endedAt && endedAt - sentAt <= OUR_SEND_CANCEL_MS;
 /** Only the developer's own Stop pauses Follow-up. When unsure it doesn't: a missed pause is cheap, a stuck one silently stops repairs. */
 export const cancelHolds = (cause: CancelCause) => cause === "stop";
 export type TurnOutcome = { kind: "completed" } | { kind: "failed"; error: { message: string } } | { kind: "canceled"; reason: string };
@@ -69,9 +81,9 @@ export type TurnOutcome = { kind: "completed" } | { kind: "failed"; error: { mes
  * cause is the developer's Stop. Another agent's turn, and every other cancel cause, leave the workspace as it was.
  * `newerTurn`: the agent already started another turn when this one's end is handled.
  */
-export function holdOnTurnEnd(w: Workspace, e: { agentId: string; turnId: string | null; at: string; outcome: TurnOutcome; prompt: string | null; newerTurn: boolean; compaction?: boolean }): boolean {
+export function holdOnTurnEnd(w: Workspace, e: { agentId: string; turnId: string | null; at: string; outcome: TurnOutcome; prompt: string | null; newerTurn: boolean; compaction?: boolean; ourSend?: boolean }): boolean {
   if (w.mainAgentId !== e.agentId || e.outcome.kind === "completed") return false;
-  if (e.outcome.kind === "canceled" && !cancelHolds(cancelCause({ reason: e.outcome.reason, prompt: e.prompt, newerTurn: e.newerTurn, compaction: e.compaction }))) return false;
+  if (e.outcome.kind === "canceled" && !cancelHolds(cancelCause({ reason: e.outcome.reason, prompt: e.prompt, newerTurn: e.newerTurn, compaction: e.compaction, ourSend: e.ourSend }))) return false;
   const kind = e.outcome.kind;
   w.hold = interruptionHold(kind); w.interruption = { turnId: e.turnId, at: e.at, kind, agentId: e.agentId, ...(kind === "canceled" ? { cause: "stop" as const } : {}) }; w.completion = null; w.declaration = null;
   return true;
@@ -94,6 +106,26 @@ export function holdSuperseded(w: Pick<Workspace, "hold" | "interruption" | "mai
 export function liftHold(w: Workspace): void { w.hold = null; delete w.interruption; }
 /** The Done check's words, the same on every surface: Home, the pill, the header, Needs you and the agent card. */
 export const FINISH_WORD = "Ready to finish";
+export const DONE_NOT_DECLARED = "Done not declared";
+/** A completed check's row. Its acknowledgment supplies a reason only when one was recorded. */
+export function doneCheckLine(w: Pick<Workspace, "enable_tracking"> & Partial<Pick<Workspace, "doneCheckResult" | "completion" | "declaration" | "archived" | "runtimeBusy" | "hold">>): string | null {
+  if (!w.doneCheckResult || w.completion || w.declaration || w.archived || !w.enable_tracking || w.runtimeBusy || w.hold) return null;
+  const reason = w.doneCheckResult.reason.replace(/\s+/g, " ").trim();
+  return reason ? `${DONE_NOT_DECLARED} · ${reason}` : DONE_NOT_DECLARED;
+}
+/**
+ * What a finish that stated no ask says about the Done check (invariant 249, a row says what is true now): the
+ * settled check's line (doneCheckLine), else, while Ask again's check is out with the agent, that it is checking
+ * ("Main agent is checking the work is finished"), never "No ask stated". Home's row, the sidebar row, the pill and
+ * the agent tools all pass it to flagHeadline. 2026-12-03: after Ask again the row read "No ask stated".
+ */
+export function finishLine(w: Workspace | null | undefined, now: number): string | null {
+  if (!w) return null;
+  const settled = doneCheckLine(w);
+  if (settled) return settled;
+  const v = batchView(w, now);
+  return v?.kind === "finish" && v.phase === "sent" ? v.line : null;
+}
 export const FINISH_ASK = "ask the main agent to check and declare Done";
 export const FINISH_LINE = `${FINISH_WORD} · ${FINISH_ASK}`;
 /** A blocked or unconfirmed batch, in its own words: the Done check is never called a repair. */

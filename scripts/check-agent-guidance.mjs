@@ -5,7 +5,8 @@
 // each provider, one main agent in its own tracked synthetic workspace (fictional names), and three items:
 //   1. instructions  the session's system prompt carries Follow-up's workspace text (FOLLOW_UP_SYSTEM_PROMPT names
 //                    `workspace`), SessionStart adds none of it, and the agent quotes its first sentence.
-//   2. turn-end      a turn that edits a file without sync_workspace or needs_you gets the Stop hook's block: the
+//   2. turn-end      a turn that edits a file without sync_workspace or needs_you gets the Stop hook's reminder (on Claude
+//                    as additionalContext, never a block shown as an error, invariant 246): the
 //                    one-line sync reminder (not the whole text) and the needs_you nudge.
 //   3. resume        after a plugin reload the session reopens; its transcript holds no second copy of the workspace
 //                    text, SessionStart adds none, and the agent still quotes the sentence.
@@ -19,7 +20,11 @@
 // `codex app-server` is logged through a wrapper around the real codex (thread/start carries developerInstructions).
 //
 //   HARNESS_PASEO=system ~/paseo-harness/tools/harness-slot node scripts/check-agent-guidance.mjs \
-//     [--codex] [--codex-model gpt-6-luna] [--out <dir>]
+//     [--codex] [--codex-model gpt-6-luna] [--out <dir>] [--pack <tgz>] [--renders <dir>]
+// --pack installs that tarball instead of packing this checkout (say, main's build, for a before/after).
+// --renders <dir> (Claude only; needs PLAYWRIGHT_CORE and CHROMIUM) serves the web UI on the daemon and, after item 2,
+// shoots the Claude agent's whole chat at desktop 1440 and phone 390, light and dark, into <dir>/<viewport>-<theme>.png,
+// noting whether Paseo drew Claude Code's "Stop hook error occurred" row (invariant 246); item 3 is skipped.
 // Writes report.json, the hook log and the transcripts to --out (default: a temp dir it prints). Real model calls:
 // a few cents. Never touches the live daemon, ~/.paseo or a live plugin.
 import assert from "node:assert/strict";
@@ -44,12 +49,19 @@ const withCodex = process.argv.includes("--codex");
 const codexTrust = process.argv.includes("--codex-trust");
 // --codex-only: skip Claude (its expectations are Paseo 0.17's; on 0.15 run Codex alone).
 const codexOnly = process.argv.includes("--codex-only");
+const rendersDir = arg("--renders", null) ? resolve(arg("--renders")) : null;
+const packArg = arg("--pack", null) ? resolve(arg("--pack")) : null;
+// The in-process daemon labels its host with os.hostname(): a render shows the harness's name, never the machine's.
+// The real names are read first: the page check must look for the machine's, not the stand-in.
+const { machineNames, deniedNames } = await import("./real-names.mjs");
+const realMachine = machineNames();
+if (rendersDir) createRequire(import.meta.url)("./harness-hostname.cjs");
 const codexModel = arg("--codex-model", "gpt-6-luna");
 const liveClaude = process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude");
 const harnessCodexLogin = join(homedir(), "paseo-harness", "logins", "codex");
 const exists = path => access(path).then(() => true, () => false);
 if (!await exists(join(liveClaude, ".credentials.json")) && !process.env.ANTHROPIC_API_KEY) { console.error(`FAIL check-agent-guidance: no Claude credentials in ${liveClaude}`); process.exit(1); }
-const codexLogin = withCodex && await exists(join(harnessCodexLogin, "auth.json"));
+const codexLogin = withCodex && !rendersDir && await exists(join(harnessCodexLogin, "auth.json"));
 
 await harness();
 let cli;
@@ -90,7 +102,7 @@ onShutdown(async () => { await client?.close().catch(() => {}); await daemon?.st
 // which nothing but the full text carries (the quote the agent writes back holds only the first sentence).
 const { workspaceText, syncCall, nudgeReason, stopReason, turnEndPrefix } = await import(pathToFileURL(join(source, "shared/agent-text.mjs")).href);
 const FIRST = workspaceText({ native: true, clientEntry: "x", bridge: "y" }).split("\n")[0].replace(/(?<=\.)\s.*$/, "");
-const BODY = "Tasks come due by themselves";
+const BODY = "Follow-up batches contain a batch ID and task list";
 const norm = s => String(s ?? "").replace(/[`*_>"“”]/g, "").replace(/\s+/g, " ").toLowerCase();
 const quotes = text => norm(text).includes(norm(FIRST).replace(/\.$/, ""));
 const count = (text, needle) => text.split(needle).length - 1;
@@ -135,7 +147,11 @@ async function reviewHooks(home) {
 }
 
 const launches = new Map();
-const items = agentId => daemon.agentManager.getTimeline(agentId) ?? [];
+// Paseo 0.19 made getTimeline async (a Promise, so `.slice` threw inside every wait and each turn timed out): read it
+// through refresh, which takes either, and keep the last read for the synchronous readers below.
+const timelines = new Map();
+const items = agentId => timelines.get(agentId) ?? [];
+const refresh = async agentId => { timelines.set(agentId, (await daemon.agentManager.getTimeline(agentId)) ?? []); return items(agentId); };
 const replyAfter = (agentId, from) => items(agentId).slice(from).filter(i => i.type === "assistant_message").map(i => i.text).join("\n");
 /** Sends one prompt and waits for the turn (with any Stop-hook continuation) to end and stay ended. */
 /** Waits until the agent has been out of a turn for 5 s (a turn another message started, like the turn-end event's). */
@@ -148,10 +164,11 @@ async function idle(agentId, label) {
   }, { baseMs: 240_000 });
 }
 async function turn(agentId, text, label) {
-  const from = items(agentId).length;
+  const from = (await refresh(agentId)).length;
   await client.sendMessage(agentId, text);
   let quietSince = 0;
-  await waitUntil(`${label}: the turn ends`, () => {
+  await waitUntil(`${label}: the turn ends`, async () => {
+    await refresh(agentId);
     const agent = daemon.agentManager.getAgent(agentId);
     if (agent?.lastError) throw new Error(`${label}: ${agent.lastError}`);
     const done = agent?.lifecycle !== "running" && items(agentId).length > from;
@@ -162,7 +179,9 @@ async function turn(agentId, text, label) {
   return { from, reply: replyAfter(agentId, from) };
 }
 const hooks = async () => (await readFile(hookLog, "utf8").catch(() => "")).split("\n").filter(Boolean).map(l => JSON.parse(l));
-const stopBlocks = async (agentId, since) => (await hooks()).filter(h => h.agentId === agentId && h.event === "Stop" && h.at >= since && h.output.trim()).map(h => JSON.parse(h.output));
+const stopBlocks = async (agentId, since) => (await hooks()).filter(h => h.agentId === agentId && h.event === "Stop" && h.at >= since && h.output.trim()).map(h => stopSaid(JSON.parse(h.output)));
+/** A Stop output's words, either way it continues the turn: a block (`reason`, shown as an error on Claude Code) or Claude's `additionalContext` (invariant 246). */
+const stopSaid = o => ({ ...o, reason: o.reason ?? o.hookSpecificOutput?.additionalContext ?? "", asError: o.decision === "block" });
 const sessionStarts = async (agentId, since = 0) => (await hooks()).filter(h => h.agentId === agentId && h.event === "SessionStart" && h.at >= since);
 
 /** The provider's transcript files for this run (Claude: its config dir's project folder for the cwd; Codex: rollouts). */
@@ -178,6 +197,73 @@ async function transcript(provider, cwd) {
   // Claude Code logs its own system prompt (prompt_snapshot, api-request-shape): not something the session was sent.
   const conversation = text.split("\n").filter(l => !/"type":"(api-request-shape|prompt_snapshot)"/.test(l)).join("\n");
   return { files, text, conversation };
+}
+
+/** --renders: the Claude agent's chat after the turn-end item, the whole Paseo window, per viewport and theme. */
+async function shootChat(workspaceId, agentId) {
+  const { chromium } = createRequire(join(process.env.PLAYWRIGHT_CORE ?? "", "package.json"))("playwright-core");
+  const { launchBrowser } = await import("./harness-browser.mjs");
+  const browser = await launchBrowser(chromium, { executablePath: process.env.CHROMIUM, headless: true });
+  const serverId = (await readFile(join(home, "server-id"), "utf8")).trim();
+  const shots = [];
+  await mkdir(rendersDir, { recursive: true });
+  // Follow-up's first-run welcome would cover the chat.
+  await client.invokePluginRpc(pluginId, "follow.set-onboarding", { action: "skip" }).catch(error => log("onboarding_skip_failed", { message: error.message }));
+  const anchor = () => /EDITED|notes\.txt/;
+  try {
+    for (const [viewport, size] of [["desktop", { width: 1440, height: 900 }], ["phone", { width: 390, height: 844 }]]) for (const theme of ["light", "dark"]) {
+      // Every shot opens at desktop width (a phone's sidebar is a drawer), then narrows.
+      const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: theme, deviceScaleFactor: 1, reducedMotion: "reduce", timezoneId: "UTC", locale: "en-US" });
+      const page = await context.newPage(); page.setDefaultTimeout(30_000);
+      try {
+        // The sidebar's workspace row opens its chat (Paseo 0.19's agent and workspace links open the launcher).
+        await page.goto(`http://127.0.0.1:${port}/h/${serverId}`);
+        await page.getByText("Acme checkout (claude)", { exact: true }).filter({ visible: true }).first().click({ timeout: 30_000 });
+        const words = page.getByText(anchor()).filter({ visible: true }).last();
+        // The chat opens at its end: wait for the edit turn's words (the reply, else its file), then for it to settle.
+        if (!await words.waitFor({ timeout: 20_000 }).then(() => true, () => false)) {
+          await page.getByText("Checkout agent (claude)").filter({ visible: true }).first().click({ timeout: 10_000 }).catch(() => {});
+          await words.waitFor({ timeout: 30_000 });
+        }
+        if (viewport === "phone") {
+          await page.setViewportSize(size); await page.waitForTimeout(1000);
+          await words.waitFor({ timeout: 20_000 });
+        }
+        // The edit turn's tool group, opened: Claude Code's Stop hook fires between the file write and the bookkeeping
+        // calls, so a stop-hook-error notification (Paseo's warning row) sits inside it.
+        const group = page.getByText(/^Edited 1 file/).filter({ visible: true }).last();
+        await group.click({ timeout: 10_000 }).catch(() => {});
+        await page.waitForTimeout(1000);
+        const row = page.getByText(/Stop hook error/i).filter({ visible: true }).last();
+        const rowShown = await row.count().then(n => n > 0, () => false);
+        if (rowShown) await row.scrollIntoViewIfNeeded().catch(() => {});
+        else await group.scrollIntoViewIfNeeded().catch(() => {});
+        await page.waitForTimeout(2500);
+        // No hover card (the host's label) and no focus ring over the chat.
+        await page.mouse.move(size.width - 2, size.height - 2); await page.evaluate(() => document.activeElement?.blur?.());
+        await page.waitForTimeout(600);
+        const text = await page.evaluate(() => document.body.innerText);
+        const hits = deniedNames(text, { machine: realMachine });
+        if (hits.length) throw new Error(`${viewport}-${theme} shows a real name (${hits.length} hit${hits.length > 1 ? "s" : ""}); renders use fictional names only`);
+        const file = join(rendersDir, `${viewport}-${theme}.png`);
+        await page.screenshot({ path: file, animations: "disabled", caret: "hide" });
+        shots.push({ file, viewport, theme, stopHookErrorRow: rowShown, stopHookErrorInPage: /Stop hook error/i.test(text) });
+      } catch (error) {
+        await page.screenshot({ path: join(rendersDir, `failed-${viewport}-${theme}.png`) }).catch(() => {});
+        shots.push({ viewport, theme, error: error.message.split("\n")[0] });
+      } finally { await context.close(); }
+    }
+  } finally { await browser.close(); }
+  log("renders", { agentId, shots });
+  return shots;
+}
+
+/** Keeps the transcripts with the evidence; Claude's live in its real config dir, so they move out of it. */
+async function keepTranscripts(provider, cwd, found) {
+  const { files } = found ?? await transcript(provider, cwd);
+  await mkdir(join(out, `transcripts-${provider}`), { recursive: true });
+  for (const file of files) await copyFile(file, join(out, `transcripts-${provider}`, file.split("/").pop()));
+  if (provider === "claude") await rm(join(liveClaude, "projects", cwd.replace(/[^a-zA-Z0-9]/g, "-")), { recursive: true, force: true });
 }
 
 async function runProvider(provider) {
@@ -202,8 +288,9 @@ async function runProvider(provider) {
     try {
       const warm = await turn(agent.id, `${noTools} Reply READY.`, `${provider} first turn`);
       const msg = () => items(agent.id).slice(warm.from).find(i => i.type === "user_message" && String(i.text ?? "").startsWith(turnEndPrefix));
-      await waitUntil(`${provider}: the first turn-end message`, () => !!msg(), { baseMs: 90_000 }).catch(() => undefined);
+      await waitUntil(`${provider}: the first turn-end message`, async () => (await refresh(agent.id), !!msg()), { baseMs: 90_000 }).catch(() => undefined);
       if (msg()) await idle(agent.id, `${provider} first turn-end reply`).catch(() => undefined);
+      await refresh(agent.id);
       carried = String(msg()?.text ?? "");
     } catch (error) { r.items.instructions = { verdict: "FAIL", error: error.message }; }
   }
@@ -241,15 +328,16 @@ async function runProvider(provider) {
   const hooksExpected = provider === "claude" || codexTrust;
   // The turn-end event's message starts a turn of its own after this one: wait for it (and its reply) when it is due.
   const message = () => items(agent.id).slice(edit.from).find(i => i.type === "user_message" && String(i.text ?? "").startsWith(turnEndPrefix));
-  if (!hooksExpected) await waitUntil(`${provider}: the turn-end message`, () => !!message(), { baseMs: 90_000 }).catch(() => undefined);
+  if (!hooksExpected) await waitUntil(`${provider}: the turn-end message`, async () => (await refresh(agent.id), !!message()), { baseMs: 90_000 }).catch(() => undefined);
   if (message()) await idle(agent.id, `${provider} turn-end reply`).catch(() => undefined);
+  await refresh(agent.id);
   const said = message();
   const reason = blocks[0]?.reason ?? said?.text ?? "";
   const calls = items(agent.id).slice(edit.from).filter(i => i.type === "tool_call").map(i => i.name);
   const sync = `${stopReason}`; const nudgeStart = nudgeReason.slice(0, 40);
   r.items.turnEnd = {
     trigger: blocks.length ? "stop-hook" : said ? "turn-end-event" : null, expected: hooksExpected ? "stop-hook" : "turn-end-event",
-    stopBlocks: blocks.length, turnEndMessages: items(agent.id).slice(edit.from).filter(i => i.type === "user_message" && String(i.text ?? "").startsWith(turnEndPrefix)).length, reason,
+    stopBlocks: blocks.length, shownAsError: blocks.filter(b => b.asError).length, turnEndMessages: items(agent.id).slice(edit.from).filter(i => i.type === "user_message" && String(i.text ?? "").startsWith(turnEndPrefix)).length, reason,
     syncReminder: reason.includes(sync) && /sync_workspace with a short summary/.test(reason), nudge: reason.includes(nudgeStart.replace("needs_you", "follow_needs_you")) || reason.includes(nudgeStart),
     wholeTextResent: reason.includes(FIRST) || reason.includes(BODY), reasonChars: reason.length,
     fileWritten: await exists(join(cwd, "notes.txt")), toolCallsAfter: calls,
@@ -272,8 +360,9 @@ async function runProvider(provider) {
   }
   const one = hooksExpected ? t2.stopBlocks >= 1 && t2.turnEndMessages === 0 : t2.stopBlocks === 0 && t2.turnEndMessages === 1;
   // Before Paseo 0.17 the hook gives the whole text again with each block (no system prompt holds it): expected there.
-  t2.verdict = one && t2.syncReminder && t2.nudge && (!t2.wholeTextResent || (!hostPrompt && hooksExpected)) && t2.fileWritten ? "PASS" : "FAIL";
+  t2.verdict = one && t2.syncReminder && t2.nudge && (!t2.wholeTextResent || (!hostPrompt && hooksExpected)) && t2.fileWritten && (provider !== "claude" || t2.shownAsError === 0) ? "PASS" : "FAIL";
   log("turn-end", { provider, ...r.items.turnEnd });
+  if (rendersDir && provider === "claude") { r.renders = await shootChat(workspaceId, agent.id); await keepTranscripts(provider, cwd); return r; }
 
   // 3. Nothing re-sent on resume: a plugin reload, then the next message reopens the session.
   const before = await transcript(provider, cwd);
@@ -305,10 +394,7 @@ async function runProvider(provider) {
   // it always has there: what this item guards is Paseo 0.17's system prompt, so it is reported but not judged.
   r.items.resume.verdict = !hostPrompt ? "n/a (Paseo before 0.17 gives the text per session)" : reopened && r.items.resume.bodyCopiesAfter <= Math.max(1, r.items.resume.bodyCopiesBefore) && r.items.resume.bodyCopiesAfter === r.items.resume.bodyCopiesBefore && r.items.resume.conversationCopiesAfter === r.items.resume.conversationCopiesBefore && !r.items.resume.sessionStartAddsWorkspace && r.items.resume.stillQuotes ? "PASS" : "FAIL";
   log("resume", { provider, ...r.items.resume });
-  // Keep the transcripts with the evidence; Claude's live in its real config dir, so they move out of it.
-  await mkdir(join(out, `transcripts-${provider}`), { recursive: true });
-  for (const file of after.files) await copyFile(file, join(out, `transcripts-${provider}`, file.split("/").pop()));
-  if (provider === "claude") await rm(join(liveClaude, "projects", cwd.replace(/[^a-zA-Z0-9]/g, "-")), { recursive: true, force: true });
+  await keepTranscripts(provider, cwd, after);
   r.elapsedMs = Date.now() - start;
   return r;
 }
@@ -321,8 +407,9 @@ try {
     : { skipped: `no harness login (${harnessCodexLogin}/auth.json missing): run ~/paseo-harness/tools/harness-codex-login.sh once` };
   if (withCodex && !codexLogin) log("codex_skipped", report.codex);
   await writeFile(join(home, "config.json"), JSON.stringify(harnessConfig({ port, mcp: true, real: REAL, providers: codexLogin ? { codex: { env: { CODEX_HOME: harnessCodexLogin } } } : {}, extra: { plugins: { [pluginId]: { source: "directory", path: packedDirectory, enabled: true } } } })));
-  const packageInfo = JSON.parse((await exec("npm", ["pack", "--json", "--pack-destination", root], { cwd: source, timeout: 120000, maxBuffer: 2 ** 22 })).stdout)[0];
-  await exec("tar", ["-xzf", join(root, packageInfo.filename), "--strip-components=1", "-C", packedDirectory]);
+  const tarball = packArg ?? join(root, JSON.parse((await exec("npm", ["pack", "--json", "--pack-destination", root], { cwd: source, timeout: 120000, maxBuffer: 2 ** 22 })).stdout)[0].filename);
+  await exec("tar", ["-xzf", tarball, "--strip-components=1", "-C", packedDirectory]);
+  report.pack = { file: tarball.split("/").pop(), version: JSON.parse(await readFile(join(packedDirectory, "package.json"), "utf8")).version };
   const logger = pino({ level: "warn" }, pino.destination(join(root, "daemon.log")));
   const settingsFile = join(process.env.CLAUDE_CONFIG_DIR, "settings.json");
   // Follow-up's installed hooks (server/agent-hooks.ts), each run through the shim.
@@ -338,7 +425,7 @@ try {
       systemPrompt: { ...preset, append: [preset.append, note].filter(Boolean).join("\n\n") } } });
   } });
   let hooksNow = {};
-  daemon = await createPaseoDaemon({ ...providerConfig, listen: `127.0.0.1:${port}`, paseoHome: home, daemonVersion: paseoVersion.replace(/^\D+/, ""), corsAllowedOrigins: [], hostnames: true, mcpEnabled: true, mcpInjectIntoAgents: true, browserToolsEnabled: false, relayEnabled: false, staticDir: root, mcpDebug: false, agentStoragePath: join(home, "agents"), agentClients: { claude }, providerCatalogRefreshTimeoutMs: 5000, metadataGeneration: { providers: [] }, pluginsEnabled: true, plugins: { [pluginId]: { source: "directory", path: packedDirectory, enabled: true } } }, logger);
+  daemon = await createPaseoDaemon({ ...providerConfig, listen: `127.0.0.1:${port}`, paseoHome: home, daemonVersion: paseoVersion.replace(/^\D+/, ""), corsAllowedOrigins: [], hostnames: true, mcpEnabled: true, mcpInjectIntoAgents: true, browserToolsEnabled: false, relayEnabled: false, staticDir: root, ...(rendersDir ? { webUi: { enabled: true, distDir: (await load("@getpaseo/server/configuration")).resolveBundledWebUiDistDir() } } : {}), mcpDebug: false, agentStoragePath: join(home, "agents"), agentClients: { claude }, providerCatalogRefreshTimeoutMs: 5000, metadataGeneration: { providers: [] }, pluginsEnabled: true, plugins: { [pluginId]: { source: "directory", path: packedDirectory, enabled: true } } }, logger);
   await daemon.start();
   client = new DaemonClient({ url, clientId: "follow-guidance-isolated-test", clientType: "cli", appVersion: paseoVersion, reconnect: { enabled: false } });
   await client.connect(); await client.fetchAgents({ subscribe: {} });

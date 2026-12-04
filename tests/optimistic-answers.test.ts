@@ -220,7 +220,6 @@ test("a lettered pick with a note comes back with both after a failure", async (
   try {
     const c = await card(w);
     await c.press(/^B\b|Retry hourly/);
-    await c.press(/^Add a note/);
     await c.type("Only for card_declined");
     await c.press(/^Send your Q5 answer/);
     await c.settle();

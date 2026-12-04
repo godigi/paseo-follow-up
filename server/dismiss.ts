@@ -1,6 +1,7 @@
 import { parseOutsideId } from "../shared/outside-run";
 import { actorBy, type Actor } from "../shared/actor";
 import { allNeeds, dismissPrint, isDismissedNeed, type NeedItem } from "../shared/attention";
+import { drawn, plainText } from "../shared/plain-words";
 import type { Workspace } from "../shared/model";
 import { dismissQuestion, undoDismiss } from "./questions";
 
@@ -43,7 +44,7 @@ export function dismissItem(w: Workspace, key: string, actor: Actor, now: number
     { key, print, title: item.title.slice(0, 400), at: new Date(now).toISOString(), by: actorBy(actor) }].slice(-100);
   // An outside run's ask or stuck item is hidden here only: its owner still shows it open (the toast says so).
   const owner = item.kind === "stuck" ? item.plugin : item.kind === "question" ? parseOutsideId(item.questionId)?.plugin : undefined;
-  return { name: dismissName(item), ...(owner ? { owner } : {}) };
+  return { name: dismissName(drawn(item)), ...(owner ? { owner } : {}) };
 }
 
 /** Undo: the item is back in Needs you as it was. */
@@ -54,7 +55,9 @@ export function undoDismissItem(w: Workspace, key: string, actor: Actor): { name
   if (!entry) throw new Error(`${key} isn't dismissed, so there is nothing to undo.`);
   refuseOwn(w, actor);
   w.dismissed = w.dismissed!.filter(d => d.key !== key);
-  return { name: dismissName({ kind: "hold", title: entry.title }) };
+  // The record keeps the data's title; the toast names the item as it is drawn again.
+  const back = allNeeds(w, Date.now()).find(i => i.key === key);
+  return { name: dismissName(back ? drawn(back) : { kind: "hold", title: plainText(entry.title) }) };
 }
 
 /** What the developer dismissed that still holds, for workspace_status: the agent learns only when it looks. */

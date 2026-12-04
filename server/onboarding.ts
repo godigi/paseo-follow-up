@@ -1,6 +1,6 @@
 import { readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { applyOnboarding, classifyGhError, holdsAutoSends, classifyInstall, ghCheck, initialOnboarding, offerVisible, onboardingFileSchema, onboardingView, providerChecks, toolsCheck,
+import { applyOnboarding, repairReopened, classifyGhError, holdsAutoSends, classifyInstall, ghCheck, initialOnboarding, offerVisible, onboardingFileSchema, onboardingView, providerChecks, toolsCheck,
   type Check, type Checks, type GhResult, type OnboardingAction, type OnboardingFile, type OnboardingStep, type OnboardingView, type ProviderInfo, type ProviderUse, type ToolsInput } from "../shared/onboarding";
 
 /**
@@ -20,7 +20,15 @@ export class OnboardingStore {
    */
   async init(present?: string[]): Promise<OnboardingFile> {
     const saved = await this.load();
-    if (saved) return saved;
+    if (saved) {
+      // setup-never-shows-twice: a settled setup put back to its welcome page before reopens were recorded goes back
+      // to done, once per host.
+      const repaired = repairReopened(saved);
+      if (!repaired) return saved;
+      if (repaired.status !== saved.status) console.warn(`[follow-up] setup: repaired a finished setup that had reopened on its own (${saved.status} -> ${repaired.status})`);
+      await this.write(repaired).catch(() => { this.cached = repaired; });
+      return repaired;
+    }
     const files = present ?? await readdir(this.directory).catch(() => [] as string[]);
     const file = initialOnboarding(classifyInstall(files), this.now());
     await this.write(file);
@@ -52,7 +60,12 @@ export class OnboardingStore {
     return onboardingView(file, this.now().getTime());
   }
   async act(action: OnboardingAction, step: OnboardingStep | null = null): Promise<OnboardingView> {
-    const file = await this.mutate(f => applyOnboarding(f, action, step, this.now()));
+    const file = await this.mutate(f => {
+      const next = applyOnboarding(f, action, step, this.now());
+      // Every status change is logged with the action that made it, so a setup that reopens can always be traced.
+      if (next.status !== f.status) console.warn(`[follow-up] setup: ${action} moved setup ${f.status} -> ${next.status}`);
+      return next;
+    });
     return onboardingView(file, this.now().getTime());
   }
 }

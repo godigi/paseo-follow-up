@@ -32,7 +32,8 @@ test("a stack whose semibold draws like regular is a problem; one with a bold fa
 
 test("screenshots.mjs refuses to render on a browser that can't show weight", () => {
   const source = readFileSync(resolve("scripts/screenshots.mjs"), "utf8");
-  const launch = source.indexOf("browser = await chromium.launch(");
+  // Every browser launches through scripts/harness-browser.mjs (invariant 214).
+  const launch = source.indexOf("browser = await launchBrowser(chromium, ");
   assert.ok(launch > 0);
   assert.match(source.slice(launch, launch + 600), /await fontWeightProblem\(browser\)[\s\S]*throw new Error\(fontProblem\)/);
 });

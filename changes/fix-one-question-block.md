@@ -1,0 +1,1 @@
+- Questions look the same in the chat and in the view, and take less room: lettered options, your note or own answer written inside the option, More context beside Send, and a link the question names shown once.

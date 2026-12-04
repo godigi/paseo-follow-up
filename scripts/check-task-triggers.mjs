@@ -6,6 +6,7 @@ import {createRequire} from 'node:module';
 import {DaemonClient} from '@getpaseo/client/internal/daemon-client';
 import {createPaseoApi} from '@getpaseo/client';
 import { harness } from "./harness.mjs";
+import { launchPersistentContext } from "./harness-browser.mjs";
 await harness();
 const preview=JSON.parse(await readFile('.preview-isolated.json','utf8'));
 assert.ok(preview.root.startsWith('/tmp/follow-install-')&&preview.home===preview.root+'/home');
@@ -33,7 +34,7 @@ const task=record.obligations.find(o=>o.title===taskTitle);
 await call('follow.refresh');
 const {chromium}=createRequire(join(process.env.SEND_TO_PASEO_SOURCE,'extension/package.json'))('playwright-core');
 const profile=await mkdtemp(join(tmpdir(),'follow-trigger-browser-'));
-const context=await chromium.launchPersistentContext(profile,{executablePath:process.env.STP_CHROMIUM,headless:true,viewport:{width:1440,height:1050},args:['--disable-extensions','--no-first-run']});
+const context=await launchPersistentContext(chromium, profile,{executablePath:process.env.STP_CHROMIUM,headless:true,viewport:{width:1440,height:1050},args:['--disable-extensions','--no-first-run']});
 const errors=[];context.on('weberror',error=>errors.push(String(error.error())));
 try{
  const page=await context.newPage();await fetch(`http://127.0.0.1:${preview.port}/llms.txt`);await page.goto(`http://127.0.0.1:${preview.port}/`);

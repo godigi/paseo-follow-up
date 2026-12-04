@@ -47,7 +47,8 @@ export const aboutRecordSchema = z.object({
 });
 export type AboutRecord = z.infer<typeof aboutRecordSchema>;
 
-export const ABOUT_STATUS = ["idle", "pending", "ready", "failed"] as const;
+/** `off`: Summaries are turned off (Display `enable_summaries`): nothing is written, read back or drawn. */
+export const ABOUT_STATUS = ["idle", "pending", "ready", "failed", "off"] as const;
 export const aboutViewSchema = z.object({
   status: z.enum(ABOUT_STATUS),
   /** The cached overview, also while a newer one is being written. */

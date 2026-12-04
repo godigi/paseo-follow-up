@@ -1,0 +1,1 @@
+- A Done check the agent answered without declaring Done isn't sent again. The row says Done not declared with its reason; Ask to finish again in the menu sends a new check in one click.

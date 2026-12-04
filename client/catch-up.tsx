@@ -1,3 +1,6 @@
+import { drawnRow } from "../shared/home";
+import { drawn, retryMove } from "../shared/plain-words";
+import { useText } from "./i18n";
 import { allQuestions } from "../shared/outside-run";
 import { useKept } from "./kept";
 import { floatingScopes } from "../shared/floating";
@@ -27,7 +30,7 @@ import type { Workspace } from "../shared/model";
 import type { ListWorkspace } from "../shared/list";
 import { bottomInset, Button, errorText, focusSoon, IconButton, SubmitScope, text, type Theme } from "./kit";
 import { glyphColor } from "./home-list";
-import { useHomeModel, type HomeSources } from "./home-data";
+import { useArranged, useHomeModel, type HomeSources } from "./home-data";
 import { useInbox } from "./inbox";
 import { QuestionBody, QuestionDismissX, type SendReady } from "./questions";
 import { DismissReveal, useDismiss } from "./dismiss";
@@ -70,21 +73,25 @@ export function cardLabel(card: DeckCard, w: ListWorkspace | undefined): string 
   if (card.kind === "answer") return card.ask || "Your question";
   return card.s.line || "Finished";
 }
+/** The card's label on screen: the same words drawn plainly (a More context ask keeps cardLabel's). */
+export function cardTitle(card: DeckCard, w: ListWorkspace | undefined): string {
+  return cardLabel({ ...card, s: drawnRow(card.s), ...(card.item ? { item: drawn(card.item) } : {}) }, w);
+}
 /** The card's own word: a workspace row's word names its first item, the card names its own. */
 /** "4m ago", or "just now" (never "now ago"); empty when there's no time. */
 const agoText = (a: string) => !a ? "" : a === "now" ? "just now" : `${a} ago`;
 
-function cardWord(card: DeckCard): string {
+export function cardWord(card: DeckCard): string {
   if (card.kind === "permission") return "Permission";
   if (card.kind === "question") return card.item?.kind === "question" && card.item.state === "stopped" ? "Agent stopped" : "Question";
   if (card.kind === "finished") return "Finished";
   if (card.kind === "answer") return "Your question";
-  if (card.kind === "brief") return card.s.word ?? "Ask";
+  if (card.kind === "brief") return drawnRow(card.s).word ?? "Ask";
   switch (card.item?.kind) {
     case "merge": return "Merge"; case "reviewers": return "Add reviewers"; case "send": return "Send"; case "answer": return "Your answer";
-    case "hold": return "Paused"; case "retry": case "capped": case "message": return "Retry"; case "check": return "Check"; case "decision": return "Blocked"; case "stuck": return "Stuck";
+    case "hold": return "Paused"; case "retry": return card.item.plain?.check ? retryMove(card.item).title : "Retry"; case "capped": case "message": return "Retry"; case "check": return "Check"; case "decision": return "Blocked"; case "stuck": return "Stuck";
     case "person": return card.item.review ? "Re-review" : "Someone else";
-    default: return card.s.word ?? "Needs you";
+    default: return drawnRow(card.s).word ?? "Needs you";
   }
 }
 const cardIcon = (card: DeckCard) => card.kind === "permission" ? "ShieldQuestion" : card.kind === "question" ? "MessageCircleQuestion" : card.kind === "answer" ? "MessageSquareReply"
@@ -105,7 +112,10 @@ const askFor = (context: readonly ContextRequest[], card: DeckCard) => contextFo
 export function CatchUp({ theme, compact, deps, navigation, onExit }: { theme: Theme; compact: boolean; deps: CatchUpDeps; navigation: Nav; onExit: () => void }) {
   const c = theme.colors; const t = text(c, compact);
   const { inbox, live, extras } = deps.sources;
-  const model = useHomeModel(deps.sources);
+  const homeModel = useHomeModel(deps.sources);
+  // The deck deals the rows Home's strip counts: Display's filters applied (useArranged, invariant 249).
+  const { arranged } = useArranged(deps.sources, homeModel);
+  const model = useMemo(() => ({ ...homeModel, groups: arranged.byGroup }), [homeModel, arranged]);
   const rows = useInbox(inbox, () => inbox.rows());
   const version = useSyncExternalStore(live.subscribe, live.version, live.version);
   const context = useSyncExternalStore(extras.subscribe, extras.context, extras.context);
@@ -329,7 +339,7 @@ export function CatchUp({ theme, compact, deps, navigation, onExit }: { theme: T
       const o = session.outcomes[k]; const here = i === session.pos;
       const waiting = !o && !!session.parked[x.s.key];
       const firstOfWs = i === 0 || cardOf(session.order[i - 1])?.s.key !== x.s.key;
-      const label = cardLabel(x, xw);
+      const label = cardTitle(x, xw);
       return <View key={k}>
         {firstOfWs && <RichText plain numberOfLines={1} style={[t.small, { paddingHorizontal: 16, paddingTop: i ? 10 : 2, paddingBottom: 2, fontWeight: "600" }]}>{x.s.title}</RichText>}
         <Pressable {...({ dataSet: here ? { catchUpHere: "1" } : {} } as object)} accessibilityRole="button" accessibilityState={{ selected: here }} accessibilityLabel={`${label}${o ? `, ${o === "gone" ? "handled elsewhere" : o}` : waiting ? ", getting context" : ""}`} onPress={() => jump(i)}
@@ -355,7 +365,7 @@ export function CatchUp({ theme, compact, deps, navigation, onExit }: { theme: T
     <View style={{ maxWidth: "42%", gap: 4, alignItems: dragDir === "skip-workspace" ? "flex-end" : "flex-start" }}>
       <Icon name={dragDir === "back" ? "ChevronLeft" : wsLeft > 1 ? "ChevronsRight" : "ArrowRight"} size={18} color={c.foregroundMuted} />
       <Text style={[t.small, { fontWeight: "600" }]}>{peekWhat}</Text>
-      <RichText plain numberOfLines={2} style={[t.meta, { textAlign: dragDir === "skip-workspace" ? "right" : "left" }]}>{peekCard ? `${peekCard.s.title} · ${cardLabel(peekCard, peekCard.s.workspaceId ? live.get(peekCard.s.workspaceId) : undefined)}` : MODE.endOfDeck}</RichText>
+      <RichText plain numberOfLines={2} style={[t.meta, { textAlign: dragDir === "skip-workspace" ? "right" : "left" }]}>{peekCard ? `${peekCard.s.title} · ${cardTitle(peekCard, peekCard.s.workspaceId ? live.get(peekCard.s.workspaceId) : undefined)}` : MODE.endOfDeck}</RichText>
     </View>
   </View>;
   const main = <View style={{ flex: 1, minWidth: 0, overflow: "hidden" }} onLayout={e => { width.current = e.nativeEvent.layout.width; }} {...pan.panHandlers}>
@@ -385,6 +395,7 @@ function CardViewBody({ card, w, theme, compact, deps, navigation, gone, more, s
   request: ContextRequest | null; /** An `answer` card's question (Your questions). */ answer: ContextRequest | null; waiting: boolean; onAsk: (words: string, images?: ImageUpload[]) => Promise<void>;
   sameWorkspace: string[]; onDone: () => void; onSkip: () => void; onSkipWorkspace?: () => void; wsLeft: number; onBack?: () => void; onLater: () => void;
 }) {
+  const tr = useText();
   const c = theme.colors; const t = text(c, compact);
   const s = card.s;
   const { workspace: full } = useWorkspace(deps.sources.live, s.workspaceId ?? "");
@@ -473,9 +484,9 @@ function CardViewBody({ card, w, theme, compact, deps, navigation, gone, more, s
     : card.kind === "permission" ? <PermissionCard s={s} theme={theme} compact={compact} onDone={onDone} />
     : card.kind === "brief" ? <BriefAsk s={s} theme={theme} compact={compact} deps={deps} onDismissed={onDone} />
     : <View style={{ gap: 10 }}>
-      <Text style={compact ? t.ask : [t.body, { fontSize: 15, lineHeight: 21, fontWeight: "600" }]}>{s.line || "The agent finished its turn."}</Text>
+      <Text style={compact ? t.ask : [t.body, { fontSize: 15, lineHeight: 21, fontWeight: "600" }]}>{drawnRow(s).line || "The agent finished its turn."}</Text>
       <Text style={t.meta}>Nothing to decide. Sign it off once you've read it, or reply.</Text>
-      <View style={{ flexDirection: "row", gap: 8 }}><Button theme={theme} compact={compact} grow={compact} kind="primary" icon="Check" title="Sign off" onPress={() => { if (s.agentId) void deps.sources.inbox.signOff([s.agentId]); onDone(); }} /></View>
+      <View style={{ flexDirection: "row", gap: 8 }}><Button theme={theme} compact={compact} grow={compact} kind="primary" icon="Check" title={tr("moves.signOff")} onPress={() => { if (s.agentId) void deps.sources.inbox.signOff([s.agentId]); onDone(); }} /></View>
     </View>;
 
   // Add context without answering: every card that isn't a question has the agent's reply box (a question has its note).
@@ -486,10 +497,10 @@ function CardViewBody({ card, w, theme, compact, deps, navigation, gone, more, s
   const closeMore = () => { setMore(false); if (!compact) focusSoon("catch-up-more"); };
   const moreBlock = more && <MorePanel theme={theme} compact={compact} onClose={closeMore} onAsk={onAsk} target={s.workspaceId ? { kind: "workspace", workspaceId: s.workspaceId } : s.agentId ? { kind: "agent", agentId: s.agentId } : null} />;
   const later = (until: string) => { setLaterOpen(false); if (s.agentId) void deps.sources.inbox.snooze([s.agentId], until); onLater(); };
-  const laterBlock = laterOpen && <View {...({ dataSet: { catchUpLater: "1" } } as object)} accessibilityRole="menu" accessibilityLabel="Later" style={{ gap: 8 }}>
-    <Text style={[t.small, { fontWeight: "600" }]}>Back in your Needs you</Text>
+  const laterBlock = laterOpen && <View {...({ dataSet: { catchUpLater: "1" } } as object)} accessibilityRole="menu" accessibilityLabel={tr("moves.later")} style={{ gap: 8 }}>
+    <Text style={[t.small, { fontWeight: "600" }]}>{tr("moves.laterBack")}</Text>
     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-      {laterChoices(new Date()).map(([k, label]) => <Button key={k} theme={theme} compact={compact} kind="ghost" icon="AlarmClock" title={label} onPress={() => later(snoozeUntil(k, new Date()))} />)}
+      {laterChoices(new Date(), tr).map(([k, label]) => <Button key={k} theme={theme} compact={compact} kind="ghost" icon="AlarmClock" title={label} onPress={() => later(snoozeUntil(k, new Date()))} />)}
     </View>
   </View>;
   const toggleMore = () => { setLaterOpen(false); setMore(v => !v); };
@@ -510,8 +521,8 @@ function CardViewBody({ card, w, theme, compact, deps, navigation, gone, more, s
       : <IconButton theme={theme} icon="ChevronLeft" label="Back (K or ←)" tooltip disabled={!onBack} onPress={() => onBack?.()} />}
     {isAnswer ? null : compact ? <DockMove theme={theme} icon="Sparkles" caption="Context" label="More context" onPress={toggleMore} />
       : <View>{popover(moreBlock, "More context", 560)}<Tip label="More context (M)"><Button theme={theme} icon="Sparkles" title="More context" accessibilityHint="M" nativeID="catch-up-more" onPress={toggleMore} /></Tip></View>}
-    {compact ? <DockMove theme={theme} icon="AlarmClock" caption="Later" label="Later" disabled={!s.agentId} onPress={toggleLater} />
-      : <View>{popover(laterBlock, "Later", 380)}<IconButton theme={theme} icon="AlarmClock" label="Later (L)" tooltip disabled={!s.agentId} onPress={toggleLater} /></View>}
+    {compact ? <DockMove theme={theme} icon="AlarmClock" caption={tr("moves.later")} label={tr("moves.later")} disabled={!s.agentId} onPress={toggleLater} />
+      : <View>{popover(laterBlock, tr("moves.later"), 380)}<IconButton theme={theme} icon="AlarmClock" label={tr("moves.laterKey")} tooltip disabled={!s.agentId} onPress={toggleLater} /></View>}
     {compact ? <DockMove theme={theme} icon="MessageSquare" caption="Chat" label="Open chat" disabled={!navigation} onPress={openChat} />
       : <IconButton theme={theme} icon="MessageSquare" label="Open chat (O)" tooltip disabled={!navigation} onPress={openChat} />}
     {!compact && <View style={{ flex: 1 }} />}
@@ -531,7 +542,7 @@ function CardViewBody({ card, w, theme, compact, deps, navigation, gone, more, s
   return <DockedPane compact={compact}
     contentContainerStyle={{ padding: compact ? 16 : 28, gap: compact ? 16 : 18, ...(compact ? {} : { maxWidth: 720, width: "100%", alignSelf: "center" }) }}
     dock={({ yields, typingInContent }) => compact && (sheet && !typingInContent || !yields) && <View style={[{ borderTopWidth: 1, borderTopColor: c.border, backgroundColor: c.surface0 }, bottomInset(compact)]}>
-      {sheet && !typingInContent && <MoveResult place="sheet" theme={theme} label={moreBlock ? "More context" : "Later"}>{sheet}</MoveResult>}
+      {sheet && !typingInContent && <MoveResult place="sheet" theme={theme} label={moreBlock ? "More context" : tr("moves.later")}>{sheet}</MoveResult>}
       {!yields && moves}
     </View>}>
     {goneBanner}
@@ -547,7 +558,7 @@ function CardViewBody({ card, w, theme, compact, deps, navigation, gone, more, s
 function PermissionCard({ s, theme, compact, onDone }: { s: DeckCard["s"]; theme: Theme; compact: boolean; onDone: () => void }) {
   const agent = useAgentLive(s.agentId);
   const t = text(theme.colors, compact);
-  if (!agent.permissions.length) return <Text style={t.ask}>{s.line || "Permission"}</Text>;
+  if (!agent.permissions.length) return <Text style={t.ask}>{drawnRow(s).line || "Permission"}</Text>;
   return <View style={{ gap: 10 }}>{agent.permissions.map(p => <PermissionBlock key={p.id} p={p} theme={theme} compact={compact} busy={false} primary
     onRespond={r => { void agent.handle?.respondToPermission({ requestId: p.id, response: r as never }); onDone(); }} />)}</View>;
 }
@@ -556,7 +567,7 @@ function BriefAsk({ s, theme, compact, deps, onDismissed }: { s: DeckCard["s"]; 
   const read = useRpc(inboxBriefRpc);
   const brief = useQuery({ queryKey: ["follow-up", "home-brief", s.agentId, "catch-up"], queryFn: () => read({ agentId: s.agentId! }), enabled: !!s.agentId });
   const b = liveBrief(brief.data?.brief);
-  if (!b) return <Text style={text(theme.colors, compact).ask}>{s.line}</Text>;
+  if (!b) return <Text style={text(theme.colors, compact).ask}>{drawnRow(s).line}</Text>;
   return <BriefCard {...({ embedded: true, item: { data: b }, theme, layout: { compact }, agentId: s.agentId, deps: deps.briefDeps, onDismissed } as unknown as Parameters<typeof BriefCard>[0])} />;
 }
 
@@ -648,10 +659,11 @@ function DockMove({ theme, icon, caption, label, disabled = false, onPress }: { 
   </Pressable>;
 }
 
-export function CatchUpButton({ theme, compact, count, onPress }: { theme: Theme; compact: boolean; count: number; onPress: () => void }): ReactNode {
+export function CatchUpButton({ theme, compact, count, onPress, plain = false }: { theme: Theme; compact: boolean; count: number; onPress: () => void; plain?: boolean }): ReactNode {
   if (!count) return null;
-  const label = MODE.buttonLabel(count);
-  const button = <Button theme={theme} compact={compact} grow={compact} kind="primary" icon="Layers" title={MODE.button(count)} accessibilityLabel={label} onPress={onPress} />;
+  // plain: the morning brief's, beside a list that counts something else (MODE.buttonPlain).
+  const label = plain ? MODE.buttonPlainLabel : MODE.buttonLabel(count);
+  const button = <Button theme={theme} compact={compact} grow={compact} kind="primary" icon="Layers" title={plain ? MODE.buttonPlain : MODE.button(count)} accessibilityLabel={label} onPress={onPress} />;
   return Platform.OS === "web" && !compact ? <View {...({ dataSet: { tooltip: label }, title: label } as object)}>{button}</View> : button;
 }
 

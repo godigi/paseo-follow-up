@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import type { ToastApi } from "@getpaseo/plugin/client/ui";
 import { errorText, isMoot, sentence } from "../shared/errors";
+import { plainText } from "../shared/plain-words";
 
 /**
  * Follow-up's one toast system, the part without React Native: the store, `runAction` and the question openers.
@@ -13,21 +14,28 @@ export type ToastTone = "success" | "info" | "warning" | "error";
 export type ToastAction = { label: string; onPress: () => void };
 export type ToastItem = { id: number; tone: ToastTone; message: string; actions: ToastAction[]; sticky: boolean;
   /** Not dropped to make room while it lasts (an Undo window whose work waits on it). */
-  keep?: boolean };
+  keep?: boolean;
+  /** Not drawn: the surface that started it shows its message and Undo itself (a held chip row on a phone). */
+  hidden?: boolean };
 /** How long a toast lasts, whether it is kept, and what runs when it times out (not when it's dismissed or acted on). */
 export const REPORT_THIS = "Report this";
 let reportError: ((message: string, at: number) => void) | null = null;
 /** Set once by the client: what an error toast's Report this does (open the Report sheet with the error). */
 export function setReportError(open: ((message: string, at: number) => void) | null): void { reportError = open; }
-export type ToastOptions = { durationMs?: number; keep?: boolean; onExpire?: () => void };
+export type ToastOptions = { durationMs?: number; keep?: boolean; hidden?: boolean; onExpire?: () => void };
 
 const MAX = 3;
 const DURATION_MS = 4_000;
 let items: ToastItem[] = [];
+let shown: ToastItem[] = [];
 let nextId = 1;
 const listeners = new Set<() => void>();
 export const hosts: number[] = [];
-export const emit = () => { for (const l of listeners) l(); };
+export const emit = () => {
+  const next = items.filter(x => !x.hidden);
+  if (next.length !== shown.length || next.some((x, i) => x !== shown[i])) shown = next;
+  for (const l of listeners) l();
+};
 export const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };
 
 type Timer = { handle: ReturnType<typeof setTimeout> | null; left: number; since: number; onExpire?: () => void };
@@ -46,9 +54,10 @@ export function pushToast(tone: ToastTone, message: string, actions: ToastAction
   // Every Follow-up error can be reported from where it happened (docs/report-issue.md): Report this opens the sheet with it.
   if (tone === "error" && reportError && !actions.some(a => a.label === REPORT_THIS)) { const at = Date.now(); actions = [...actions, { label: REPORT_THIS, onPress: () => { dismissToast(id); reportError!(message, at); } }]; }
   const sticky = tone === "error";
-  items = [...items, { id, tone, message, actions, sticky, ...(options.keep ? { keep: true } : {}) }];
-  while (items.length > MAX) {
-    const drop = items.findIndex(t => !t.sticky && !t.keep);
+  items = [...items, { id, tone, message, actions, sticky, ...(options.keep ? { keep: true } : {}), ...(options.hidden ? { hidden: true } : {}) }];
+  // A hidden toast takes no room on screen, so it never pushes a drawn one out.
+  while (items.filter(t => !t.hidden).length > MAX) {
+    const drop = items.findIndex(t => !t.sticky && !t.keep && !t.hidden);
     if (drop < 0) break;
     dismissToast(items[drop].id);
   }
@@ -75,6 +84,8 @@ export const hasToastHost = () => hosts.length > 0;
 
 /** Test seam: the store's current toasts. */
 export const toastsNow = () => items;
+/** The toasts ToastHost draws: every one but those a surface shows itself (`hidden`). Stable between changes. */
+export const shownToasts = () => shown;
 
 type Done = { tone?: ToastTone; message: string } | string | null;
 export type ActionSpec<T> = {
@@ -105,6 +116,11 @@ export type ActionSpec<T> = {
    * so no error toast and no Retry. The surface refreshes and shows the resolved state with the recorded answer.
    */
   reconcile?: (error: unknown) => void;
+  /**
+   * runUndoable only: the surface that started it says what is about to go, with its own Undo (a held chip row, on
+   * every surface), so no toast is drawn over the list. The window still runs, and Ctrl+Z still finds it.
+   */
+  inPlace?: boolean;
 };
 
 let boundToast: ToastApi | null = null;
@@ -156,7 +172,7 @@ export async function runAction<T>(opts: ActionSpec<T>, key?: string): Promise<b
     if (opts.reconcile && isMoot(error)) { opts.reconcile(error); return false; }
     opts.onError?.(error);
     const failure = typeof opts.failure === "function" ? opts.failure(error) : opts.failure ?? `${opts.label} didn't work`;
-    const reason = errorText(error);
+    const reason = plainText(errorText(error));
     if (opts.shownBy && await onScreen(opts.shownBy)) { opts.reopen?.(); return false; }
     if (hasToastHost()) {
       const actions: ToastAction[] = [{ label: "Retry", onPress: () => void runAction(opts, key) }];
@@ -181,7 +197,7 @@ export function runUndoable<T>(message: string, opts: ActionSpec<T>, onUndo: () 
   // never pushed out by newer toasts, and holds while the pointer or focus is on it. The send runs only when it
   // times out: Undo (or dismissing it) cancels. After the send, the collapsed card is the confirmation; a failure
   // still reports with Retry.
-  return pushToast("info", message, [{ label: "Undo", onPress: () => { onEnd?.(); onUndo(); } }], { durationMs: UNDO_WINDOW_MS, keep: true,
+  return pushToast("info", message, [{ label: "Undo", onPress: () => { onEnd?.(); onUndo(); } }], { durationMs: UNDO_WINDOW_MS, keep: true, hidden: !!opts.inPlace,
     onExpire: () => { void runAction({ ...opts, success: null }, key).finally(() => onEnd?.()); } });
 }
 

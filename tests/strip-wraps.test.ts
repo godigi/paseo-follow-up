@@ -18,6 +18,7 @@ const { create, act } = await import("react-test-renderer" as string) as {
   act: (f: () => Promise<void> | void) => Promise<void>;
 };
 const { StatusStrip } = await import("../client/home-chrome");
+const { homeCounts } = await import("../shared/home");
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const colors = new Proxy({}, { get: () => "#888888" });
@@ -31,7 +32,7 @@ const model = { raised: 0, groups: [
 
 test("nothing-hides-past-the-edge: Home's phone status strip wraps, never scrolls sideways", async () => {
   let r!: ReturnType<typeof create>;
-  await act(() => { r = create(createElement(StatusStrip as never, { theme, model, filter: null, onFilter: () => {}, touch: true, dense: true } as never)); });
+  await act(() => { r = create(createElement(StatusStrip as never, { theme, model, counts: homeCounts(model as never), filter: null, onFilter: () => {}, touch: true, dense: true } as never)); });
   const sideways = r.root.findAll(n => n.type === "ScrollView" && !!n.props.horizontal);
   assert.equal(sideways.length, 0, "no sideways scroller: chips past the edge would be cut with no hint");
   const bar = r.root.findAll(n => typeof n.type === "string" && n.props.accessibilityLabel === "Status")[0];

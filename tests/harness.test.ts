@@ -76,9 +76,10 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) test(`${signal} (Ctrl+C, a 
 test("every script that starts a Paseo daemon or a browser takes a slot, and starts daemons through spawnDaemon", async () => {
   const { readdir, readFile } = await import("node:fs/promises");
   const heavy: string[] = [];
-  for (const name of (await readdir("scripts")).filter(n => n.endsWith(".mjs") && n !== "harness.mjs")) {
+  for (const name of (await readdir("scripts")).filter(n => n.endsWith(".mjs") && n !== "harness.mjs" && n !== "harness-browser.mjs")) {
     const source = await readFile(join("scripts", name), "utf8");
-    if (!/"daemon", "run"|createPaseoDaemon\(|chromium\.launch/.test(source)) continue;
+    // A browser launches through scripts/harness-browser.mjs (invariant 214), so its import marks a browser script.
+    if (!/"daemon", "run"|createPaseoDaemon\(|chromium\.launch|from "\.\/harness-browser\.mjs"/.test(source)) continue;
     heavy.push(name);
     assert.match(source, /from "\.\/harness\.mjs"/, `${name} imports scripts/harness.mjs`);
     assert.match(source, /^await harness\(/m, `${name} awaits harness() before its heavy work`);

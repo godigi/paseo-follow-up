@@ -25,6 +25,7 @@ import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { harness } from "./harness.mjs";
+import { launchBrowser } from "./harness-browser.mjs";
 
 const argv = process.argv.slice(2);
 const arg = (name, fallback) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : fallback; };
@@ -121,7 +122,7 @@ const dir = mkdtempSync(join(tmpdir(), "follow-up-cover-"));
 const exec = promisify(execFile);
 try {
   const { chromium } = createRequire(join(process.env.PLAYWRIGHT_CORE, "package.json"))("playwright-core");
-  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM, headless: true });
+  const browser = await launchBrowser(chromium, { executablePath: process.env.CHROMIUM, headless: true });
   try {
     for (const s of SLIDES.filter(x => !onlyNames || onlyNames.some(n => x.name.endsWith(n)))) {
       writeFileSync(join(dir, "slide.html"), `<!doctype html><html><head><meta charset="utf-8"><link href="https://fonts.googleapis.com/css2?family=Geist:wght@500;600&family=Geist+Mono:wght@500&display=block" rel="stylesheet"><style>${css}</style></head>${page(s)}</html>`);

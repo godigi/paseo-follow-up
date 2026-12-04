@@ -14,6 +14,9 @@ import { briefShare, finishIsQuiet, Inbox, type AgentInfo, type Directory, type 
 import { pr, snapshot, workspace } from "./fixtures";
 import { shipped } from "./support/shipped";
 import { needsYouInstruction as NEEDS_YOU_INSTRUCTION, nudgeReason as NEEDS_YOU_NUDGE } from "../shared/agent-text.mjs";
+import { tools as mcpTools } from "../server/mcp.mjs";
+import { stopSaid } from "./support/stop-said";
+const toolDescription = (name: string) => mcpTools.find(t => t[0] === name)![1];
 
 const T0 = "2026-11-08T10:00:00.000Z";
 const at = (min: number) => new Date(Date.parse(T0) + min * 60_000).toISOString();
@@ -525,7 +528,7 @@ test("R2: the installed hook nudges an untracked Claude Code root agent once per
   const h = await hookHome(t, { enable_inbox: true, enable_brief_nudge: true, pending: [] });
   assert.equal(await h.fire({ hook_event_name: "UserPromptSubmit", prompt: "do it" }), "", "untracked agents get no sidebar instructions");
   const first = JSON.parse(await h.fire({ hook_event_name: "Stop" }));
-  assert.equal(first.decision, "block"); assert.equal(first.reason, NEEDS_YOU_NUDGE);
+  assert.equal(first.decision, undefined, "never a block on Claude (invariant 246)"); assert.equal(stopSaid(first), NEEDS_YOU_NUDGE);
   assert.equal(await h.fire({ hook_event_name: "Stop", stop_hook_active: true }), "", "the continuation stops");
   assert.equal(await h.fire({ hook_event_name: "Stop" }), "", "at most one nudge per turn");
   await h.fire({ hook_event_name: "UserPromptSubmit", prompt: "next" });
@@ -536,12 +539,21 @@ test("R2: the installed hook nudges an untracked Claude Code root agent once per
   assert.equal(await h.fire({ hook_event_name: "Stop" }, { FOLLOW_UP_BRIEF: "" }), "", "not launched as a brief root (subagent or contributor): nothing");
   assert.equal(await h.fire({ hook_event_name: "Stop", agent_id: "task-1" }), "", "Claude Code subagents never");
 });
+test("invariant 203: a turn that settled its batch draws no needs_you nudge; an older settle doesn't count", async t => {
+  const h = await hookHome(t, { enable_inbox: true, enable_brief_nudge: true, pending: [] });
+  await writeFile(join(h.directory, "hook-state", "settled-a1.json"), JSON.stringify({ workspaceId: "w1", at: Date.now() - 60_000, outcome: "completed" }));
+  await h.fire({ hook_event_name: "UserPromptSubmit", prompt: "fix the check" });
+  assert.equal(stopSaid(await h.fire({ hook_event_name: "Stop" })), NEEDS_YOU_NUDGE, "a settle from an earlier turn isn't this turn's");
+  await h.fire({ hook_event_name: "UserPromptSubmit", prompt: "next repair" });
+  await writeFile(join(h.directory, "hook-state", "settled-a1.json"), JSON.stringify({ workspaceId: "w1", at: Date.now() + 1, outcome: "completed" }));
+  assert.equal(await h.fire({ hook_event_name: "Stop" }), "", "a repair that acknowledged its batch already reported back: no continuation");
+});
 test("one-turn-end-decision: the installed hook nudges an untracked Codex root agent too, once per turn", async t => {
   const h = await hookHome(t, { enable_inbox: true, enable_brief_nudge: true, pending: [] });
   const codex = { FOLLOW_UP_BRIEF: "codex", FOLLOW_UP_PROVIDER: "codex" };
   await h.fire({ hook_event_name: "UserPromptSubmit", prompt: "do it", turn_id: "t1" }, codex);
   const first = JSON.parse(await h.fire({ hook_event_name: "Stop", turn_id: "t1", stop_hook_active: false, last_assistant_message: "Done." }, codex));
-  assert.equal(first.decision, "block"); assert.equal(first.reason, NEEDS_YOU_NUDGE);
+  assert.equal(first.decision, "block", "Codex continues only through a block (invariant 246)"); assert.equal(first.reason, NEEDS_YOU_NUDGE);
   assert.equal(await h.fire({ hook_event_name: "Stop", turn_id: "t1", stop_hook_active: true }, codex), "", "Codex's continuation stops");
 });
 test("R2: setting off or inbox off means the hook stays silent for untracked agents", async t => {
@@ -672,7 +684,7 @@ test("F7: finishIsQuiet covers done, running and the unknown case", () => {
   assert.equal(finishIsQuiet(null, null), false);
 });
 test("F7 (4): the nudge and the tool say kind=done won't flag", () => {
-  assert.match(NEEDS_YOU_NUDGE, /won't flag/); assert.match(NEEDS_YOU_INSTRUCTION, /won't flag/);
+  assert.match(NEEDS_YOU_NUDGE, /won't flag/); assert.match(toolDescription("needs_you"), /won't flag/);
 });
 
 test("2026-11-10 stale error: a new turn supersedes a card that only reported the last turn's failure; one with open questions stays", () => {

@@ -7,6 +7,7 @@ import { overseerTools, toolList } from "../server/mcp.mjs";
 import { nudgeReason as NEEDS_YOU_NUDGE, TOOL_NAMES, named } from "../shared/agent-text.mjs";
 import { shipped } from "./support/shipped";
 import { rm, tempDir } from "./support/store-temp-dir";
+import { stopSaid } from "./support/stop-said";
 
 process.env.FOLLOW_UP_HOOK_IMPORT = "1";
 // @ts-expect-error plain JS hook, generated into hook-source.ts
@@ -68,7 +69,7 @@ test("native Claude sessions: role text once per session with follow_ names, the
   assert.equal(context(await fire({ hook_event_name: "UserPromptSubmit", prompt: "a" }, env)), "", "already in context this session");
   assert.equal(context(await fire({ hook_event_name: "UserPromptSubmit", prompt: "b" }, env)), "");
   const nudge = JSON.parse(await fire({ hook_event_name: "Stop" }, env));
-  assert.match(nudge.reason, /call follow_needs_you once/);
+  assert.match(stopSaid(nudge)!, /call follow_needs_you once/);
 });
 
 test("stdio and pre-upgrade sessions keep the bridge names; Codex and unknown providers get the text every prompt", async t => {
@@ -79,7 +80,7 @@ test("stdio and pre-upgrade sessions keep the bridge names; Codex and unknown pr
     assert.equal(context(await fire({ hook_event_name: "UserPromptSubmit", prompt: "b" }, env)), first, "repeated each prompt");
   }
   const nudge = JSON.parse(await fire({ hook_event_name: "Stop" }, {}));
-  assert.ok(nudge.reason.includes(NEEDS_YOU_NUDGE), "old sessions are nudged with the name they have");
+  assert.ok(stopSaid(nudge)!.includes(NEEDS_YOU_NUDGE), "old sessions are nudged with the name they have");
 });
 
 test("after a reload mid-turn: the agent is told once to use the bridge, and Stop names the bridge's tools", async t => {
@@ -94,10 +95,10 @@ test("after a reload mid-turn: the agent is told once to use the bridge, and Sto
   assert.match(first, /follow_\* tools are detached/); assert.match(first, /"\$FOLLOW_UP_CLI" call <tool>/);
   assert.doesNotMatch(context(await fire({ hook_event_name: "PostToolUse", tool_name: "Read", tool_input: {} }, env)), /detached/, "said once");
   const stop = JSON.parse(await fire({ hook_event_name: "Stop" }, env));
-  assert.match(stop.reason, /tools are detached/); assert.match(stop.reason, /call needs_you once/); assert.doesNotMatch(stop.reason, /follow_needs_you/);
+  assert.match(stopSaid(stop)!, /tools are detached/); assert.match(stopSaid(stop)!, /call needs_you once/); assert.doesNotMatch(stopSaid(stop)!, /follow_needs_you/);
   // The session reopened (before the next prompt) under the new worker: native names again, no notice.
   await writeFile(join(data, "hook-state", "native-a1.json"), JSON.stringify({ instance: "new" }));
   await fire({ hook_event_name: "UserPromptSubmit", prompt: "b" }, env);
   const stop2 = JSON.parse(await fire({ hook_event_name: "Stop" }, env));
-  assert.doesNotMatch(stop2.reason, /detached/); assert.match(stop2.reason, /follow_needs_you/);
+  assert.doesNotMatch(stopSaid(stop2)!, /detached/); assert.match(stopSaid(stop2)!, /follow_needs_you/);
 });

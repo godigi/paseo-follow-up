@@ -77,7 +77,6 @@ test("a lettered pick with a note sends the note; a pick without one sends no wo
   rpcCalls.length = 0;
   const c = await card();
   await c.press(/^Retry once after a day|^A\b|Option A/);
-  await c.press(/^Add a note/);
   await c.type("Only for card_declined");
   await c.press(/^Send your Q5 answer/);
   await c.settle();

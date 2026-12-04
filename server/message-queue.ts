@@ -113,6 +113,10 @@ export class MessageQueue {
   readonly writer: WriteBehind<QueueFile>;
   /** Sends that went out (tests and the harness count them). */
   sends = 0;
+  /** When a send to each agent last started (invariant 247: a cancel right after it is the send's, never a Stop). */
+  private sentAt = new Map<string, number>();
+  /** When Follow-up's last send to this agent started, or null (since this worker started). */
+  lastSendTo(agentId: string): number | null { return this.sentAt.get(agentId) ?? null; }
   private images: QueueImages | null;
   constructor(readonly directory: string, private courier: Courier, o: { health?: WriteHealth; writeMs?: number; images?: QueueImages } = {}) {
     this.scale = queueTimeScale(directory);
@@ -346,6 +350,7 @@ export class MessageQueue {
     const images = refs.length && this.images ? await this.images.read(refs) : [];
     try {
       this.sends++;
+      for (const r of target.recipients) this.sentAt.set(r, this.now());
       const sent = await withDeadline(this.courier.deliverTo(target, envelopeText(items.map(i => i.text)), messageId, by, ...(images.length ? [images] as const : [])), this.attemptMs * this.scale, "Paseo didn't confirm the message in time", this.timers);
       // A stopped worker writes nothing: the next one owns queue.json and reads this send back as uncertain.
       if (this.stopped) return;

@@ -116,7 +116,7 @@ const MEASURED: Partial<Record<AgentTool, Record<string, unknown>>> = {
 const NO_WORKSPACE: Record<string, string> = {
   make_main_agent: "a claim receipt: the target agent and the rules checked", add_reviewers: "the PRs named in the call", merge: "the PRs named in the call",
   enable_merge_when_ready: "the PRs named in the call", disable_merge_when_ready: "the PRs named in the call", send_repairs: "one batch's receipt",
-  retry_batch: "control receipt, measured as set_auto_send", inbox_list: "inbox rows, bounded in tests/bounded-tools.test.ts", sign_off: "inbox rows named in the call",
+  retry_batch: "control receipt, measured as set_auto_send", add_repair: "control receipt, measured as set_auto_send", inbox_list: "inbox rows, bounded in tests/bounded-tools.test.ts", sign_off: "inbox rows named in the call",
   snooze: "inbox rows named in the call", snooze_workspace: "one workspace's snooze", set_finish_flags: "agents named in the call", set_priorities: "priority rows, one per workspace",
   agent_settings: "settings", display_settings: "settings", set_display: "settings", ai_rename: "a title", pin_workspace: "one flag", dispatch: "one dispatch plan",
   // Overseer tools answer from Home's model and one agent's digest: a row per workspace, never a workspace's lists.

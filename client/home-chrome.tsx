@@ -6,7 +6,7 @@ import { AttachImageButton, ImageField, useImageAttachments, type ImageAttachmen
 import { OVERSEER_ASK_KEY } from "./unsent-images";
 import { Pressable, Text } from "./text";
 import { Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
-import { HOME_GROUPS, homeCounts, type HomeCounts, type HomeGroupId, type HomeModel } from "../shared/home";
+import { HOME_GROUPS, type HomeCounts, type HomeGroupId, type HomeModel } from "../shared/home";
 import { filterStop, layoutHint, homeSearchDocs, homeSearchResults, indexDocs, defaultActive, type OmniboxItem, type OmniboxProvider } from "../shared/search";
 import { LayoutCapture, type LayoutKey } from "../shared/layout-swap";
 import { fullPlaceholder, type Placeholder } from "../shared/placeholder-fit";
@@ -427,10 +427,10 @@ const STRIP: { id: HomeGroupId; label: string }[] = [
  * tapping it (or "All") goes back. Zero counts are muted, never hidden, so the line doesn't jump.
  */
 export function StatusStrip({ theme, model, counts: given, filter, onFilter, touch, dense }: { theme: Theme; model: HomeModel;
-  /** The counts as the list shows them (`arrangedCounts`); absent: the model's own. */ counts?: HomeCounts;
+  /** The counts as the list shows them (useHomeCounts, invariant 249). */ counts: HomeCounts;
   filter: HomeGroupId | null; onFilter: (g: HomeGroupId | null) => void; touch: boolean; dense: boolean }) {
   const c = theme.colors;
-  const counts = given ?? homeCounts(model);
+  const counts = given;
   const chip = (key: string, label: string, n: number | null, selected: boolean, onPress: () => void, tone?: string) => {
     const muted = n === 0;
     const color = selected ? c.foreground : muted ? withAlpha(c.foregroundMuted, 0.6) : tone ?? c.foreground;

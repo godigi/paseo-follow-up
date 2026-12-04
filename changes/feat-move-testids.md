@@ -1,0 +1,1 @@
+- Automation can reliably find Sign off, Sign off & next and Later across the composer pill and Home, with no visible change.

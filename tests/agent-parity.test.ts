@@ -99,7 +99,7 @@ test("never on yourself: an agent can't answer its own brief or act on its own i
 
 test("set_display: trust bypass and the other Display switches, planned, merged into the current document", async () => {
   const f = rpcFixture();
-  assert.deepEqual((await f.agent.run("a", "display_settings", {}) as { values: unknown }).values, { home_sort: "priority", sidebar_sort: "priority", home_view: DEFAULT_HOME_VIEW, home_detail_fraction: 0.42, catch_up_rail_fraction: 0.28, search_shortcut: "mod-shift-k", open_workspace_on: "view", enable_trust_bypass: true, enable_inbox: true });
+  assert.deepEqual((await f.agent.run("a", "display_settings", {}) as { values: unknown }).values, { home_sort: "priority", sidebar_sort: "priority", home_view: DEFAULT_HOME_VIEW, home_detail_fraction: 0.42, catch_up_rail_fraction: 0.28, search_shortcut: "mod-shift-k", open_workspace_on: "view", language: "app", enable_trust_bypass: true, enable_inbox: true, enable_ranker: true });
   await assert.rejects(f.agent.run("a", "set_display", { values: { enable_everything: true } }), /unknown setting/);
   const same = await f.agent.run("a", "set_display", { values: { enable_inbox: true } }) as { planId: string | null };
   assert.equal(same.planId, null, "nothing changes, nothing to confirm");
@@ -197,4 +197,19 @@ test("set_updates enable_whats_new: Settings → General's What's new switch, pl
   assert.deepEqual(f.notes, ["agent:orchestrator>orchestrator:set_updates"], "audited in the ledger as the agent");
   const tool = actionTools.find((t: unknown[]) => t[0] === "set_updates") as unknown as [string, string, string, Record<string, unknown>];
   assert.ok("enable_whats_new" in tool[3] && /What's new/.test(tool[1]), "the tool takes and describes the switch");
+});
+
+/** Invariant 199: Follow-up's language is a Display setting, so an agent reads and sets it like the developer's picker. */
+test("language round-trips through set_display: Same as Paseo or a shipped language, planned", async () => {
+  const f = rpcFixture();
+  const read = await f.agent.run("a", "display_settings", {}) as { values: { language: string }; languages: string[] };
+  assert.equal(read.values.language, "app");
+  assert.deepEqual(read.languages, ["app", "en"]);
+  await assert.rejects(f.agent.run("a", "set_display", { values: { language: "tr" } }), /language must be app, en/);
+  assert.equal((await f.agent.run("a", "set_display", { values: { language: "app" } }) as { planId: string | null }).planId, null);
+  const plan = await f.agent.run("a", "set_display", { values: { language: "en" } }) as { planId: string; changes: unknown };
+  assert.deepEqual(plan.changes, [{ key: "language", from: "app", to: "en" }]);
+  assert.deepEqual(f.writes, []);
+  await f.agent.run("a", "set_display", { confirm: true, planId: plan.planId });
+  assert.equal((f.writes.at(-1) as unknown as { values: { language: string } }).values.language, "en");
 });

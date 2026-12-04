@@ -1,0 +1,2 @@
+- The brief on Home now opens with your day: its shape and today's meetings. On a phone it lists what needs you today.
+- The waiting line is a count that opens that group. Agents read the brief with daily_brief.

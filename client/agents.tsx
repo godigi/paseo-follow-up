@@ -22,7 +22,7 @@ const DEFAULT = "__default";
 type Role = AgentSettingsView["roles"][number];
 
 /**
- * Settings → Agents: the same job rows as setup's Helper agents step (client/job-rows.tsx), plus each row's More with
+ * Settings → Agents: the same job rows as setup's step (client/job-rows.tsx), plus each row's More with
  * what only Settings has: permissions, limits, schedule and Reset to defaults. The provider catalog is read once when
  * this screen opens (cached on the server), never polled.
  */

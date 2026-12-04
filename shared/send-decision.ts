@@ -1,4 +1,4 @@
-import type { Task, Batch as StoredBatch } from "./model";
+import { completionCheck, type Task, type Batch as StoredBatch } from "./model";
 import type { ListBatch as Batch, ListWorkspace as Workspace } from "./list";
 import { recoveryBatch } from "./follow-up";
 
@@ -43,6 +43,32 @@ export type SendDecision = {
 export const STALE_REASON = "you haven't messaged this agent lately, so it waits for you";
 /** Invariant 133: as many Follow-up-started turns as the limit already run; it goes, oldest first, as one ends. */
 export const LIMIT_REASON = "waits until another workspace's repair finishes";
+/** Invariant 203: a repair that was already there when Auto-send turned on waits for the developer's Send. */
+export const BASELINE_REASON = "was already there when Auto-send turned on, so it waits for your Send";
+const REPAIR_KINDS = new Set(["conflict", "review", "checks", "restack"]);
+/**
+ * Whether a queued batch is only the backlog Auto-send found when it turned on (invariant 203): every repair in it is
+ * a condition of the baseline. A batch with any condition that appeared later goes as usual. While the baseline's first
+ * PR read hasn't happened (keys null), nothing goes on its own.
+ */
+export function backlogOnly(w: Pick<Workspace, "autoSendsBaseline">, b: Pick<Batch, "tasks">): boolean {
+  const base = w.autoSendsBaseline;
+  if (!base) return false;
+  if (base.keys === null) return true;
+  const keys = new Set(base.keys);
+  const repairs = b.tasks.filter(t => REPAIR_KINDS.has(t.kind));
+  return repairs.length > 0 && repairs.length === b.tasks.length && repairs.every(t => keys.has(conditionId(t)));
+}
+/** Invariant 203: Auto-send's hourly pace is used; the developer's Send still goes now. */
+export const PACED_REASON = "waits: Auto-send started its repairs for this hour, so a backlog never spends your usage at once";
+/**
+ * Turns Auto-send may start in a rolling hour, across every workspace: three per turn it may run at once
+ * (invariant 133's `maxAutoSends`, default 2, so 6). A fresh install's backlog of repairs goes out over hours.
+ */
+export const autoTurnsPerHour = (maxAutoSends: number) => Math.max(1, maxAutoSends) * 3;
+/** Automatic sends that went out in the last hour, every workspace (recovery and the developer's Sends never count). */
+export const autoSentLastHour = (ws: readonly Pick<Workspace, "batches">[], now: number) =>
+  ws.reduce((n, w) => n + w.batches.filter(b => b.automatic && !recoveryBatch(b) && b.sentAt && now - Date.parse(b.sentAt) < 3_600_000).length, 0);
 /** The most Follow-up-started turns running at once, machine-wide (Settings → Following → Advanced, `maxAutoSends`). */
 export const DEFAULT_MAX_AUTO_SENDS = 2;
 export const MAX_AUTO_SENDS_RANGE = { min: 1, max: 10 } as const;
@@ -140,14 +166,17 @@ export function sendDecision(w: Workspace, now: number, o: { settleMs?: number; 
   if (openBatch) return wait("follow-up", "waits for the last message to finish");
   if (w.dormant) return wait("you", "waits until the workspace is active again");
   if (w.sendWait === "setup") return wait("follow-up", "sends once setup finishes");
-  // "unloaded" is what releases before Q177 stored for the same wait; a refresh rewrites it.
+  // "unloaded" is what releases before Q177 stored for the same wait; a refresh rewrites it. An idle agent says so before
+  // the baseline does: it would wait for the developer whatever the baseline holds (invariant 203).
   if (w.sendWait === "stale" || w.sendWait === "unloaded") return wait("you", STALE_REASON);
+  if (backlogOnly(w, b)) return wait("you", BASELINE_REASON);
   if (prUnread) return wait("follow-up", `waits until GitHub answers for #${prUnread.number}${prUnread.error ? ` (${prUnread.error})` : ""}, so the message isn't based on stale PRs`);
   // A refused send is retried once per settle window, never every refresh.
   if (b.refusal && now - Date.parse(b.refusal.at) < settleMs) return wait("follow-up", `didn't send: ${b.refusal.reason} · tries again shortly`, iso(Date.parse(b.refusal.at) + settleMs));
   const due = Date.parse(b.createdAt) + settleMs;
   if (now < due) return { send: false, waitingOn: null, reason: SETTLE_REASON, eta: iso(due), canSendNow };
   if (w.sendWait === "limit" && !b.automatic) return wait("follow-up", LIMIT_REASON);
+  if (w.sendWait === "paced" && !b.automatic) return wait("follow-up", PACED_REASON);
   return { send: true, waitingOn: null, reason: "going out now", eta: iso(now), canSendNow };
 }
 
@@ -185,6 +214,7 @@ export function settleUnacknowledged(w: Workspace, b: Batch, open: readonly Task
   const still = b.tasks.filter(t => openIds.has(conditionId(t)));
   const capped = still.filter(t => noProgressSends(w, t, b) >= NO_PROGRESS_CAP);
   b.unacknowledged = true; b.settledAt = new Date(now).toISOString(); b.state = "completed";
+  if (completionCheck(b)) { b.result = "The turn ended without an acknowledgment."; return; }
   const done = b.tasks.length - still.length, again = still.length - capped.length;
   b.result = !still.length ? "The turn ended without an acknowledgment; GitHub no longer shows these, so they're done."
     : `The turn ended without an acknowledgment.${done ? ` ${done} done on GitHub.` : ""}${again ? ` ${again} still open ${again === 1 ? "goes" : "go"} in the next message.` : ""}${capped.length ? ` ${capped.length} sent ${NO_PROGRESS_CAP} times with no change ${capped.length === 1 ? "waits" : "wait"} for you.` : ""}`;
@@ -256,6 +286,18 @@ export function mootReason(w: Pick<Workspace, "prs">, b: Pick<Batch, "tasks">): 
  */
 export const agentAnswered = (b: Pick<StoredBatch, "state" | "sentAt" | "acknowledgmentError" | "unacknowledged" | "tasks">) =>
   b.state === "blocked" && !!b.sentAt && !b.acknowledgmentError && !b.unacknowledged && !recoveryBatch(b);
+
+/**
+ * A blocked message's result is the agent's own answer, as the record shows it: it went out, settled, and any refused
+ * acknowledgment came after (which leaves the answer as it was). A list copy drops the refusal, so it carries the
+ * worker's reading of the whole record (`agentAnswer`, shared/list.ts). Stricter than agentAnswered: anything older or
+ * ambiguous is nobody's quotation (plain-words-are-drawn-never-stored).
+ */
+export function answeredByAgent(b: Pick<Batch, "state" | "sentAt" | "settledAt" | "unacknowledged" | "tasks"> & { acknowledgmentError?: StoredBatch["acknowledgmentError"]; agentAnswer?: boolean }): boolean {
+  if (b.agentAnswer !== undefined) return b.agentAnswer;
+  if (b.state !== "blocked" || !b.sentAt || !b.settledAt || b.unacknowledged || recoveryBatch(b)) return false;
+  return !b.acknowledgmentError || Date.parse(b.acknowledgmentError.at) >= Date.parse(b.settledAt);
+}
 
 /**
  * A stuck batch whose exact conditions are gone but whose task is still open with new content (the same review, new

@@ -1,0 +1,1 @@
+- With the new workspace view on, the chat card for a question you asked in chat no longer points to Your questions, which that view doesn't have; it says the answer is in the chat.

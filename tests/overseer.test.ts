@@ -425,6 +425,22 @@ test("the digest is written only when it changes, and not at all while memory is
   assert.notEqual(JSON.parse(await readFile(path, "utf8")).hash, JSON.parse(before).hash);
 });
 
+test("a digest an earlier release wrote is reworded under the same hash and last-change time (plain-words-are-drawn-never-stored)", async t => {
+  const rows = [row("a1", { workspaceId: "w1" })];
+  const f = await overseerFixture(t, rows);
+  const path = join(f.dir, "overseer-digest.json");
+  const now = JSON.parse(await readFile(path, "utf8"));
+  const since = "2026-01-01T00:00:00.000Z";
+  await writeFile(path, JSON.stringify({ ...now, at: since, rows: now.rows.map((r: { line: string }) => ({ ...r, line: `${r.line} (old words)` })) }));
+  // A new worker reads what is on disk before its first build.
+  (f.overseer as unknown as { written: string | null }).written = null;
+  assert.equal(await f.overseer.writeDigest(), "written");
+  const after = JSON.parse(await readFile(path, "utf8"));
+  assert.deepEqual([after.hash, after.at], [now.hash, since], "no change is claimed");
+  assert.deepEqual(after.rows, now.rows);
+  assert.equal(await f.overseer.writeDigest(), "same");
+});
+
 test("resting workspaces: last and compact in workstreams, one line in the digest, small at 100 workspaces", async () => {
   const fleet100 = Array.from({ length: 100 }, (_, i) => ws(`w${i}`, { title: `Workspace number ${i} with a fairly long descriptive title`, branch: `tom/feature-${i}`, dormant: i >= 30,
     group: i < 5 ? "needs" as const : i < 15 ? "running" as const : "quiet" as const, ask: i < 5 ? "Decision: which approach for the migration" : null, activity: i >= 5 ? "Ran the test suite and pushed a fix" : null,

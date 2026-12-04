@@ -22,6 +22,14 @@ export function busyVerdict(samplesMb: readonly number[], budgetMb: number): { f
 export const CI_IDLE_P50_MB: number;
 export const CI_IDLE_SD_MB: number;
 export const SPREAD_SDS: number;
+export const IDLE_SPREAD_SDS: number;
+export const DRIFT_WINDOW: number;
+export const DRIFT_LIMIT_MB: number;
+export function idleDriftVerdict(readingsMb: readonly number[], opts?: { p50Mb?: number; window?: number; limitMb?: number }): { readings: number; medianMb: number; p50Mb: number; shiftMb: number; limitMb: number; over: boolean };
+export function scaleDiagReadings(logText: string): { idleMb: number; peakMb: number | null; cpu: string | null }[];
+export function runAttempts(run: { run_attempt?: number | string } | null | undefined): number[];
+export function isProbeBranch(branch: string | null | undefined): boolean;
+export function settlesAround(settles: { at: number; beforeMb?: number; afterMb?: number }[] | null | undefined, window: { from: number; to: number } | null | undefined): { s: number; dropMb: number }[];
 export const MIN_READINGS: number;
 export const REALISTIC_IDLE_BUDGET_MB: number;
 export const IDLE_BUDGETS: Record<string, number>;

@@ -1,0 +1,1 @@
+- Going Back, or switching workspaces with Workspace Switcher, no longer hides Follow-up for a moment: the header button, pill, sidebar view, Home and the workspace view draw at once with what they showed, then update.

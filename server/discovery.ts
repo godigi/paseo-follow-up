@@ -2,7 +2,7 @@ import type { Submission } from "./submissions";
 import type { Artifact } from "../shared/spec";
 import { mergeArtifacts } from "./spec";
 import { settled, type State, type Workspace } from "../shared/model";
-import { autoSendsByDefault, followsByDefault } from "../shared/settings";
+import { autoSendsByDefault, followsByDefault, turnAutoSendOn } from "../shared/settings";
 import { developerWords, messageSender } from "../shared/message-sender";
 import { interruptionHold } from "../shared/status";
 import { backgroundCount, isLive } from "../shared/agent-load";
@@ -142,7 +142,7 @@ export function applyDiscovery(state: State, discovered: DiscoveredWorkspace[], 
       if (row.active) delete w.dormant; else w.dormant = true;
       // Auto-send parked by the active-scope migration comes back once the workspace is active again.
       if (row.active && state.autoSendsParked?.includes(w.id)) {
-        if (w.enable_tracking && !w.archived) w.enable_auto_sends = true;
+        if (w.enable_tracking && !w.archived) turnAutoSendOn(w, now);
         state.autoSendsParked = state.autoSendsParked.filter(id => id !== w.id);
         if (!state.autoSendsParked.length) delete state.autoSendsParked;
       }
@@ -161,7 +161,7 @@ export function applyDiscovery(state: State, discovered: DiscoveredWorkspace[], 
     if (row.contributorAgentIds) w.contributorAgentIds = row.contributorAgentIds;
     // What an agent said it is working on leaves with the agent (shared/now.ts).
     if (w.milestones) for (const id of Object.keys(w.milestones)) if (id !== w.mainAgentId && !w.contributorAgentIds?.includes(id)) delete w.milestones[id];
-    if (!w.enable_tracking && followsByDefault(state, row)) { w.enable_auto_sends = startsWithAutoSend(state, w); w.enable_tracking = true; }
+    if (!w.enable_tracking && followsByDefault(state, row)) { if (startsWithAutoSend(state, w)) turnAutoSendOn(w, now); else w.enable_auto_sends = false; w.enable_tracking = true; }
     if (!w.inventory) {
       w.inventory = { revision: 1, syncedRevision: 0, candidates: [], historyComplete: false, historyError: null, scannedMessageAt: null };
       w.completion = null; w.declaration = null;

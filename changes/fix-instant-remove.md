@@ -1,0 +1,2 @@
+- Removing a card from the workspace view, or anything from Needs you, is instant now. It's gone on the click, with Undo in the toast, and comes back with a short note only if the removal fails.
+- A card's Remove no longer asks to confirm first, since Undo brings it back.

@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { harness } from "./harness.mjs";
+import { launchBrowser } from "./harness-browser.mjs";
 
 // The callers take the slot first; this is re-entrant (HARNESS_SLOT_HELD), so a direct import still queues.
 await harness();
@@ -25,7 +26,7 @@ function inner(m, depth = 0) {
 
 export async function launch({ profile = "desktop", cpu, colorScheme = "light", walk = false } = {}) {
   const pw = createRequire(join(process.env.PLAYWRIGHT_CORE, "package.json"))("playwright-core");
-  const browser = await pw.chromium.launch({ executablePath: process.env.CHROMIUM, headless: true });
+  const browser = await launchBrowser(pw.chromium, { executablePath: process.env.CHROMIUM, headless: true });
   const p = PROFILES[profile];
   const context = await browser.newContext({ viewport: p.viewport, deviceScaleFactor: p.deviceScaleFactor, isMobile: p.isMobile, hasTouch: p.hasTouch, colorScheme, reducedMotion: "no-preference" });
   await context.addInitScript({ content: readFileSync(join(here, "perf-ui-probe.cjs"), "utf8").replace("walk: false", `walk: ${walk}`).replace("const sendMatch = null;", `const sendMatch = ${JSON.stringify(process.env.PERF_SEND_STACKS ?? null)};`) });

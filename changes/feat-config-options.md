@@ -1,0 +1,1 @@
+- Turn off Summaries or Follow-up's cards in chats and nothing of them runs. Setup is one page, with each choice's cost. Review comments can be Fix only (people write every GitHub comment) or Off. AI priority starts off on new installs.

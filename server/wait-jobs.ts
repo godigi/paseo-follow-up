@@ -48,25 +48,28 @@ export type WaitResult = JobStatus & { outcome: "completed" | "failed" | "still_
 const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
 // Node is already required by Paseo. detached creates a new session on Linux and macOS;
 // nohup only ignores HUP and cannot survive a shell tool killing its launch process group.
+// a-stop-reaches-a-job-that-just-started: the stop handlers are installed before the runner spawns (tests/wait-jobs.test.ts).
 const launcher = `
 const { spawn } = require('node:child_process');
 const { openSync, closeSync } = require('node:fs');
 const { constants } = require('node:os');
 const [mode, runner, directory, cwd, command, output] = process.argv.slice(1);
 const fd = mode === 'detached' ? openSync(output, 'a', 0o600) : undefined;
-const child = spawn('sh', [runner, directory, cwd, command], {
+let child;
+// Before the spawn: the runner starts in its own session, so a stop that reached this process with no handler yet
+// would kill it and leave the job running out of reach. A handler runs on the event loop, once child is set.
+if (mode !== 'detached') for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => {
+  if (!child?.pid) return;
+  try { process.kill(-child.pid, signal); }
+  catch (error) { if (error.code !== 'ESRCH') throw error; }
+});
+child = spawn('sh', [runner, directory, cwd, command], {
   detached: true, stdio: fd === undefined ? ['ignore', 'inherit', 'inherit'] : ['ignore', fd, fd],
 });
 if (fd !== undefined) closeSync(fd);
 child.on('error', error => { console.error(error.message); process.exitCode = 1; });
 if (mode === 'detached') child.unref();
-else {
-  for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => {
-    try { process.kill(-child.pid, signal); }
-    catch (error) { if (error.code !== 'ESRCH') throw error; }
-  });
-  child.on('exit', (code, signal) => { process.exitCode = code ?? 128 + constants.signals[signal]; });
-}
+else child.on('exit', (code, signal) => { process.exitCode = code ?? 128 + constants.signals[signal]; });
 `;
 const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
 

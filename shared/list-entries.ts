@@ -1,4 +1,4 @@
-import { GROUP_TITLE, quietFolds, type HomeGroupId, type HomeModel, type Workstream } from "./home";
+import { GROUP_TITLE, groupLines, quietFolds, type HomeGroupId, type HomeModel, type Workstream } from "./home";
 import type { ArrangedHome } from "./home-arrange";
 import { rowHit, type OmniboxItem, type RowHit, type SearchHit, type WorkspaceItem } from "./search";
 
@@ -25,7 +25,15 @@ export type Entry =
   | { type: "empty"; key: string }
   | { type: "slot"; key: string }
   /** Decision Q8's raised Linear issues, first in Needs you (client/brief-since.tsx RaisedRows). */
-  | { type: "raised"; key: string };
+  | { type: "raised"; key: string }
+  /** A fresh install's backlog: one Needs-you line for every workspace whose only ask is it; open, their rows follow. */
+  | { type: "backlog"; key: string; repairs: number; workspaces: number; open: boolean };
+
+/** The backlog line's fold key (in `openProjects`, like a Quiet project's). */
+export const BACKLOG_KEY = "backlog";
+/** "12 repairs waiting for your OK": the backlog line's words. */
+export const backlogTitle = (repairs: number) => `${repairs} repair${repairs === 1 ? "" : "s"} waiting for your OK`;
+export const backlogLine = (workspaces: number) => `In ${workspaces} workspace${workspaces === 1 ? "" : "s"} · there when Auto-send turned on, so each waits for your Send`;
 
 /** The line under an open Older header (briefs-from-closed-agents). */
 export const OLDER_NOTE = "Closed agents with nothing new for 3 days. A row comes back when its agent runs again.";
@@ -96,8 +104,8 @@ export function listEntries({ model, closed, openProjects, pages, briefLine, res
   const raised = model.raised ?? 0;
   // A status filter lists its group whole (pinned rows included) but keeps what Display's filters hide hidden, so
   // the badge's count is the rows shown.
-  const base = filter && arranged ? arranged.byGroup.map(g => ({ ...g, count: g.items.length }))
-    : arrange ? arrange.sections.map(x => ({ id: x.group!, title: x.title, items: x.items, count: x.count })) : model.groups.map(g => ({ ...g, count: g.items.length }));
+  const base = filter && arranged ? arranged.byGroup.map(g => ({ ...g, count: groupLines(g.items) }))
+    : arrange ? arrange.sections.map(x => ({ id: x.group!, title: x.title, items: x.items, count: x.count })) : model.groups.map(g => ({ ...g, count: groupLines(g.items) }));
   const groups = raised && !base.some(g => g.id === "needs") ? [{ id: "needs" as const, title: GROUP_TITLE.needs, items: [] as Workstream[], count: 0 }, ...base] : base;
   for (const g of groups) {
     if (filter && g.id !== filter) continue;
@@ -111,7 +119,18 @@ export function listEntries({ model, closed, openProjects, pages, briefLine, res
     if (g.id === "sending" && model.hold) out.push({ type: "hold", key: "l:hold", text: model.hold });
     // briefs-from-closed-agents: Older says why its rows are there, since their ages alone can't.
     if (g.id === "older") out.push({ type: "label", key: "l:older", text: OLDER_NOTE });
-    if (g.id !== "quiet") { for (const s of g.items) out.push({ type: "row", key: s.key, s, hit: hitOf(s) }); if (g.id === "needs" && afterNeeds && !filter) out.push({ type: "slot", key: "s:afterNeeds" }); continue; }
+    if (g.id !== "quiet") {
+      // A search shows its hits as rows; otherwise a fresh install's backlog is one line, its rows under it when open.
+      const backlog = hits ? [] : g.items.filter(s => s.backlog);
+      for (const s of g.items) if (!backlog.includes(s)) out.push({ type: "row", key: s.key, s, hit: hitOf(s) });
+      if (backlog.length) {
+        const bopen = openProjects.has(BACKLOG_KEY);
+        out.push({ type: "backlog", key: "b:backlog", repairs: backlog.reduce((n, s) => n + (s.backlog ?? 0), 0), workspaces: backlog.length, open: bopen });
+        if (bopen) for (const s of backlog) out.push({ type: "row", key: s.key, s, hit: null });
+      }
+      if (g.id === "needs" && afterNeeds && !filter) out.push({ type: "slot", key: "s:afterNeeds" });
+      continue;
+    }
     for (const f of quietFolds(g.items)) {
       const fopen = !!hits || openProjects.has(f.project);
       out.push({ type: "fold", key: `f:${f.project}`, project: f.project, count: f.items.length, archivable: f.archivable, open: fopen });

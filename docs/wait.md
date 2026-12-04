@@ -57,6 +57,8 @@ standalone check still apply. Everything below is Paseo 0.15. Delete Wait when F
   background and forwards TERM, INT and HUP to it. A TERM to the runner or to its own group
   stops the job and still writes a receipt. Claude's native launcher forwards TERM, INT and HUP to the runner's
   group, so deliberately killing its background task stops the command too, including without timeout on PATH.
+  It installs those handlers before it spawns the runner, so a stop that lands the moment the job starts reaches
+  it too (`a-stop-reaches-a-job-that-just-started`).
   The runner handles HUP on that fallback path as well. SIGKILL cannot be forwarded: killing the launch group
   that way leaves the runner alive to write the command's receipt. Detached launchers return at once; their
   runner is independent of later launch-shell cleanup. The job's stdin is `/dev/null`.

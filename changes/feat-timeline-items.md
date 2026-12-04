@@ -1,0 +1,1 @@
+- A card an agent shows, a question it asks you, or one you ask in chat now shows in the chat as a live card that opens it in Follow-up (the reader in the new view); its follow-on calls fold into it.

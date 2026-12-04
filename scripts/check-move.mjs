@@ -38,6 +38,7 @@ import { harness, spawnDaemon } from "./harness.mjs";
 import { harnessEnv, harnessConfig } from "./harness-env.mjs";
 import { PLUGIN_ID as NEW, LEGACY_PLUGIN_ID as OLD, DATA_DIR, LEGACY_DATA_DIR, ENV_PREFIX, LEGACY_ENV_PREFIX, HOOK_MARKER, LEGACY_HOOK_MARKER, invokeSelf } from "../shared/legacy.ts";
 import { SOURCE_REPOSITORY } from "../server/update-provenance.ts";
+import { launchPersistentContext } from "./harness-browser.mjs";
 await harness();
 
 const exec = promisify(execFile);
@@ -177,7 +178,7 @@ async function openBrowser() {
   if (!source || !executablePath) { say("no SEND_TO_PASEO_SOURCE or Chromium: skipping screenshots"); return null; }
   const { chromium } = createRequire(join(source, "extension/package.json"))("playwright-core");
   const profile = await mkdtemp(join(root, "browser-"));
-  return chromium.launchPersistentContext(profile, { executablePath, headless: true, viewport: { width: 1440, height: 1000 }, args: ["--disable-extensions", "--no-first-run"] });
+  return launchPersistentContext(chromium, profile, { executablePath, headless: true, viewport: { width: 1440, height: 1000 }, args: ["--disable-extensions", "--no-first-run"] });
 }
 async function shotHome(name) {
   if (!browser) return;

@@ -7,7 +7,7 @@ function fixture() {
   let listener;
   const source = ts.transpileModule(readFileSync(new URL("./client/button-visibility.ts", import.meta.url), "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const module = { exports: {} };
-  new Function("require", "module", "exports", source)(() => ({ subscribeDisplay(fn) { listener = fn; return () => { listener = undefined; }; } }), module, module.exports);
+  new Function("require", "module", "exports", source)(() => ({ displayValues: () => null, subscribeDisplay(fn) { listener = fn; return () => { listener = undefined; }; } }), module, module.exports);
   const active = new Map();
   const registered = [];
   const register = input => {

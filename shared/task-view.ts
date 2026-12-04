@@ -50,7 +50,7 @@ export function taskViewRow(o: Obligation, w: Workspace, agents: TaskAgents = w.
   if (o.status === "working") return row("working", status.text);
   if (o.status === "blocked") return row("blocked", cut(blockedLine(o, w), BLOCKED_ROW_MAX));
   if (status.tone === "queued" || status.tone === "sent" || status.tone === "ready") return row("scheduled", status.text);
-  if (o.enable_follow_up && o.trigger) return row("scheduled", taskSchedule(o, w, now).label);
+  if (o.enable_follow_up && o.trigger) return row("scheduled", status.text);
   if (o.afterPrs.length) return row("after-pr", status.text);
   if (o.recheckAt) return row("recheck", status.text);
   return row("open", status.text);

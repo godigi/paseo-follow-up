@@ -28,7 +28,7 @@ test("a flagged row leads with Later, today's four choices, then Sign off", () =
   const [later, signOff] = menu[0].items;
   assert.equal(later.label, "Later");
   const morning = new Date(2026, 10, 10, 9, 0);
-  assert.deepEqual(rowMenu({ ...base, flagged: true, now: morning })[0].items[0].children!.map(c => [c.arg, c.label]), LATER_CHOICES.map(([id, label]) => [id, label]));
+  assert.deepEqual(rowMenu({ ...base, flagged: true, now: morning })[0].items[0].children!.map(c => [c.arg, c.label]), laterChoices(morning).map(([id, label]) => [id, label]));
   assert.deepEqual(LATER_CHOICES.map(([id]) => id), ["hour", "tonight", "tomorrow", "next-event"], "the same choices as the detail pane and pill");
   for (const [id] of LATER_CHOICES) assert.ok(snoozeUntil(id, new Date()), `${id} goes through snoozeUntil`);
   assert.equal(signOff.action, "sign_off");
@@ -61,13 +61,26 @@ test("open questions get an Answer each, at most two", () => {
 test("copy, Summary, main agent and Stop following", () => {
   const prs = [pr(), pr({ key: "example/app#2", number: 2, snapshot: snapshot({ url: "https://github.com/example/app/pull/2" }) }), pr({ key: "example/app#3", number: 3, snapshot: snapshot({ state: "MERGED", url: "https://github.com/example/app/pull/3" }) })];
   const tidy = rowMenu({ ...base, w: workspace({ prs }) }).find(x => x.key === "tidy")!.items;
-  assert.deepEqual(tidy.map(i => i.key), ["copy_branch", "rename_ai", "rewrite_summary", "stop_following"]);
+  assert.deepEqual(tidy.map(i => i.key), ["copy_name", "copy_id", "copy_branch", "rename_ai", "rewrite_summary", "stop_following"]);
   assert.ok(tidy.find(i => i.key === "stop_following")!.confirm, "Stop following asks first");
   const other = rowMenu({ ...base, s: { ...s, agentId: "a2", agent: "Reviewer" } }).find(x => x.key === "tidy")!.items;
   assert.ok(other.some(i => i.action === "make_main" && i.arg === "a2" && i.label === "Make Reviewer the main agent…" && !!i.confirm), "handing over the main role asks first");
   assert.ok(!rowMenu({ ...base, s: { ...s, agentId: "main-agent", agent: "Main" } }).find(x => x.key === "tidy")!.items.some(i => i.action === "make_main"), "already main");
   assert.ok(!flatItems(rowMenu({ ...base, w: workspace({ enable_tracking: false }) })).some(i => i.action === "stop_following"));
   assert.ok(!flatItems(rowMenu({ ...base, canAsk: false })).some(i => i.action === "ask_overseer"));
+});
+
+/**
+ * The developer (2026-12-01): "Copy workspace name (or id if that's a thing), in the context menu of right clicking on
+ * the workspace". Invariant 194: every row with a workspace copies its name and its id, on every surface that draws
+ * the shared row menu (Home, search, the sidebar view, the panel's ⋯), beside Copy branch name.
+ */
+test("invariant every-workspace-row-copies-its-name-and-id", () => {
+  const copies = (input: RowMenuInput) => flatItems(rowMenu(input)).filter(i => i.action.startsWith("copy_")).map(i => [i.label, i.arg]);
+  assert.deepEqual(copies(base), [["Copy workspace name", "Migration rollout"], ["Copy workspace ID", "workspace"], ["Copy branch name", "tom/migration"]]);
+  assert.deepEqual(copies({ ...base, w: null, branch: null }), [["Copy workspace name", "Migration rollout"], ["Copy workspace ID", "workspace"]], "an untracked row copies too");
+  assert.deepEqual(copies({ ...base, s: { ...s, workspaceId: null }, w: null, branch: null }), [], "no workspace, nothing to copy");
+  for (const id of ["copy_name", "copy_id"] as const) assert.ok("exempt" in ROW_ACTIONS[id], `${id} only copies text`);
 });
 
 test("nothing destructive without a confirm; no merge in the menu", () => {

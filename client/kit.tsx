@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useOpenLink } from "./open-link";
 import { Platform, View, type StyleProp, type ViewStyle } from "react-native";
+import { errorText as rawErrorText } from "../shared/errors";
+import { plainText } from "../shared/plain-words";
 import { Pressable, Text } from "./text";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { type PluginSvgIcon } from "@getpaseo/plugin/client";
@@ -19,7 +21,8 @@ export function useNow(intervalMs = 30_000): number {
   return now;
 }
 
-export { errorText } from "../shared/errors";
+/** An error in people's words: the reason only, and Follow-up's own refusals plainly (shared/plain-words.ts). */
+export const errorText = (error: unknown): string => plainText(rawErrorText(error));
 
 /**
  * The type scale. Desktop values are the long-standing ones; `compact` (phones) steps body and titles up for reading at
@@ -95,11 +98,12 @@ export function submitKey(e: Pick<DomKey, "key" | "metaKey" | "ctrlKey" | "altKe
  * `enabled` is false (Send disabled, e.g. Something else with no words), and stops the key so the host's own
  * Cmd+Enter (the composer) doesn't also act on it. Web only; native keyboards submit through the button.
  */
-export function SubmitScope({ enabled, onSubmit, children, style, accessibilityRole, accessibilityLabel, message = false, compact = false }: { enabled: boolean; onSubmit: () => void; children: ReactNode; style?: StyleProp<ViewStyle>; accessibilityRole?: "summary"; accessibilityLabel?: string;
+export function SubmitScope({ enabled, onSubmit, children, style, accessibilityRole, accessibilityLabel, message = false, compact = false, onLetter }: { enabled: boolean; onSubmit: () => void; children: ReactNode; style?: StyleProp<ViewStyle>; accessibilityRole?: "summary"; accessibilityLabel?: string;
+  /** A plain letter pressed inside the scope, outside any text field (the question block's A-E pick): true takes it. */ onLetter?: (letter: string) => boolean;
   /** A box that sends a message to an agent: Enter in its field behaves like Paseo's composer (`messageEnter`). */ message?: boolean;
   /** The host's compact layout (phones, narrow windows), where Enter in a message box stays a new line. */ compact?: boolean }) {
   const ref = useRef<View>(null);
-  const latest = useRef({ enabled, onSubmit, message, compact }); latest.current = { enabled, onSubmit, message, compact };
+  const latest = useRef({ enabled, onSubmit, message, compact, onLetter }); latest.current = { enabled, onSubmit, message, compact, onLetter };
   const busy = useRef(false);
   useEffect(() => {
     const node = ref.current as unknown as DomNode | null;
@@ -111,6 +115,11 @@ export function SubmitScope({ enabled, onSubmit, children, style, accessibilityR
       // Paseo's "Send with" setting is read on each press, so a change there applies at once, with no reload.
       const send = latest.current.message ? messageEnter(true, latest.current.compact, readSendShortcut(webStorage())) : undefined;
       const target = { tag: t?.tagName, role: t?.getAttribute?.("role") ?? null, send };
+      const tag = (target.tag ?? "").toUpperCase();
+      if (latest.current.onLetter && /^[a-z]$/i.test(e.key) && !e.metaKey && !e.ctrlKey && !e.altKey && !e.repeat && !e.isComposing && tag !== "INPUT" && tag !== "TEXTAREA" && t?.getAttribute?.("contenteditable") !== "true") {
+        if (latest.current.onLetter(e.key.toUpperCase())) { e.preventDefault(); e.stopPropagation(); }
+        return;
+      }
       if (!submitKey(e, target, isMac())) return;
       // Plain Enter in a message field with nothing to send stays the field's own (a new line), as in Paseo's composer.
       if (send === "enter" && !e.metaKey && !e.ctrlKey && !latest.current.enabled && (target.tag ?? "").toUpperCase() === "TEXTAREA") return;
@@ -127,9 +136,10 @@ export function SubmitScope({ enabled, onSubmit, children, style, accessibilityR
 
 export type ButtonKind = "primary" | "secondary" | "ghost" | "danger";
 /** One button vocabulary for the whole plugin: 32px on desktop with a hit slop, 44px on touch layouts. */
-export function Button({ title, onPress, theme, kind = "secondary", disabled = false, loading = false, icon, compact = false, accessibilityLabel, accessibilityHint, grow = false, shortcut = false, keyHint, nativeID, onInteract }: {
+export function Button({ title, onPress, theme, kind = "secondary", disabled = false, loading = false, icon, compact = false, accessibilityLabel, accessibilityHint, grow = false, shortcut = false, keyHint, nativeID, testID, onInteract }: {
   /** Focus and hover, for a surface that pauses while the button is in use (the Undo bar). */ onInteract?: (event: "focus" | "blur" | "hoverIn" | "hoverOut") => void;
   /** A DOM id on web, so focusSoon can move focus here after the control that had it goes away. */ nativeID?: string;
+  /** Stable automation selector, forwarded to the underlying pressable on every platform. */ testID?: string;
   title: string; onPress: () => void; theme: Theme; kind?: ButtonKind; disabled?: boolean; loading?: boolean; icon?: string; compact?: boolean; accessibilityLabel?: string; accessibilityHint?: string; grow?: boolean;
   /** The SubmitScope's action: shows a quiet ⌘↵ on desktop web. */ shortcut?: boolean;
   /** A key that does what this button does from elsewhere on the screen (Home's ↵ for Open full): the same quiet hint. */ keyHint?: string;
@@ -139,7 +149,7 @@ export function Button({ title, onPress, theme, kind = "secondary", disabled = f
   const off = kind === "primary" && disabled && !loading ? disabledPrimary(c) : null;
   const fg = off ? off.text : kind === "primary" ? c.accentForeground : kind === "danger" ? c.statusDanger : c.foreground;
   const inactive = disabled || loading;
-  return <PressScale nativeID={nativeID} onFocus={() => onInteract?.("focus")} onBlur={() => onInteract?.("blur")} onHoverIn={() => onInteract?.("hoverIn")} onHoverOut={() => onInteract?.("hoverOut")} accessibilityRole="button" accessibilityLabel={accessibilityLabel ?? title} accessibilityHint={accessibilityHint} accessibilityState={{ disabled: inactive, busy: loading }}
+  return <PressScale nativeID={nativeID} testID={testID} onFocus={() => onInteract?.("focus")} onBlur={() => onInteract?.("blur")} onHoverIn={() => onInteract?.("hoverIn")} onHoverOut={() => onInteract?.("hoverOut")} accessibilityRole="button" accessibilityLabel={accessibilityLabel ?? title} accessibilityHint={accessibilityHint} accessibilityState={{ disabled: inactive, busy: loading }}
     disabled={inactive} onPress={onPress} hitSlop={compact ? 0 : 4} outerStyle={grow ? { flexGrow: 1 } : { alignSelf: "flex-start" }}
     style={({ pressed, hovered }) => ({
       minHeight: compact ? 44 : 32, paddingHorizontal: compact ? 14 : 11, borderRadius: compact ? 8 : 6, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6,

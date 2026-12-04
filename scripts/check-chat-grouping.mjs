@@ -15,6 +15,7 @@ import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { createPaseoApi } from "@getpaseo/client";
 import { harness, spawnDaemon } from "./harness.mjs";
 import { harnessEnv, harnessConfig } from "./harness-env.mjs";
+import { launchBrowser } from "./harness-browser.mjs";
 await harness();
 const exec = promisify(execFile);
 const arg = (name, fallback) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : fallback; };
@@ -53,7 +54,7 @@ try {
     await new Promise(r => setTimeout(r, 250));
   }
   const { chromium } = createRequire(join(process.env.PLAYWRIGHT_CORE, "package.json"))("playwright-core");
-  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM, headless: true });
+  const browser = await launchBrowser(chromium, { executablePath: process.env.CHROMIUM, headless: true });
   const report = [];
   for (const [form, viewport] of [["desktop", { width: 1280, height: 900 }], ["phone", { width: 390, height: 844 }]]) for (const scheme of ["dark", "light"]) {
     // Phone: open the workspace at desktop width (the sidebar is a drawer on phones), then narrow the viewport.

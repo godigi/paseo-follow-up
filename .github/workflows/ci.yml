@@ -27,6 +27,14 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      # npm ci's prepare rebuilds server/*-source.ts from its source (scripts/build.mjs). A hand edit to a generated
+      # file is silently replaced there and only its behaviour tests fail; this names the cause instead (2026-12-02).
+      - name: Generated files match their sources
+        run: |
+          if ! git diff --exit-code -- 'server/*-source.ts'; then
+            echo "::error::A server/*-source.ts file was edited by hand. scripts/build.mjs makes it from its source (server/agent-hook.mjs, server/mcp.mjs, ...): edit the source, then run node scripts/build.mjs."
+            exit 1
+          fi
       # user-visible-change-has-a-note (scripts/check-release-note.mjs).
       - name: Release note check
         if: github.event_name == 'pull_request'
@@ -39,6 +47,18 @@ jobs:
       - run: npm run verify
       - run: npm run test:install
       - run: npm pack --dry-run
+      # vendored-kit-matches-its-tag: server/daemon-endpoint/ is paseo-plugin-kit's module, copied at the tag its
+      # headers name. The kit is checked out at that tag, not installed (.npmrc allows no git dependencies), and its
+      # own `vendor --check` compares the copy. Last, so nothing above scans the checkout. tests/daemon-url.test.ts
+      # keeps this ref equal to the headers' version.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: tomgrin10/paseo-plugin-kit
+          ref: v0.4.0-beta.1
+          path: .paseo-plugin-kit
+          persist-credentials: false
+      - name: Vendored kit modules match the kit
+        run: node .paseo-plugin-kit/bin/paseo-kit.mjs vendor --check daemon-endpoint server/daemon-endpoint
 
   # Its own job, in parallel with verify: the live-sized run alone takes about 20 minutes, and in series it made every
   # PR wait for both. Both jobs are required.
@@ -59,3 +79,24 @@ jobs:
       # The live-sized busy window (live's outliers, 20 turns/min). It reports its RSS, CPU and request budgets without
       # failing until the derived budgets land (scripts/scale-check.mjs --budgets-report-only); wakes and sends still fail.
       - run: npm run test:scale:live
+
+  # idle-budget-follows-main: main's latest test:scale idle readings against the budget's median
+  # (scripts/scale-readings.mjs --drift). A step either way fails here, on main, where its commits are, instead of
+  # leaving later PRs that change nothing to fail test:scale by chance.
+  scale-drift:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: node scripts/scale-readings.mjs --drift
+        env:
+          GH_TOKEN: ${{ github.token }}

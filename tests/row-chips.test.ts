@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { railChips, type Workstream } from "../shared/home";
+import { lineFloorCss, markFloorCss, railChips, rowReserve, titleFloor, titleMaxCss, TITLE_KEEPS, type Workstream } from "../shared/home";
 
 /**
  * row-chips-never-cover-the-time (2026-11-16): a desktop Home row's badges and PR chip yield (shrink, drop the
@@ -20,10 +20,39 @@ test("the desktop row draws its chips through one rail, never loose beside the l
   assert.doesNotMatch(desktop, /<BadgeView|<PrChipView/, "a chip outside the rail can't yield");
 });
 
-test("the rail shrinks first, clips its second line, and keeps chips in priority order", async () => {
+test("the line shrinks first (to its floor), the rail's hidden second line drops chips whole, in priority order", async () => {
   const rail = block(await src(), "function ChipRail(");
-  for (const rule of [/flexGrow: 1, flexShrink: 1000/, /minWidth: 0/, /height: 20/, /overflow: "hidden"/, /flexWrap: "wrap"/]) assert.match(rail, rule);
+  for (const rule of [/flexGrow: 1, flexShrink: 10000, flexBasis: railKeeps\(s\)/, /minWidth: 0/, /height: 20/, /overflow: "hidden"/, /flexWrap: "wrap"/, /hiddenChips\(/]) assert.match(rail, rule);
   assert.match(rail, /railChips\(s\)/, "the rail draws railChips' order: the last to fit drops first");
+});
+
+test("nothing runs onto the time: the rail keeps \"+N\" whole and the title gives way last with a whole shrink factor", async () => {
+  const all = await src();
+  const rail = block(all, "function ChipRail(");
+  assert.match(rail, /minWidth: hidden\.size > 0 \? morePx\(hidden\.size\) : 0/, "a rail that says +N keeps the count's width");
+  const row = block(all, "const Row = memo(");
+  const title = row.match(/<Text numberOfLines=\{1\} style=\{\{ flexShrink: sendNow \? 1 : 0, minWidth: titleFloor\(titleText\), maxWidth: Platform\.OS === "web" \? titleMaxCss\(titleText, /);
+  // 2026-12-04, 1440: a token shrink 0.001 drew "+3" over the time (factors summing below 1 absorb only that share);
+  // a factor of 100 still lost the title a pixel to its line ("acme-split-shipme…"). It never shrinks: its max-width
+  // is the room the rest of the row leaves.
+  assert.ok(title, "the wide row's title is bounded by the room the row leaves, never by a shrink factor");
+  // Ranked a hundredfold apart, so each gives way only once the one before is at its floor: line, rail, title, then the
+  // running mark (2026-12-04: at factor 1 beside a title at 1, the mark read "2 r…" at 1440 with room to spare).
+  assert.match(all, /<RunningMark s=\{s\} c=\{c\} size=\{12\} lineHeight=\{16\} tight reserve=\{rowReserve\(\{ title: titleText, word: [^}]+, mark: null,/, "the wide mark knows what the rest of its row needs");
+  // 2026-12-04, lists of 400 px and less: a fixed 160 px line floor beside the word, the mark and "+N" left the title to
+  // absorb everything ("S…", blank titles) and still ran onto the time. The floor gives way once the row lacks room.
+  assert.match(row, /minWidth: Platform.OS === "web" \? lineFloorCss\(lineText\(s, hit\), rowReserve\(\{ title: titleText, word: [^}]+, mark: [^}]+, rail: [^}]+, sendNow: [^}]+\}\)\)/);
+  // 320 px list (2026-12-04): "Permission · 1 running +1" ran "+1" over "1h": the row's minimums (title 80, word, mark
+  // 57, "+N", gaps) were 247 px in 226. The wide mark's words give way last of all, down to its spinner.
+  const mark = block(all, "function RunningMark(");
+  assert.match(mark, /flexShrink: web \? 1 : 0, minWidth: web \? markFloorCss\(text, size, reserve\)/, "a wide row's running mark gives way, down to its spinner, only once the row lacks room");
+  assert.equal(markFloorCss("2 running", 12, 200), "min(104px, max(24px, 100% - 200px))", "whole while the row has room, else down to the spinner");
+  assert.equal(lineFloorCss("x".repeat(200), 290), "min(160px, max(0px, 100% - 290px))");
+  assert.equal(titleFloor("Search filters for the saved views"), TITLE_KEEPS, "a long title keeps 80 px");
+  assert.equal(titleFloor("SSO"), 21, "a short one its own width");
+  assert.equal(titleMaxCss("acme-split-shipments", 300), "max(80px, min(55%, 100% - 300px))", "the room the row leaves, never under its floor");
+  const wide = rowReserve({ title: "Search filters", word: "Question", mark: "1 running", rail: true, sendNow: false });
+  assert.ok(wide >= 80 + 8 * 7 + 9 * 7 + 30 + 40 && wide <= 320, `the reserve covers title floor, word, mark and "+N" (${wide})`);
 });
 
 test("chips rank red, amber, green, grey: a failing check outlasts Approved, and the PR chip leads its tone", () => {
@@ -42,9 +71,23 @@ test("a Needs-you row's word keeps its place, and the row's label names every ch
   assert.match(row, /\.\.\.s\.badges\.map\(b => b\.text\), s\.pr && prChipSpoken\(s\.pr\)/);
 });
 
-test("a lone chip truncates instead of overflowing; the time never shrinks", async () => {
+test("a chip never truncates (a-row-never-clips-a-chip): it shows whole or drops into \"+N\"; the time never shrinks", async () => {
   const s = await src();
-  for (const name of ["export function BadgeView(", "export function PrChipView("]) assert.match(block(s, name), /flexShrink: 1, minWidth: 0/, name);
-  assert.match(block(s, "export function PrChipView("), /flexShrink: 0, color: c\.foreground[^]*\{s\.pr\.label\}/, "the PR number never truncates; its checks text does");
-  assert.match(block(s, "function RowTime("), /testID="follow-up-row-time" style=\{\{ flexShrink: 0 \}\}/);
+  // 2026-12-04 renders: a lone "Conflict" badge shrank to a sliver ("C") at the end of a Send row.
+  for (const name of ["export function BadgeView(", "export function PrChipView("]) assert.match(block(s, name), /testID="follow-up-row-chip"[^>]*style=\{\{ flexShrink: 0,/, name);
+  assert.match(block(s, "export function PrChipView("), /flexShrink: 0, color: c\.foreground[^]*\{prLabelText\(s\.pr\.label\)\}/, "the PR number never truncates");
+  assert.match(block(s, "function RowTime("), /testID="follow-up-row-time" style=\{\{ flexShrink: 0[,}]/);
+});
+
+test("a squeezed line shows words or nothing, and the running mark's words show whole or not at all", async () => {
+  // 2026-12-04 list 320 render: "Permission · ◌ 1." — the mark's "1 running" cut to "1.", and a line squeezed to a few
+  // pixels left a lone "·" or "· …".
+  const s = await src();
+  const row = block(s, "const Row = memo(");
+  const line = row.slice(row.indexOf('testID="follow-up-row-line"'), row.indexOf("<RunningMark"));
+  assert.match(line, /flexWrap: "wrap"[^}]*height: 16, overflow: "hidden"/, "the line is one line high and wraps what doesn't fit out of sight");
+  assert.match(line, /<View style=\{\{ width: 0, height: 16 \}\} \/>\s*<Text numberOfLines=\{1\} style=\{\{ flexGrow: 1, flexShrink: 1, flexBasis: LINE_SHOWS, minWidth: LINE_SHOWS/, "its words need LINE_SHOWS beside a zero-width spacer, or wrap away");
+  const mark = block(s, "function RunningMark(");
+  assert.match(mark, /web \? \{ flexWrap: "wrap"[^}]*overflow: "hidden"/);
+  assert.match(mark, /testID="follow-up-row-running-text" numberOfLines=\{1\} style=\{\{ flexShrink: web \? 0 : 1/, "the count never ellipsizes on the web");
 });

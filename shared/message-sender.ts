@@ -142,7 +142,7 @@ export function developerWords(raw: string): string | null {
   return s.kind === "developer" || s.kind === "overseer-forward" ? s.text || null : null;
 }
 
-/** "From Reviewer", "Reviewer finished", "Follow-up batch", "You, via Overseer": the label a non-developer message shows. */
+/** "From Reviewer", "Reviewer finished", "Follow-up message", "You, via Overseer": the label a non-developer message shows. */
 export function senderLabel(s: MessageSender): string | null {
   switch (s.kind) {
     case "developer": return null;
@@ -150,7 +150,7 @@ export function senderLabel(s: MessageSender): string | null {
       const who = s.title ?? "another agent";
       return s.event === "message" ? `From ${who}` : `${s.title ?? "A child agent"} ${{ finished: "finished", errored: "errored", "permission-required": "needs permission", closed: "closed" }[s.event]}`;
     }
-    case "follow-up": return s.what === "batch" ? "Follow-up batch" : s.what === "recovery" ? "Follow-up recovery" : s.what === "answer" ? (onBehalfOf(s.text) ? `Answer from ${onBehalfOf(s.text)!.title}` : "Follow-up answer") : null;
+    case "follow-up": return s.what === "batch" ? "Follow-up message" : s.what === "recovery" ? "Follow-up recovery" : s.what === "answer" ? (onBehalfOf(s.text) ? `Answer from ${onBehalfOf(s.text)!.title}` : "Follow-up answer") : null;
     case "overseer-forward": return "You, via Overseer";
     case "system": return null;
   }

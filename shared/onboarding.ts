@@ -10,43 +10,20 @@ import { GITHUB_ADDS, GITHUB_CLI_URL, GITHUB_LOGIN_COMMAND } from "./github-setu
  * (see `CHOICE_WRITES`); the flow keeps only its own progress in `plugin-data/follow-up/onboarding.json`.
  */
 
-export const ONBOARDING_STEPS = ["intro", "checks", "defaults", "shipping", "reviewers", "updates", "helpers", "tour"] as const;
+/**
+ * Setup is a welcome page and one step (2.7, `setup-asks-only-what-must-be-chosen`): what Follow-up needs to work
+ * (GitHub signed in, a provider) and the choices that change the developer's chats or spend their model usage, each
+ * with its cost in plain words. Everything else (shipping, reviewers, updates, models, where it shows) stays in
+ * Settings, and the step says where.
+ */
+export const ONBOARDING_STEPS = ["intro", "setup"] as const;
 export type OnboardingStep = typeof ONBOARDING_STEPS[number];
+/** The steps 2.6 and earlier saved: all of them read as the one step, so a setup left mid-way resumes there. */
+export const LEGACY_STEPS = ["checks", "defaults", "shipping", "reviewers", "updates", "helpers", "tour"] as const;
+const readStep = (v: unknown) => typeof v === "string" && (LEGACY_STEPS as readonly string[]).includes(v) ? "setup" : v;
+/** A step as saved or asked for: an older step name means the one step. */
+export const stepSchema = z.preprocess(readStep, z.enum(ONBOARDING_STEPS));
 export const isStep = (v: unknown): v is OnboardingStep => typeof v === "string" && (ONBOARDING_STEPS as readonly string[]).includes(v);
-
-/**
- * What this host has, for the steps that only mean something with it. `null` is not known yet, which keeps the step
- * (unknown is not off, invariant 7).
- */
-export type StepFacts = { github: boolean | null; repos: number | null; npm: boolean | null; providers?: boolean | null };
-/**
- * The steps a developer walks on this host (every-setup-step-has-something-to-do): without the GitHub CLI signed in
- * there's no PR to ship or review, so Shipping and Reviewers go; with no repository seen yet Shipping has nothing to
- * pick; a copy not installed from npm updates from its checkout, so Updates goes; with no provider in Paseo there's no
- * helper to pick a model for, so Helper agents goes (the checks step says what to set up). Everything a skipped step
- * sets stays in Settings.
- */
-export function setupSteps(facts: StepFacts): OnboardingStep[] {
-  return ONBOARDING_STEPS.filter(step => {
-    if (step === "shipping") return facts.github !== false && facts.repos !== 0;
-    if (step === "reviewers") return facts.github !== false;
-    if (step === "updates") return facts.npm !== false;
-    if (step === "helpers") return facts.providers !== false;
-    return true;
-  });
-}
-/** Whether Paseo has a provider ready, from the checks: the "Agents" row means none; any ready provider means yes. */
-export function providersReady(checks: readonly Check[] | null | undefined): boolean | null {
-  if (!checks) return null;
-  if (checks.some(c => c.id === "providers" && c.state !== "pending")) return false;
-  return checks.some(c => c.id.startsWith("provider-") && c.state === "ok") ? true : null;
-}
-/** Where a resumed or Back-ed flow lands when its saved step isn't shown here: the next one that is. */
-export function shownStep(step: OnboardingStep, steps: readonly OnboardingStep[]): OnboardingStep {
-  if (steps.includes(step)) return step;
-  const at = ONBOARDING_STEPS.indexOf(step);
-  return steps.find(s => ONBOARDING_STEPS.indexOf(s) > at) ?? steps.at(-1) ?? step;
-}
 
 /**
  * - `fresh`: no Follow-up data on this host when the worker first started with onboarding.
@@ -67,7 +44,7 @@ export const onboardingFileSchema = z.object({
   version: z.literal(1),
   install: z.enum(INSTALL_KINDS),
   status: z.enum(ONBOARDING_STATUSES),
-  step: z.enum(ONBOARDING_STEPS).nullable().default(null),
+  step: stepSchema.nullable().default(null),
   createdAt: z.string(),
   updatedAt: z.string().nullable().default(null),
   /** When the existing-install offer was first shown; it disappears a day later. */
@@ -75,6 +52,23 @@ export const onboardingFileSchema = z.object({
   offerDismissed: z.boolean().default(false),
   /** When a fresh install first finished or skipped setup. Auto-send is held until then; a later restart doesn't hold it again. */
   settledAt: z.string().nullable().default(null),
+  /**
+   * Close (X) put the popup away (setup-never-shows-twice, invariant 244). The host keeps it, so a Close on one device
+   * holds on every device: the phone never pops setup the desktop put away. Starting, finishing or skipping clears it.
+   */
+  closed: z.boolean().default(false),
+  /**
+   * When "Set up Follow-up again" last reopened a settled setup. Only an explicit restart reopens one
+   * (setup-never-shows-twice); a record reopened before this field existed is repaired once (`repairReopened`).
+   */
+  reopenedAt: z.string().nullable().default(null),
+  /**
+   * What a restart reopened (done or skipped), while that reopened setup is open. Closing it without finishing puts the
+   * host back there, so a Set up again closed half way never keeps popping on another device.
+   */
+  reopenedFrom: z.enum(["done", "skipped"]).nullable().default(null),
+  /** The one-time repair ran (or wasn't needed): never again on this host. */
+  repaired: z.boolean().default(false),
 });
 export type OnboardingFile = z.infer<typeof onboardingFileSchema>;
 
@@ -82,11 +76,15 @@ export type OnboardingFile = z.infer<typeof onboardingFileSchema>;
 export const onboardingViewSchema = z.object({
   install: z.enum(INSTALL_KINDS),
   status: z.enum(ONBOARDING_STATUSES),
-  step: z.enum(ONBOARDING_STEPS),
+  step: stepSchema,
   show: z.boolean(),
   offer: z.boolean(),
   /** Auto-send waits until setup is finished or skipped (fresh install only). */
   holdsAutoSends: z.boolean().default(false),
+  /** Close put the popup away on some device; Home keeps a Finish setup line instead (only while `show`). */
+  closed: z.boolean().default(false),
+  /** A finished or skipped setup reopened by Set up again: Close puts it back as it was, with no Finish setup line. */
+  reopened: z.boolean().default(false),
 });
 export type OnboardingView = z.infer<typeof onboardingViewSchema>;
 
@@ -99,7 +97,7 @@ export function classifyInstall(present: readonly string[]): InstallKind {
 }
 
 export function initialOnboarding(install: InstallKind, now: Date): OnboardingFile {
-  return { version: 1, install, status: install === "fresh" ? "new" : "idle", step: null, createdAt: now.toISOString(), updatedAt: null, offeredAt: null, offerDismissed: false, settledAt: null };
+  return { version: 1, install, status: install === "fresh" ? "new" : "idle", step: null, createdAt: now.toISOString(), updatedAt: null, offeredAt: null, offerDismissed: false, settledAt: null, closed: false, reopenedAt: null, reopenedFrom: null, repaired: true };
 }
 
 /**
@@ -123,25 +121,22 @@ export function offerVisible(file: OnboardingFile, now: number): boolean {
  * says and does for where setup stands. `resume` opens the flow where it was left instead of from the top.
  */
 export type SetupEntry = { label: string; hint: string; line: string; action: string; resume: boolean };
-const SETUP_WHAT = "Checks the helper agents and GitHub (optional), and shows what Follow-up does on its own. About two minutes.";
+const SETUP_WHAT = "Checks GitHub (optional) and your agents, and asks what Follow-up may do on its own and in your chats. About a minute.";
 export function setupEntry(view: Pick<OnboardingView, "status" | "step"> | null | undefined): SetupEntry {
   const label = "Set up Follow-up again";
   switch (view?.status) {
-    case "new": case "active": {
-      const at = `Step ${ONBOARDING_STEPS.indexOf(view.step) + 1} of ${ONBOARDING_STEPS.length}`;
-      return { label: "Continue setup", hint: `In progress, ${at.toLowerCase()}. ${SETUP_WHAT}`, line: `In progress, ${at.toLowerCase()}`, action: "Continue", resume: true };
-    }
-    case "done": return { label, hint: "Recheck GitHub and the helper agents, or change what Follow-up does on its own.", line: "Finished. Run it again any time", action: "Open setup", resume: false };
-    case "skipped": return { label, hint: `Skipped. ${SETUP_WHAT}`, line: "Skipped. About two minutes", action: "Open setup", resume: false };
-    default: return { label, hint: SETUP_WHAT, line: "About two minutes", action: "Open setup", resume: false };
+    case "new": case "active": return { label: "Continue setup", hint: `In progress. ${SETUP_WHAT}`, line: "In progress", action: "Continue", resume: true };
+    case "done": return { label, hint: "Recheck GitHub and your agents, or change what Follow-up does on its own and in your chats.", line: "Finished. Run it again any time", action: "Open setup", resume: false };
+    case "skipped": return { label, hint: `Skipped. ${SETUP_WHAT}`, line: "Skipped. About a minute", action: "Open setup", resume: false };
+    default: return { label, hint: SETUP_WHAT, line: "About a minute", action: "Open setup", resume: false };
   }
 }
 
 export function onboardingView(file: OnboardingFile, now: number): OnboardingView {
-  return { install: file.install, status: file.status, step: file.step ?? "intro", show: file.status === "new" || file.status === "active", offer: offerVisible(file, now), holdsAutoSends: holdsAutoSends(file) };
+  return { install: file.install, status: file.status, step: file.step ?? "intro", show: file.status === "new" || file.status === "active", offer: offerVisible(file, now), holdsAutoSends: holdsAutoSends(file), closed: file.closed && (file.status === "new" || file.status === "active"), reopened: file.status === "active" && !!file.reopenedFrom };
 }
 
-export const ONBOARDING_ACTIONS = ["start", "step", "finish", "skip", "restart", "dismiss-offer"] as const;
+export const ONBOARDING_ACTIONS = ["start", "step", "finish", "skip", "restart", "dismiss-offer", "close"] as const;
 export type OnboardingAction = typeof ONBOARDING_ACTIONS[number];
 
 /** The flow's state machine. Pure: the server stores what this returns. */
@@ -149,14 +144,35 @@ export function applyOnboarding(file: OnboardingFile, action: OnboardingAction, 
   const at = now.toISOString();
   const next = { ...file, updatedAt: at };
   switch (action) {
-    case "start": return { ...next, status: "active", step: file.status === "active" ? file.step ?? "intro" : "intro" };
+    // Start is also Home's Finish setup: the popup opens again on the step it was left on. It never reopens a settled
+    // setup: only restart (the developer's Set up again) does (setup-never-shows-twice).
+    case "start": if (settled(file)) return file; return { ...next, status: "active", step: file.status === "active" ? file.step ?? "intro" : "intro", closed: false };
     case "step": return { ...next, status: file.status === "new" || file.status === "idle" ? "active" : file.status, step: step ?? file.step };
-    case "finish": return { ...next, status: "done", settledAt: file.settledAt ?? at };
-    case "skip": return { ...next, status: "skipped", offerDismissed: true, settledAt: file.settledAt ?? at };
+    case "finish": return { ...next, status: "done", settledAt: file.settledAt ?? at, closed: false, reopenedFrom: null };
+    case "skip": return { ...next, status: "skipped", offerDismissed: true, settledAt: file.settledAt ?? at, closed: false, reopenedFrom: null };
     // "Set up Follow-up again" from Settings or ⌘K: always from the start, any install kind.
-    case "restart": return { ...next, status: "active", step: "intro", offerDismissed: true };
+    case "restart": return { ...next, status: "active", step: "intro", offerDismissed: true, closed: false, reopenedAt: settled(file) ? at : file.reopenedAt, reopenedFrom: settled(file) ? file.status as "done" | "skipped" : file.reopenedFrom };
     case "dismiss-offer": return { ...next, offerDismissed: true };
+    // Close (X): put the popup away on every device. Setup stays on its step; Finish setup (start) opens it there. A
+    // settled setup that Set up again reopened goes back as it was: closing it half way never leaves it under way.
+    case "close":
+      if (file.status === "active" && file.reopenedFrom) return { ...next, status: file.reopenedFrom, step: null, closed: false, reopenedFrom: null };
+      return file.status === "new" || file.status === "active" ? { ...next, closed: true } : file;
   }
+}
+
+const settled = (file: OnboardingFile) => file.status === "done" || file.status === "skipped";
+
+/**
+ * The one-time repair (setup-never-shows-twice, invariant 244). Before 2.7 a settled setup could be put back to its
+ * welcome page with nothing to say who asked, and the popup then opened on every device on every load. A record that
+ * settled once, sits on the welcome page again (never moved past it) and has no recorded restart goes back to done.
+ * Runs once per host; a restart from now on is recorded and never repaired.
+ */
+export function repairReopened(file: OnboardingFile): OnboardingFile | null {
+  if (file.repaired) return null;
+  const reopened = !!file.settledAt && (file.status === "active" || file.status === "new") && (file.step ?? "intro") === "intro" && !file.reopenedAt;
+  return reopened ? { ...file, status: "done", step: null, closed: false, repaired: true } : { ...file, repaired: true };
 }
 
 // ---------- readiness checks ----------
@@ -319,30 +335,24 @@ export function checksSummary(checks: readonly Check[]): { state: CheckState; li
  */
 export const CHOICE_WRITES = {
   followEvery: { rpc: "follow.set-follow-settings", field: "enable_follow_every" },
-  followWorkspace: { rpc: "follow.set-follow-settings", field: "workspace.follow" },
   autoSendDefault: { rpc: "follow.set-follow-settings", field: "enable_auto_sends_default" },
   autoSendWorkspace: { rpc: "follow.set-follow-settings", field: "workspace.enable_auto_sends" },
-  reviewers: { rpc: "follow.save-reviewers", field: "reviewers" },
-  shipping: { rpc: "follow.set-pr-workflow", field: "setting" },
-  overseer: { settings: "display", field: "enable_overseer" },
+  summaries: { settings: "display", field: "enable_summaries" },
   ranker: { settings: "display", field: "enable_ranker" },
+  chatCards: { settings: "display", field: "enable_chat_cards" },
+  composerPill: { settings: "display", field: "enable_composer_pill" },
+  briefNudge: { settings: "display", field: "enable_brief_nudge" },
   trustBypass: { settings: "display", field: "enable_trust_bypass" },
-  newSidebarRow: { settings: "display", field: "enable_new_sidebar_row" },
-  updatesMode: { rpc: "follow.set-updates", field: "mode" },
-  updatesChannel: { rpc: "follow.set-updates", field: "channel" },
 } as const;
 
 /**
- * A fresh install's setup is its consent to automatic updates: passing the Updates step without picking, or skipping
- * setup, saves Install automatically (when nothing was chosen yet). An existing install never gets this: its setup
- * shows the mode it already has, and its default stays Tell me.
+ * A fresh install's setup is its consent to automatic updates: finishing or skipping setup saves Install automatically
+ * (when nothing was chosen yet), and the step says so with a link to Settings → General. An existing install never
+ * gets this: its default stays Tell me.
  */
-export function updatesConsent(input: { install: InstallKind; settled: boolean; action: OnboardingAction; from: OnboardingStep | null; to: OnboardingStep | null }): boolean {
+export function updatesConsent(input: { install: InstallKind; settled: boolean; action: OnboardingAction }): boolean {
   if (input.install !== "fresh" || input.settled) return false;
-  if (input.action === "skip" || input.action === "finish") return true;
-  if (input.action !== "step" || !input.to) return false;
-  const at = ONBOARDING_STEPS.indexOf("updates");
-  return input.from === "updates" && ONBOARDING_STEPS.indexOf(input.to) > at;
+  return input.action === "skip" || input.action === "finish";
 }
 
 type FollowRow = { id: string; enable_tracking: boolean; enable_auto_sends: boolean; optedOut: boolean };

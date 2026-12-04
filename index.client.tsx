@@ -1,6 +1,6 @@
 import { LEGACY_SETTINGS_SCREEN } from "./shared/legacy";
 import { openLinkQuietly, LinkBrowser } from "./client/open-link";
-import { contributeDisplay } from "./client/display";
+import { contributeDisplay, displayValues } from "./client/display";
 import { createNewKey, createSearchKey, installSearchShortcut } from "./client/search-key";
 import { requestSearch } from "./client/search-focus";
 import { contributeNewRow } from "./client/new-entry";
@@ -19,6 +19,8 @@ import { createHomeExtras } from "./client/home-view";
 import { setContextSource } from "./client/more-context";
 import { contributeChat } from "./client/chat";
 import { contributeCreated } from "./client/created";
+import { contributeMoments } from "./client/moments";
+import { dockBesideChat } from "./client/open-steps";
 import { hasFeeds } from "./client/feeds";
 import { createLiveStore, headerIcon, sidebarItem } from "./client/live";
 import { FOLLOW_UP_ICON } from "./client/follow-up-icon";
@@ -27,7 +29,9 @@ import { contributeRowBadges } from "./client/row-badges";
 import { LargeRedirect, LARGE_SCREEN } from "./client/large";
 import { bindDismissInbox } from "./client/dismiss";
 import { createInboxStore } from "./client/inbox-store";
+import { keepLastKnown, noteLastKnownHost, startLastKnownClient } from "./client/last-known";
 import { contributeInboxCommands } from "./client/inbox";
+import { setAppLocaleSource } from "./client/i18n";
 import type { BriefDeps } from "./client/brief";
 import { inboxSidebarView, sidebarViewHost } from "./client/sidebar-view";
 import { OVERSEER_KEY } from "./client/home-list";
@@ -43,7 +47,8 @@ import { runAction } from "./client/toast-store";
 import { KeyboardRoom } from "./client/keyboard";
 import { ToastHost } from "./client/toasts";
 import { CardScreen } from "./client/shown-cards";
-import { bindOpenLarge } from "./client/card-data";
+import { bindOpenLarge, goToCard, revealQuestion } from "./client/card-data";
+import { openViewAt } from "./client/view-at";
 
 /** Home. The same screen id the Overview had, so the sidebar row, ⌘K and saved links land on Home. */
 const OVERVIEW = HOME_SCREEN;
@@ -56,10 +61,22 @@ const PANEL = "follow-up";
 const VIEW = "follow-up-view";
 /** A card an agent shows, larger: its own screen, `{ workspaceId, card }`. */
 const CARD_SCREEN = "follow-up-card";
+/** Tells the kept records whose host this client is (invariant 213), from the host a mounted surface was given. */
+function KeptHost({ id }: { id?: string }): null { noteLastKnownHost(id); return null; }
+/** The page going away (a reload, the tab closing) keeps what the stores hold, as a client stop does. */
+const onPageHide = (keep: () => void): (() => void) => {
+  const w = globalThis as { addEventListener?: (t: string, l: () => void) => void; removeEventListener?: (t: string, l: () => void) => void };
+  if (typeof w.addEventListener !== "function") return () => undefined;
+  w.addEventListener("pagehide", keep);
+  return () => w.removeEventListener?.("pagehide", keep);
+};
+
 /** Old settings screen ids, kept only so saved links and restored routes still open the one settings page. */
 const LEGACY_SETTINGS_SCREENS = [LEGACY_SETTINGS_SCREEN, "project-settings", "display-settings"];
 
 export default function contribute(host: PluginClientContext) {
+  // a-client-restart-never-blanks-follow-up (invariant 213): counted before any store recalls what the last client kept.
+  const endLastKnown = startLastKnownClient();
   const visibility = withButtonVisibility(host);
   const client = visibility.client;
   const openPanel = (workspaceId: string) => client.openPanel(VIEW, { workspaceId, location: "workspace" });
@@ -76,6 +93,7 @@ export default function contribute(host: PluginClientContext) {
   };
   reportTimeZone();
   const openOverview = () => client.openScreen({ screenId: OVERVIEW });
+  const openGroup = (group: string) => client.openScreen({ screenId: OVERVIEW, params: { group, at: String(Date.now()) } });
   const openLog = () => client.openScreen({ screenId: OVERVIEW, params: { view: "log" } });
   const openQueue = () => client.openScreen({ screenId: OVERVIEW, params: { view: "queue" } });
   const openCatchUp = () => client.openScreen({ screenId: OVERVIEW, params: { view: "catchup", at: "0", n: String(Date.now()) } });
@@ -90,7 +108,7 @@ export default function contribute(host: PluginClientContext) {
   setReportFallback(() => client.openScreen({ screenId: OVERVIEW }));
   setReportError((message, at) => openReportSheet({ kind: "bug", error: message, at }));
   // Every navigable surface registers the host's browser for loopback links (client/open-link.ts).
-  const reportHost = (props: PluginSurfaceProps | PluginWorkspacePanelProps) => <><LinkBrowser navigation={props.navigation} serverId={props.host?.id} /><ReportSheetHost theme={props.theme} layout={props.layout} openAgent={props.navigation ? agentId => props.navigation!.openAgent({ agentId }) : undefined} /><RenameHost theme={props.theme} compact={props.layout.compact} /></>;
+  const reportHost = (props: PluginSurfaceProps | PluginWorkspacePanelProps) => <><KeptHost id={props.host?.id} /><LinkBrowser navigation={props.navigation} serverId={props.host?.id} /><ReportSheetHost theme={props.theme} layout={props.layout} openAgent={props.navigation ? agentId => props.navigation!.openAgent({ agentId }) : undefined} /><RenameHost theme={props.theme} compact={props.layout.compact} /></>;
   const Settings = (props: PluginSurfaceProps & { category?: SettingsCategory }) => <KeyboardRoom compact={props.layout.compact}><FollowSettings {...props} openSetup={openSetup} openReport={() => openReportSheet()} openSettings={category => openSettings(category)} />{reportHost(props)}</KeyboardRoom>;
   // Paseo 0.16: one settings screen per category (its own tabs); 0.15: one screen with Follow-up's tabs (client/settings-screens.ts).
   const settings = createSettings(client, Settings);
@@ -129,6 +147,8 @@ export default function contribute(host: PluginClientContext) {
   let nextToken = 0;
   const openNext = (from: string | null) => client.openScreen({ screenId: OVERVIEW, params: { next: String(++nextToken), ...(from ? { from } : {}) } });
 
+  // Follow-up's language (invariant 199): the host's for Same as Paseo, read where no hook can (⌘K, the row menu).
+  setAppLocaleSource(() => (client as { i18n?: { locale?: string } }).i18n?.locale);
   const removeDisplay = contributeDisplay(client, { id: "follow-up-overview", title: "Follow-up", Component: sidebarItem(sources, OVERVIEW, { openSettings: category => openSettings(category as SettingsCategory) }) });
   const briefDeps: BriefDeps = {
     signOff: agentId => void inbox.signOff([agentId]), openNext,
@@ -138,7 +158,7 @@ export default function contribute(host: PluginClientContext) {
     holdAnswered: agentId => inbox.holdAnswered(agentId),
   };
   const openItem = (key: string, extra: { question?: string } = {}) => client.openScreen({ screenId: OVERVIEW, params: { item: key, ...(extra.question ? { question: extra.question } : {}) } });
-  const homeDeps = { sources, openSettings, openPanel, dockSide, openLog, openQueue, openCatchUp, openStats, openHome: openOverview, openItem, briefDeps, searchKey, newKey };
+  const homeDeps = { sources, openSettings, openPanel, dockSide, openLog, openQueue, openCatchUp, openStats, openHome: openOverview, openGroup, openItem, briefDeps, searchKey, newKey };
   const Overview = (props: PluginScreenProps) => <KeyboardRoom compact={props.layout.compact}><FollowHome {...props} deps={homeDeps} />{reportHost(props)}</KeyboardRoom>;
   const Panel = (props: PluginWorkspacePanelProps) => <KeyboardRoom compact={props.layout.compact}><FollowPanel {...props} place="panel" openSettings={openSettings} openOverview={openOverview} openView={openPanel} dockSide={dockSide} inbox={inbox} live={store} briefDeps={briefDeps} sources={sources} />{reportHost(props)}</KeyboardRoom>;
   const ViewTab = (props: PluginWorkspacePanelProps) => <KeyboardRoom compact={props.layout.compact}><FollowPanel {...props} place="tab" openSettings={openSettings} openOverview={openOverview} dockSide={dockSide} inbox={inbox} live={store} briefDeps={briefDeps} sources={sources} />{reportHost(props)}</KeyboardRoom>;
@@ -171,7 +191,7 @@ export default function contribute(host: PluginClientContext) {
     client.addCommandCenterItem({ id: "follow-up-log", title: "Follow-up: Done while you were away", icon: "History", keywords: ["log", "overnight", "away", "repairs", "activity"], context: "global", onSelect({ openScreen }) { openScreen({ screenId: OVERVIEW, params: { view: "log" } }); } }),
     client.addCommandCenterItem({ id: "follow-up-settings", title: "Follow-up: settings", icon: "Settings", keywords: ["default", "following", "project", "display", "sidebar", "pill", "header", "inbox", "questions"], context: "global", onSelect() { openSettings(); } }),
     // "Set up Follow-up again": the setup flow from the top, on Home.
-    client.addCommandCenterItem({ id: "follow-up-setup", title: "Follow-up: Set up again", icon: "ListChecks", keywords: ["setup", "set up again", "restart setup", "onboarding", "getting started", "checks", "gh", "tour", "welcome"], context: "global", onSelect() { openSetup(); } }),
+    client.addCommandCenterItem({ id: "follow-up-setup", title: "Follow-up: Set up again", icon: "ListChecks", keywords: ["set up again", "restart setup", "onboarding", "getting started"], context: "global", onSelect() { openSetup(); } }),
     client.addCommandCenterItem({ id: "follow-up-report-issue", title: "Follow-up: Report an issue (bug, idea or feedback)", icon: "Bug", keywords: ["bug", "report", "issue", "problem", "broken", "feature request", "idea", "feedback", "github", "help"], context: "global", onSelect() { openReportSheet(); } }),
     // /report-issue: words go straight to this agent; with none, the sheet opens with this agent picked.
     client.addSlashCommand({ name: "report-issue", description: "Report a Follow-up bug, idea or feedback; this agent files it on GitHub after you OK it", argumentHint: "what happened", context: "agent", async onSubmit({ args, agent, workspace, rpc }) {
@@ -189,6 +209,17 @@ export default function contribute(host: PluginClientContext) {
     contributeChat(client),
     // Agents and workspaces an agent creates: a card that opens them, relayed through Home (timeline items get no navigation).
     contributeCreated(client, { watchAgent: hasFeeds(client) ? extras.watchAgent : null, openAgent: briefDeps.openAgent, openWorkspace: workspaceId => client.openScreen({ screenId: OVERVIEW, params: { next: String(++nextToken), openWorkspace: workspaceId } }) }),
+    // A card shown, a question asked, a question asked in chat: a card that opens it (client/moments.tsx). The view
+    // opens docked beside the chat unless Display enable_dock_beside_chat is off or it's a phone (no side panel), else
+    // the tab. Display enable_new_workspace_view on: the reader at the question's or card's row (client/view-at.ts).
+    // Off: a card scrolls into view where it shows, else opens large; a question scrolls into Needs you.
+    contributeMoments(client, { store, open: (workspaceId, target, compact) => {
+      const newView = displayValues()?.enable_new_workspace_view === true;
+      if (target.kind === "card" && !newView) { goToCard(workspaceId, target.id, compact); return; }
+      if (newView && target.kind !== "questions") openViewAt(workspaceId, target);
+      if (!compact && dockBesideChat() !== false) dockSide(workspaceId); else openPanel(workspaceId);
+      if (!newView && target.kind === "question") revealQuestion(workspaceId, target.id);
+    } }),
     contributeFollowUpPill(client, { inbox, live: store, openPanel, openNext }),
     // Paseo 0.17.1+: Done on sidebar workspace rows, in place of the worker's Done label (client/row-badges.tsx).
     contributeRowBadges(host, store),
@@ -232,7 +263,11 @@ export default function contribute(host: PluginClientContext) {
   const views = sidebarViewHost(host);
   if (views) removers.push(views.addSidebarView({ id: "needs-you", title: "Follow-up: Needs you", description: "Agents that need you until you sign them off, then your workspaces.", Component: inboxSidebarView(sources, () => client.openScreen({ screenId: OVERVIEW, params: { item: OVERSEER_KEY, at: String(Date.now()) } }), openPanel, dockSide, searchKey) }));
 
+  const offPageHide = onPageHide(() => keepLastKnown());
+
   return async () => {
+    // First, while every store still holds its values (invariant 213): the next client draws them on its first frame.
+    keepLastKnown(); offPageHide(); endLastKnown();
     setReportFallback(null); setReportError(null); setNewFallback(null);
     stopped = true;
     offActivity(); visibility.dispose(); removeDisplay(); offSettle(); store.stop(); inbox.stop();

@@ -131,7 +131,8 @@ try {
   assert.ok(JSON.parse(await readFile(join(home, ".codex/hooks.json"), "utf8")).hooks.UserPromptSubmit.some(group => group.hooks.some(hook => hook.command.includes("paseo-follow-up-hook"))));
   assert.match((await runAgentHook({ hook_event_name: "UserPromptSubmit" }, secondary.id)).hookSpecificOutput.additionalContext, /secondary git worktrees/);
   assert.match((await runAgentHook({ hook_event_name: "UserPromptSubmit" })).hookSpecificOutput.additionalContext, /sync_workspace/);
-  assert.equal((await runAgentHook({ hook_event_name: "Stop" })).decision, "block");
+  const missed = await runAgentHook({ hook_event_name: "Stop" }); // a-turn-end-reminder-is-never-an-error: never a Claude block
+  assert.equal(missed.decision, undefined); assert.match(missed.hookSpecificOutput.additionalContext, /sidebar bookkeeping/);
   assert.equal(await runAgentHook({ hook_event_name: "Stop" }), null, "a missed update cannot loop");
   await runAgentHook({ hook_event_name: "UserPromptSubmit" });
   await call("follow.sync", { agentId: secondary.id, summary: "Session PRs checked" });

@@ -443,6 +443,13 @@ test("titles read 'Workspace › Agent' only with several root agents", () => {
   assert.deepEqual(rowTitle({ title: "Reviewer", workspaceTitle: "TKT-1", multiRoot: true }), { primary: "TKT-1", agent: "Reviewer" });
 });
 
+test("rowTitle: an agent named like its workspace adds no › name", () => {
+  // 2026-12-04 phone render: a helper row read "Retry failed card payments at checkout › Retry failed card payments at checkout".
+  assert.deepEqual(rowTitle({ title: "Fix the invoice export", workspaceTitle: "Fix the invoice export", multiRoot: true }), { primary: "Fix the invoice export", agent: null });
+  assert.deepEqual(rowTitle({ title: " fix the Invoice export ", workspaceTitle: "Fix the invoice export", multiRoot: true }), { primary: "Fix the invoice export", agent: null });
+  assert.deepEqual(rowTitle({ title: "Reviewer", workspaceTitle: "Fix the invoice export", multiRoot: true }), { primary: "Fix the invoice export", agent: "Reviewer" });
+});
+
 test("Follow-up events: red CI per head SHA, threads, conflicts and merges, suppressed while repairing", () => {
   const w = workspace({ mainAgentId: "main", prs: [
     pr({ key: "acme/app#1", number: 1, snapshot: snapshot({ head: "s1", failedChecks: ["lint"] }) }),

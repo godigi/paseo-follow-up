@@ -10,6 +10,11 @@ const box = props => createElement(View, null, props.children);
 export const Modal = Object.assign(({ title, open, children }) => open ? createElement(RNModal, { visible: true }, createElement(Text, null, title), children) : null, { Content: box });
 export const SettingsAction = box, SettingsCard = box, SettingsRow = box, SettingsSection = box, SettingsSelect = box, SettingsSwitch = box, SidebarRow = box;
 export const copyText = async () => {};
-export const useToast = () => ({ show() {}, success() {}, error() {}, info() {} });
+/** Every toast a rendered component showed, in order (tests/plain-chore-words-render.test.ts). */
+export const toasts = [];
+/** The same toasts with the tone each was shown in. */
+export const toastCalls = [];
+const toast = (message, options) => { toasts.push(String(message)); toastCalls.push({ text: String(message), variant: options?.variant }); };
+export const useToast = () => ({ show: toast, success: toast, error: toast, info: toast });
 export { Text };
 export const WorkspaceRowBadge = props => createElement(View, { testID: "row-badge", accessibilityLabel: props.accessibilityLabel }, createElement(Text, null, props.label ?? ""));

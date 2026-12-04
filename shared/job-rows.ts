@@ -1,13 +1,14 @@
-import { providerSettling, EMPTY_AGENT_SETTINGS, ROLE_DEFAULTS, guardedProvider, needsGuard, ROLE_INFO, SAME_LABEL, hasSame, isJobRole, labelsFor, resolveRole, roleSummary, type AgentRole, type AgentSettingsView, type Catalog, type RoleConfig, type SavedRole } from "./agent-settings";
+import { providerSettling, EMPTY_AGENT_SETTINGS, ROLE_DEFAULTS, guardedProvider, needsGuard, ROLE_INFO, ROLE_COST, SAME_LABEL, hasSame, isJobRole, labelsFor, resolveRole, roleSummary, type AgentRole, type AgentSettingsView, type Catalog, type RoleConfig, type SavedRole } from "./agent-settings";
 import { ROLE_NEED, isRecommended, recommend, type Recommendation } from "./recommend";
 import { guardAction } from "./provider-support";
 import { NEW_NAME } from "./new-name";
 
 /**
- * One job row, as both setup's Helper agents step and Settings → Agents show it (client/job-rows.tsx renders it).
+ * One job row, as both setup's step and Settings → Agents show it (client/job-rows.tsx renders it).
  * Everything a row says comes from here, so the two surfaces can't drift apart (tests/job-rows.test.ts).
  */
-export const SETUP_ORDER: readonly AgentRole[] = ["about", "ranker", "overseer", "recovery"];
+/** Setup shows only the jobs that run on their own and spend model usage (setup-asks-only-what-must-be-chosen). */
+export const SETUP_JOBS: readonly AgentRole[] = ["about", "ranker"];
 export const SETTINGS_ORDER: readonly AgentRole[] = ["about", "overseer", "dispatch", "recovery", "ranker"];
 
 type RoleView = AgentSettingsView["roles"][number];
@@ -15,6 +16,8 @@ export type JobRowModel = {
   role: AgentRole;
   title: string;
   does: string;
+  /** What it costs in model calls (ROLE_COST), jobs only; null for the Paseo agents. */
+  cost: string | null;
   need: string;
   /** What the job uses now: "Codex · GPT-6-Luna · Low". */
   pick: string;
@@ -75,7 +78,7 @@ export function jobRow(r: RoleView, catalog: Catalog | null | undefined): JobRow
     notice = { tone: "warning", text: `${title} reads other people's messages, so it runs only where Follow-up can keep it read-only.${recPick ? ` Recommended: ${recPick}.` : ""}` };
   } else if (recPick) notice = { tone: "muted", text: `Recommended: ${recPick}` };
   return {
-    role, title: ROLE_INFO[role].title, does: ROLE_INFO[role].does, need: ROLE_NEED[role],
+    role, title: ROLE_INFO[role].title, does: ROLE_INFO[role].does, cost: ROLE_COST[role] ?? null, need: ROLE_NEED[role],
     // A blocked job shows no pick it can't run on (never a provider the developer lacks), only that nothing here runs it.
     pick: blocked ? "No provider here can run it" : r.summary, recommended, rec: usable, recPick, notice,
     hint: recommended && usable?.source === "fallback" ? usable.hint : null, blocked,

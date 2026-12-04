@@ -249,7 +249,10 @@ export class Compass {
     return r === "t" ? { running: true } : { running: false, lastRead: r };
   }
 
+  /** The read under way's trigger, for the usage record and the hourly ceiling (reads run one at a time). */
+  private readTrigger = "morning";
   private async readOnce(trigger: string, opts: { source?: string; plans?: boolean }): Promise<CompassFile["lastRead"]> {
+    this.readTrigger = trigger;
     const at = new Date(this.now()).toISOString();
     const settings = await this.settings();
     const sources = settings.sources.filter(s => s.enabled && (!opts.source || s.id === opts.source) && (!opts.plans || s.roles.includes("plan")) && noteRole(s.roles));
@@ -365,7 +368,7 @@ export class Compass {
       if (extractions >= COMPASS.extractionsPerDay) break;
       const { batch } = batchItems(rest);
       const r = await this.d.jobs.run({
-        name: "compass-extract", outside: true, system: EXTRACT_SYSTEM, schema: extractReplySchema, provider: role.provider, model: role.model ?? undefined, thinking: role.thinking,
+        name: "compass-extract", trigger: this.readTrigger === "manual" || this.readTrigger === "added" ? "developer" : this.readTrigger === "agent" ? "agent" : "background", outside: true, system: EXTRACT_SYSTEM, schema: extractReplySchema, provider: role.provider, model: role.model ?? undefined, thinking: role.thinking,
         prompt: extractPrompt({ source, global: settings.instructions, items: batch, open, now, clock: o.clock }), maxPromptChars: 24_000, maxOutputChars: 8_000, timeoutMs: 90_000,
       });
       extractions++;

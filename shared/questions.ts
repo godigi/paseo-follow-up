@@ -216,7 +216,7 @@ export function answerDraft(q: { id: string; options: readonly { letter?: string
   // A lettered pick: the field is a note, shown once asked for (or once it holds words, e.g. Something else's words
   // kept when the developer picks a letter after all, so they read as the note they now are).
   const field = s.choice && (s.noteOpen || !!words) ? "note" as const : null;
-  return { field, own, answer: s.choice, words: field && words ? words : undefined, placeholder: "Add a note for the agent (optional)", heading: s.choice ? noteHeading(q, s.choice) : null,
+  return { field, own, answer: s.choice, words: field && words ? words : undefined, placeholder: "Add a note (optional)", heading: s.choice ? noteHeading(q, s.choice) : null,
     label: `Note for the agent, sent with ${s.choice} on ${q.id}, optional`, hint: s.choice ? null : PICK_HINT, canAddNote: !!s.choice && !field, canRemoveNote: field === "note" };
 }
 /** "Note, sent with A · The English text": the option by name too, since it may have scrolled out of view. */
@@ -679,4 +679,24 @@ export function signedOffAnswers(questions: Question[], recipients: (q: Question
     done.push(q.id);
   }
   return done;
+}
+
+/**
+ * A link the question's text already carries is not repeated under it, and the text shows that link's title instead
+ * of the raw URL (`one-question-block`, invariant 206). 2026-12-02, the developer: "The artifact link is also in the
+ * question and in the 'attachment'". A link written as Markdown keeps its own words; a bare URL with a labelled link
+ * becomes `[label](url)`; links the text doesn't carry stay below it.
+ */
+export function questionText<L extends { url?: string | null; label?: string | null }>(question: string, links: readonly L[]): { text: string; below: L[] } {
+  let text = question;
+  const below: L[] = [];
+  for (const link of links) {
+    const url = link.url?.trim();
+    if (!url || !text.includes(url)) { below.push(link); continue; }
+    const label = link.label?.replace(/[[\]]/g, "").trim();
+    if (!label) continue;
+    // Only bare occurrences: not already a Markdown link target or text.
+    text = text.replace(new RegExp(`(^|[^(\\[<])${url.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![^\\s]*\\))`, "g"), (_, lead: string) => `${lead}[${label}](${url})`);
+  }
+  return { text, below };
 }

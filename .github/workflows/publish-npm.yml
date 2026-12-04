@@ -97,6 +97,14 @@ jobs:
           JS
 
       - run: npm ci
+      # npm ci's prepare rebuilds server/*-source.ts from its source (scripts/build.mjs). A hand edit to a generated
+      # file is silently replaced there and only its behaviour tests fail; this names the cause instead (2026-12-02).
+      - name: Generated files match their sources
+        run: |
+          if ! git diff --exit-code -- 'server/*-source.ts'; then
+            echo "::error::A server/*-source.ts file was edited by hand. scripts/build.mjs makes it from its source (server/agent-hook.mjs, server/mcp.mjs, ...): edit the source, then run node scripts/build.mjs."
+            exit 1
+          fi
       - name: Install CLIs for isolated integration checks
         run: npm install --global @getpaseo/cli@0.15.2 @anthropic-ai/claude-code@2.1.300 @openai/codex@0.162.1
       - run: npm run verify

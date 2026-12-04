@@ -31,6 +31,8 @@ const KEPT: Record<string, { count: number; why: string }> = {
   "outside-run-hook.test.ts": { count: 3, why: "mtime resolution between run-file writes, and the turn start's print settling" },
   "optimistic-answers.test.ts": { count: 1, why: "flushes the native stand-in's renders inside act" },
   "own-answer-sent.test.ts": { count: 1, why: "flushes the native stand-in's renders inside act" },
+  "answer-draft-kept.test.ts": { count: 1, why: "flushes the native stand-in's renders inside act" },
+  "one-question-block.test.ts": { count: 1, why: "flushes the native stand-in's renders inside act" },
   "paged-lists.test.ts": { count: 1, why: "flushes the native stand-in's renders inside act" },
   "phone-tab.test.ts": { count: 1, why: "flushes the native stand-in's renders inside act" },
   "pr-stats-records.test.ts": { count: 1, why: "a fake disk write takes 80 ms so a read lands during it" },

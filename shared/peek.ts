@@ -47,8 +47,10 @@ export type PeekState = {
   asking: boolean;
   /** The pointer entered the peek while it asked: no grace close. */
   sticky: boolean;
+  /** Read opened it (a click, a tap, Enter), not a rest or focus on its line. */
+  pinned: boolean;
 };
-export const PEEK_CLOSED: PeekState = { open: null, pending: null, closeAt: null, inPeek: false, asking: false, sticky: false };
+export const PEEK_CLOSED: PeekState = { open: null, pending: null, closeAt: null, inPeek: false, asking: false, sticky: false, pinned: false };
 
 export type PeekEvent =
   | { type: "enter"; id: string; t: number }
@@ -61,6 +63,8 @@ export type PeekEvent =
   | { type: "tick"; t: number }
   /** Where the document says the pointer is: over the open line, the line arming a takeover, the peek, or none. */
   | { type: "pointer"; where: PointerWhere; t: number }
+  /** Read on a question row (a click, a tap, Enter): open now and stay until Esc, a click outside or another line's rest. */
+  | { type: "pin"; id: string }
   | { type: "close" };
 
 export type PointerWhere = "line" | "pending" | "peek" | "away";
@@ -99,9 +103,22 @@ export function peekStep(s: PeekState, e: PeekEvent): PeekState {
     }
     case "pointer":
       return pointerStep(s, e.where, e.t);
+    case "pin":
+      return { ...openOn(e.id), sticky: true, pinned: true };
     case "close":
       return PEEK_CLOSED;
   }
+}
+
+/**
+ * A question row peeks its question card, not its agent's turn: one host, one peek at a time, keyed `q:<ws>:<Q>`.
+ * An agent id never starts with "q:" (Paseo's ids are UUIDs).
+ */
+export const questionPeekId = (workspaceId: string, questionId: string) => `q:${workspaceId}:${questionId}`;
+export function questionOfPeek(id: string): { workspaceId: string; questionId: string } | null {
+  if (!id.startsWith("q:")) return null;
+  const at = id.lastIndexOf(":");
+  return at > 2 ? { workspaceId: id.slice(2, at), questionId: id.slice(at + 1) } : null;
 }
 
 /** The document's pointer, applied idempotently: the same state back when nothing changes (no redraw per move). */
@@ -138,4 +155,12 @@ export function peekDeadline(s: PeekState): number | null {
 export function peekWait(s: PeekState, now: number): number | null {
   const at = peekDeadline(s);
   return at === null ? null : now >= at ? 0 : Math.ceil(at - now) + 1;
+}
+
+/**
+ * A question's card is tall: where it can't sit beside its row (a narrow Home) it opens over the rows below, so there
+ * only Read opens it, never a rest or focus on the line walking the list. An agent's turn peek is not gated.
+ */
+export function questionPeekAllowed(s: PeekState, o: { beside: boolean }): boolean {
+  return !s.open || !questionOfPeek(s.open) || o.beside || s.pinned;
 }

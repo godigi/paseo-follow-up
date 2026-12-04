@@ -1,0 +1,37 @@
+{
+  "moves": {
+    "signOff": "Sign off",
+    "signOffHint": "Clears this agent from Needs you",
+    "signOffNext": "Sign off & next",
+    "later": "Later",
+    "laterOpen": "Later…",
+    "laterKey": "Later (L)",
+    "laterSheet": "Remind me later",
+    "laterBack": "Back in your Needs you",
+    "laterUntil": "Later until {{time}}",
+    "laterStatus": "Later",
+    "signedOff": "Signed off",
+    "movedToLater": "Moved to Later"
+  },
+  "laterChoices": {
+    "hour": "In 1 hour",
+    "hourShort": "1 hour",
+    "tonight": "Tonight 18:00",
+    "tomorrow": "Tomorrow 09:00",
+    "nextEvent": "Next event"
+  },
+  "commands": {
+    "signOffNext": "Follow-up: Sign off & next",
+    "signOff": "Follow-up: Sign off",
+    "laterTomorrow": "Follow-up: Later (tomorrow 09:00)"
+  },
+  "settings": {
+    "language": {
+      "title": "Language",
+      "label": "Show Follow-up in",
+      "hint": "Changes only Follow-up's screens, not the rest of Paseo. Text not translated yet shows in English.",
+      "sameAsPaseo": "Same as Paseo",
+      "sameAsPaseoNow": "Same as Paseo ({{language}})"
+    }
+  }
+}

@@ -57,7 +57,7 @@ test("a lettered pick sends at once; Add note opens a field labelled as a note, 
   const noting = answerDraft(q, { choice: "A", words: "", noteOpen: true });
   assert.equal(noting.field, "note");
   assert.equal(noting.canAddNote, false);
-  assert.equal(noting.placeholder, "Add a note for the agent (optional)");
+  assert.equal(noting.placeholder, "Add a note (optional)");
   assert.equal(noting.label, "Note for the agent, sent with A on Q1, optional");
   assert.equal(noting.heading, "Note, sent with A · The English text", "names the option, which may have scrolled away");
   assert.equal(noting.canRemoveNote, true);
@@ -98,7 +98,7 @@ test("one-answer-flow-for-every-question: every question surface draws QuestionB
   // Inside QuestionBody the field's role, label, placeholder and visibility come from answerDraft, the same in every
   // mode (dense, inline, pinned): no surface decides on its own that the field is a note.
   const body = questions.slice(questions.indexOf("export function QuestionBody("), questions.indexOf("function hostOf("));
-  assert.match(body, /const draft = answerDraft\(q, \{ choice, words, noteOpen \}\);/);
+  assert.match(body, /const draft = answerDraft\(q, \{ choice, words, noteOpen: noteShown \}\);/);
   assert.match(body, /const input = draft\.field && /, "the field exists only once its role is known");
   assert.match(body, /accessibilityLabel=\{draft\.label\} placeholder=\{draft\.placeholder\}/);
   assert.match(body, /const showInput = open && !!draft\.field;/, "the pill's pinned field follows the same rule");

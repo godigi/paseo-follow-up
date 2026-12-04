@@ -87,13 +87,22 @@ export const ROLE_DEFAULTS: Record<AgentRole, Omit<RoleConfig, "role" | "isDefau
   dispatch: { provider: "claude", model: null, thinking: null, mode: "bypassPermissions", same: true, dailyCap: null, maxPromptChars: null, cadenceMinutes: null },
 };
 
-/** Each job's name and what it does: the one copy setup's Helper agents step, Settings → Agents and agent tools share. */
+/** Each job's name and what it does: the one copy setup's step, Settings → Agents and agent tools share. */
 export const ROLE_INFO: Record<AgentRole, { title: string; does: string }> = {
   about: { title: "Summaries", does: "One sentence under each workspace's title saying what it's for." },
   overseer: { title: "Overseer", does: "One agent you ask about all your workspaces, from Home's search. Starts only when you click Start on Home." },
   recovery: { title: "Recovery", does: "Rebuilds a workspace's tracking when Follow-up lost track of it. Runs only when you ask." },
   ranker: { title: "AI priority", does: "Sorts Home by what matters most, from the sources you connect (Linear, Slack, GitHub review requests). About hourly on workdays." },
   dispatch: { title: NEW_WORK, does: `Starts the work you begin from ${NEW_NAME}, unless an action picks its own agent.` },
+};
+
+/**
+ * What a job costs, in plain words (off-means-fully-off: setup and Settings → Agents say it beside the switch). Jobs only;
+ * the Paseo agents start on a click and cost what that agent's turns cost.
+ */
+export const ROLE_COST: Partial<Record<AgentRole, string>> = {
+  about: "Up to 6 short calls an hour and 60 a day, for workspaces in Needs you or that you open.",
+  ranker: "About one call an hour on workdays, only when what it reads changed. At most 24 a day.",
 };
 
 /** Reads the file leniently: anything unreadable becomes empty, each role and field is checked on its own. */

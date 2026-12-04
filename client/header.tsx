@@ -4,7 +4,7 @@ import { View } from "react-native";
 import { Pressable, Text } from "./text";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import type { Workspace } from "../shared/model";
-import { ago, barMarks, headline, headerLine, prCountText, stackBar, type LiveIcon } from "../shared/attention";
+import { ago, barMarks, headline, plainHeaderLine, prCountText, stackBar, type LiveIcon } from "../shared/attention";
 import { Button, IconButton, Switch, text, type Theme } from "./kit";
 import { VersionMark } from "./updates";
 import { IconSwap, Spinner } from "./motion";
@@ -80,7 +80,7 @@ export function WorkspaceHeader({ workspace: w, theme, compact, now, onSettings,
 }) {
   const c = theme.colors; const t = text(c, compact);
   const parts = headline(w, now);
-  const live = headerLine(w, now);
+  const live = plainHeaderLine(w, now);
   const checked = w.prs.map(p => p.snapshot?.observedAt).filter((v): v is string => !!v).sort().at(-1);
   const stale = !!checked && w.prs.some(p => p.snapshot?.state === "OPEN") && now - Date.parse(checked) > STALE_MS;
   const toneOf = (tone?: string) => tone === "warning" ? c.statusWarning : tone === "danger" ? c.statusDanger : tone === "success" ? c.statusSuccess : undefined;

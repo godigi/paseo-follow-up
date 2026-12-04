@@ -99,7 +99,9 @@ test("a-focused-field-and-its-send-stay-in-view: every docked pane draws through
   assert.doesNotMatch(setup, /useKeyboardUp/, "setup reads the keyboard through DockedPane");
   // The forms: QuestionBody's field with its actions (both layouts), and the brief card's answer and note fields.
   const questions = await src("client/questions.tsx");
-  assert.equal((questions.match(/<View \{\.\.\.PRIMARY_FORM\}[^>]*>\s*\{(open && input|showInput && input)\}\s*\{actions\}/g) ?? []).length, 2);
+  // one-question-block: the field opens inside the picked option, so the form is the options, the field and Send
+  // together. Three: the pinned and full layouts, and the new view's split reader.
+  assert.equal((questions.match(/<View \{\.\.\.PRIMARY_FORM\}[^>]*>\s*\{options\}\s*\{open && free && input\}\s*\{after\}\s*\{actions\}/g) ?? []).length, 3);
   const brief = await src("client/brief.tsx");
   assert.match(brief, /isOther\(picks\[d\.id\]\) && <View \{\.\.\.PRIMARY_FORM\}/);
   assert.match(brief, /notesOpen\[d\.id\] \? <View \{\.\.\.PRIMARY_FORM\}/);

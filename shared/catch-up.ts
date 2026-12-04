@@ -6,6 +6,7 @@ import { z } from "zod";
 import type { HomeModel, Workstream } from "./home";
 import type { InboxRow } from "./inbox";
 import type { NeedItem } from "./attention";
+import { repairBriefPrs } from "./brief";
 
 export type CardKind = "permission" | "question" | "item" | "brief" | "finished" | "answer";
 /**
@@ -31,25 +32,43 @@ export const ANSWER_TIER = 3 as const;
 
 /**
  * The deck, in Home's Needs-you order: the order the developer already sees in the list (blocking asks first, then
- * decisions, then finished turns; inside a tier the chosen sort, AI priority included). Inside a workstream: a pending
- * permission, then each open question, then every other item, then the agent's own ask when nothing above speaks for it.
+ * decisions, then finished turns; inside a tier the chosen sort, AI priority included). One card per Needs-you row, so
+ * Catch up counts what Needs you counts (one-ask-reads-the-same-everywhere): the row's lead ask, in the workspace
+ * block's order (a pending permission, the agent's own ask unless it points at a question, each open question, every
+ * other item). When it is handled the row's next ask is its card (`sync` adds it after the row's last card). The
+ * fresh-install backlog (rows whose only ask is the backlog Send) is one card, its first workspace's, as it is one line.
+ * `model` is the arranged model (Display's filters applied), the one `useHomeCounts` counts.
  */
-export function deckCards({ model, rows, items, answers }: Source): DeckCard[] {
-  const needs = model.groups.find(g => g.id === "needs")?.items ?? [];
+export function deckCards(source: Source): DeckCard[] {
   const out: DeckCard[] = [];
-  for (const s of needs) {
+  let backlog = false;
+  for (const s of source.model.groups.find(g => g.id === "needs")?.items ?? []) {
+    if (s.backlog) { if (backlog) continue; backlog = true; }
+    const [lead] = rowCards(s, source);
+    if (lead) out.push(lead);
+  }
+  return out;
+}
+
+/** Every card one Needs-you row holds, its lead first (the workspace block's order). */
+export function rowCards(s: Workstream, { rows, items, answers }: Source): DeckCard[] {
+  const out: DeckCard[] = [];
+  {
     const row = s.agentId ? rows.find(r => r.agentId === s.agentId) ?? null : null;
     const reasons = row?.needs?.reasons.map(r => r.reason) ?? [];
     const before = out.length;
     if (reasons.includes("permission")) out.push({ key: `${s.key}|permission`, kind: "permission", s });
     const asks = s.workspaceId ? items(s.workspaceId) : [];
+    const brief = row?.brief as { kind?: string; source?: string; ask?: string; questionIds?: string[] } | null | undefined;
+    const pointsAtQuestion = !!brief?.questionIds?.some(id => asks.some(i => i.kind === "question" && i.questionId === id));
+    // Follow-up's own PR-event brief folds into the Send row that holds its repair (shared/needs-block.ts): no card of its own.
+    const repair = brief ? repairBriefPrs(brief as never) : null;
+    const folded = !!repair && asks.some(i => i.kind === "send" && !i.finish && (i.prKeys ?? []).some(repair));
+    if (brief && !pointsAtQuestion && !folded && BRIEF_CARD_KINDS.includes(brief.kind ?? "")) out.push({ key: `${s.key}|brief`, kind: "brief", s });
     for (const item of asks) {
       if (item.kind === "question") out.push({ key: `${s.key}|${item.questionId}`, kind: "question", s, questionId: item.questionId, item });
       else out.push({ key: `${s.key}|${item.key}`, kind: "item", s, item });
     }
-    const brief = row?.brief as { kind?: string; questionIds?: string[] } | null | undefined;
-    const pointsAtQuestion = !!brief?.questionIds?.length && out.slice(before).some(c => c.kind === "question");
-    if (brief && !pointsAtQuestion && BRIEF_CARD_KINDS.includes(brief.kind ?? "")) out.push({ key: `${s.key}|brief`, kind: "brief", s });
     // An answer to read: the lowest tier (Q172 C=a), after everything else the workstream asks.
     const read = s.workspaceId && answers ? answers(s.workspaceId) : [];
     if (out.length === before && s.tier !== ANSWER_TIER) out.push({ key: `${s.key}|finished`, kind: "finished", s });
@@ -307,12 +326,18 @@ const asks = (n: number) => `${n} ${n === 1 ? "ask" : "asks"}`;
 export const MODE = {
   name: "Catch up",
   /**
-   * The number is asks (cards), which differs from Needs you's count of workspaces right above it on a phone (P2-7:
-   * "Catch up · 6" under "4 Needs you" read as a contradiction), so the button names what it counts.
+   * The number is its cards, one per Needs-you row, so it is Needs you's count right above it on a phone (invariant 249;
+   * "Catch up · 28 asks" under "11 Needs you" read as a contradiction, as "Catch up · 6" under "4 Needs you" did, P2-7).
    */
   button: (n: number) => `Catch up · ${asks(n)}`,
   /** The button's accessible name and tooltip. */
   buttonLabel: (n: number) => `Catch up on ${asks(n)} that need you, one at a time`,
+  /**
+   * The morning brief's button: no number. The brief's own list counts workspaces ("Needs you today · 5") and the deck
+   * counts asks, so a count on the button beside it read as a mismatch ("Catch up · 6 asks"); it says what it does.
+   */
+  buttonPlain: "Catch up",
+  buttonPlainLabel: "Catch up on what needs you, one at a time",
   /** The quiet key hint in Catch up's head on desktop (P3-17): one key, S, that lists the rest. */
   keysHint: (finished: boolean) => finished ? "S keys · X leave" : "S keys",
   command: "Follow-up: Catch up on what needs you",

@@ -109,5 +109,8 @@ test("the switches are in Settings with plain labels", async () => {
   assert.match(display, /label="Show Follow-up beside the chat"[^\n]*enable_dock_beside_chat/);
   assert.match(display, /label="Agent cards"[^\n]*enable_cards/);
   assert.match(display, /label="Questions you ask in chat"[^\n]*enable_chat_questions/);
-  assert.match(await src("client/settings.tsx"), /<AgentFeatureRows theme=\{theme\} \/>\n  <\/SettingsSection>;/, "in the Questions section, no section of its own");
+  // 2.7: grouped by what they touch, in Chats & display's In your chats beside the pill and Cards in chats.
+  const chats = display.slice(display.indexOf('title="In your chats"'), display.indexOf('title="Where it shows"'));
+  for (const label of ["Composer pill", "Cards in chats", "Ask agents to state what they need", "Agent cards", "Questions you ask in chat"]) assert.match(chats, new RegExp(`label="${label}"`), label);
+  assert.doesNotMatch(await src("client/settings.tsx"), /AgentFeatureRows/, "no second copy under Agents → Questions");
 });

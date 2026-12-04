@@ -104,7 +104,9 @@ const settled = async (agentId, from, label) => {
 };
 async function turn(agentId, text, label) { const from = items(agentId).length; await client.sendMessage(agentId, text); return settled(agentId, from, label); }
 const hooks = async () => (await readFile(hookLog, "utf8").catch(() => "")).split("\n").filter(Boolean).map(l => JSON.parse(l));
-const stopBlocks = async (agentId, since) => (await hooks()).filter(h => h.agentId === agentId && h.event === "Stop" && h.at >= since && h.output.trim()).map(h => JSON.parse(h.output));
+const stopBlocks = async (agentId, since) => (await hooks()).filter(h => h.agentId === agentId && h.event === "Stop" && h.at >= since && h.output.trim()).map(h => stopSaid(JSON.parse(h.output)));
+/** A Stop output's words, either way it continues the turn: a block (`reason`, shown as an error on Claude Code) or Claude's `additionalContext` (invariant 246). */
+const stopSaid = o => ({ ...o, reason: o.reason ?? o.hookSpecificOutput?.additionalContext ?? "", asError: o.decision === "block" });
 const said = async (agentId, since, needle) => (await hooks()).filter(h => h.agentId === agentId && h.at >= since && h.output.includes(needle)).map(h => h.event);
 const rpc = (name, input) => client.invokePluginRpc(pluginId, name, input);
 const runFile = async () => {

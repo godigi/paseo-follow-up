@@ -34,6 +34,7 @@ import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { openHome } from "./ui-home.mjs";
 import { harness } from "./harness.mjs";
 import { assertNoRealNames } from "./real-names.mjs";
+import { launchBrowser } from "./harness-browser.mjs";
 
 const exec = promisify(execFile);
 const argv = process.argv.slice(2);
@@ -197,7 +198,7 @@ try {
   log(`fixture up on ${origin}; Overseer ${overseer.agentId}`);
 
   const { chromium } = createRequire(join(process.env.PLAYWRIGHT_CORE, "package.json"))("playwright-core");
-  browser = await chromium.launch({ executablePath: process.env.CHROMIUM, headless: true });
+  browser = await launchBrowser(chromium, { executablePath: process.env.CHROMIUM, headless: true });
   const context = await browser.newContext({ viewport: VIEW, deviceScaleFactor: SCALE, colorScheme: "dark", timezoneId: "UTC", locale: "en-US" });
   for (const script of [INIT, MODEL_LABEL, HIDE_HARNESS_PROJECT]) await context.addInitScript(script);
   const page = await context.newPage();

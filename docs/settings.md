@@ -4,7 +4,7 @@
 
 | Setting | Stored in | Code |
 | --- | --- | --- |
-| Display (header button, sidebar item, Dispatch's sidebar row, composer pill, inbox, closed-PR flags, brief nudge, Overseer, ranker, trust bypass, Home's order) | Paseo host settings document `display` (`displayPreferences`). It's host-scoped and keeps older saved sidebar values. | `shared/display.ts`, `client/display.tsx` |
+| Display (header button, sidebar item, Dispatch's sidebar row, composer pill, cards in chats, inbox, closed-PR flags, brief nudge, Summaries, Overseer, ranker, trust bypass, Home's order) | Paseo host settings document `display` (`displayPreferences`). It's host-scoped and keeps older saved sidebar values. | `shared/display.ts`, `client/display.tsx` |
 | Question mode | host settings `questionPreferences` | `shared/questions.ts` |
 | Following, projects, per-workspace exceptions; its Advanced section: the active window (`activeWindowDays`) and repairs at once (`maxAutoSends`) | `state.json` | `shared/settings.ts`; RPCs `follow.follow-settings`, `follow.set-follow-settings`, `follow.project-settings`, `follow.set-project-tracking` |
 | Agents (incl. Dispatch, role `dispatch`) and Wait | `agents.json` | [ai-roles.md](ai-roles.md), [wait.md](wait.md) |
@@ -38,13 +38,21 @@
 - **Opening a workspace** is the Display field `open_workspace_on`: `view` (the default when absent) or `chat`. A row in
   Follow-up's sidebar list and Home's Open open the workspace's view as a main-area tab (`follow-up-view`) or its
   main agent's chat; Cmd/Ctrl-click opens the other one (`rowOpens`, `shared/display.ts`). Enter on a Home row still
-  opens the chat (invariant 57). Settings → Inbox & display → Opening from the sidebar and Home picks it; `set_display` sets it with
+  opens the chat (invariant 57). Settings → Chats & display → Opening from the sidebar and Home picks it; `set_display` sets it with
   `{ values: { open_workspace_on: "chat" } }`.
+- **Language** is the Display field `language` (invariant 199, [translations](translations.md)): `app`, Same as Paseo
+  (the default when absent), or a language Follow-up ships, each listed in its own name. It changes only Follow-up's
+  screens. Settings → General → Language picks it, a row shown only once Follow-up ships a second language (with
+  English alone a picker has one real choice; `languageRowShown`); `display_settings` lists the choices as `languages` and
+  `set_display` sets it with `{ values: { language: "en" } }`, refusing a language Follow-up doesn't ship.
+- **New workspace view (beta)** is the Display field `enable_new_workspace_view` (default off): the workspace view as
+  an index and a reader ([client](client.md#the-new-workspace-view-beta), invariant 220). Off draws today's view
+  unchanged. Settings → Inbox & display → Opening from the sidebar and Home; `set_display` sets it.
 - **Show Follow-up beside the chat** is the Display field `enable_dock_beside_chat` (default on): every chat Follow-up
   opens (a sidebar row on the chat setting, Home's Enter and Open, Open chat in the workspace view's More and its tab)
   docks the workspace view in the side panel beside it; off opens the chat alone (`rowOpenSteps`' `dock`,
-  `dockBesideChat` in `client/open-steps.ts`). Settings → Inbox & display → Opening from the sidebar and Home, under the select.
-- **Agent cards and Questions you ask in chat** (Settings → Agents → Questions, a card under the question mode) are the switches that take a 2.6 feature away from agents
+  `dockBesideChat` in `client/open-steps.ts`). Settings → Chats & display → Opening from the sidebar and Home, under the select.
+- **Agent cards and Questions you ask in chat** (Settings → Chats & display → In your chats; until 2.7 a card under Agents → Questions) are the switches that take a 2.6 feature away from agents
   (`settings-turn-features-off-for-agents`, invariant 193): `enable_cards` (cards in the workspace view, `show_card`)
   and `enable_chat_questions` (a question asked in an agent's chat lands in Your questions, `note_question`), both on by
   default. Off, the tool is never listed or callable (`featuresOff` in `shared/agent-text.mjs`, read by `toolList`,
@@ -54,8 +62,22 @@
   changed workspace text reaches the agent once (`changedInstructions`). Cards off also draws no card, no link to one
   and no spec card (`useCardsOn`); the saved cards stay and come back when it's on. `/ask` and asking from the panel or
   Home don't use `note_question` and keep working.
+- **Summaries** is the Display field `enable_summaries` (default on), the switch on the Summaries row in Settings →
+  Agents and setup (`SWITCH` in `client/job-rows.tsx`). Off is fully off (`off-means-fully-off`, invariant 242): no
+  Summary job on any path, nothing drawn (the line under the title shows the goal, as before a sentence exists), no
+  Rewrite summary, and `workspace_about` is taken from agents (`FEATURE_TOOLS`). The row says what it costs
+  (`ROLE_COST`): up to 6 short calls an hour and 60 a day.
+- **Cards in chats** is the Display field `enable_chat_cards` (default on), Settings → Chats & display → In your chats:
+  the card at the end of an agent's turn (`BriefTimeline`'s append) and Follow-up's chat transformers (repairs,
+  answers, Done, created agents, tool rows; `chatCardsOn` in `client/display.tsx`). Off, the worker appends nothing and
+  chats show Paseo's own rows; a card a later feature adds to chats asks `chatCardsOn` too. `set_display` sets it.
+- **Settings → Chats & display is grouped by what a switch touches** (2.7): In your chats (Composer pill, Cards in
+  chats, Ask agents to state what they need, Agent cards, Questions you ask in chat), Where it shows (Sidebar item,
+  Workspace header button, Needs-you inbox, Flag merged and closed PRs), Opening from the sidebar and Home, Keyboard.
+  Jobs that spend model usage on their own are Settings → Agents, each with its switch and cost; Auto-send is Settings
+  → Following.
 - **Search from anywhere** is the Display field `search_shortcut`: `mod-shift-k` (⌘⇧K on a Mac, Ctrl+Shift+K elsewhere; the
-  default when absent or saved as the retired `mod-slash`), `mod-shift-h` or `none`. Settings → Inbox & display → Keyboard picks it (web
+  default when absent or saved as the retired `mod-slash`), `mod-shift-h` or `none`. Settings → Chats & display → Keyboard picks it (web
   and desktop only); `set_display` sets it with `{ values: { search_shortcut: "none" } }`. No choice is a key Paseo
   binds (`PASEO_BOUND`, `shared/search-key.ts`; invariant `every-shortcut-is-configurable-and-never-paseo-s`).
 - **Dispatch from anywhere** is the Display field `new_shortcut`: `mod-shift-n`, `mod-shift-o` or `none`. Unset means the
@@ -124,8 +146,8 @@ First, pick where it lives:
 
 ## Getting started (onboarding)
 
-- **Files.** `shared/onboarding.ts` defines the steps (`ONBOARDING_STEPS`: intro, checks, defaults, shipping,
-  reviewers, updates, helpers, tour), install detection and the checks schema. `server/onboarding.ts` holds `OnboardingStore`
+- **Files.** `shared/onboarding.ts` defines the pages (`ONBOARDING_STEPS`: intro, the welcome page, and setup, the one
+  step; `stepSchema` reads 2.6's saved steps, `LEGACY_STEPS`, as setup), install detection and the checks schema. `server/onboarding.ts` holds `OnboardingStore`
   (`onboarding.json`) and `ReadinessChecks`.
 - **Fresh or existing install** is decided once, before anything writes state. A host with any Follow-up data is
   existing and only gets an offer.
@@ -138,22 +160,26 @@ First, pick where it lives:
   - the provider snapshot;
   - Paseo's `config.json`;
   - the count of `hook-state/native-*.json`.
-- **Choices** write through the same RPCs the Settings screen uses.
-- **Helper agents step and Settings → Agents share one component.** `client/job-rows.tsx` (`JobRows`) renders both;
+- **The one step** (`setup-asks-only-what-must-be-chosen`, invariant 243, `SetupStep` in `client/onboarding.tsx`) has
+  four parts: What Follow-up needs (the checks), In your chats (Cards in chats, Composer pill, Ask agents to state what
+  they need, Trust bypass agents), On its own, with your model usage (Follow every workspace, Auto-send repairs, then
+  the Summaries and AI priority job rows, `SETUP_JOBS`, each with its cost, `ROLE_COST`; AI priority starts off on a
+  fresh install, `rankerEnabled`), and one line per Settings
+  category saying what's there (Following, Agents, General with "updates install on their own", Chats & display).
+  Shipping, reviewers, the update mode, the other agents' models and the sidebar's Dispatch row are Settings only.
+- **Choices** write through the same RPCs and settings document the Settings screen uses (`CHOICE_WRITES`).
+- **Setup's step and Settings → Agents share one component.** `client/job-rows.tsx` (`JobRows`) renders both;
   setup passes `brief` (Q161), so each helper is one line (`JobLine`: its name, the model it will use, Change, which
   opens the same pickers, and its switch), plus a line only when it can't run;
   `shared/job-rows.ts` decides what each row says (`jobRow`: what the job does, the current pick, the Recommended
   chip, the need line, an amber line when the saved provider can't run here), the header (`jobsHeader`, with Use
   recommended) and what Use recommended saves (`recommendedEntry`: provider, model and effort only; limits and
-  schedule stay). The surfaces differ only in order (`SETUP_ORDER`, `SETTINGS_ORDER`), Settings' per-row More
+  schedule stay). The surfaces differ only in which jobs they list (`SETUP_JOBS`: Summaries and AI priority; `SETTINGS_ORDER`: every role), Settings' per-row More
   (Permissions, limits, AI priority's schedule, Reset to defaults) and setup's `preselect`, which fills in a
   recommendation only for a job with nothing saved whose default can't run here. `tests/job-rows.test.ts` fails if
   either surface grows row content of its own.
-- **Which steps show** (`every-setup-step-has-something-to-do`, invariant 119): `setupSteps` keeps a step only when
-  the host gives it something to set: Shipping needs GitHub signed in and a repository seen, Reviewers needs GitHub,
-  Updates needs an npm install, Helper agents needs a provider in Paseo. The client reads the facts from the checks,
-  `follow.pr-workflow` and `follow.updates` (reads those steps make anyway); unknown keeps the step. The count and
-  Back follow the shown steps, and a saved step that isn't shown resumes on the next one (`shownStep`).
+- **No empty step** (`every-setup-step-has-something-to-do`, invariant 119): there is one step, and its checks name
+  only what applies here (no provider row for one the developer lacks, GitHub as optional).
 - **Providers in the checks:** a provider Paseo is still loading is `pending` ("still checking"), and the step asks
   again (`fresh`) every 3 s for up to a minute; with no provider at all there's one `warn` row, Agents, saying to set
   one up in Paseo, and no provider row under it. Only providers that are there, still being checked or used by a helper get a row, so a developer with only Pi
@@ -161,18 +187,20 @@ First, pick where it lives:
   priority uses is `off` (optional: AI priority runs only where a job can have no tools: Claude Code, Codex, OpenCode
   or Pi), and its fix never offers to switch AI priority to a provider it can't run on. The step's lead says Follow-up
   works with every agent Paseo runs.
-- **The tour** ("Where to find things") is its own last step: Home, the workspace panel, Needs you, the Summary and
-  Dispatch, with Dispatch's sidebar-row switch and the tip about Paseo's New workspace as one line
-  (`NEW_ROW.paseoShort`, Q163; Settings → Dispatch keeps the full `NEW_ROW.paseo`, `new-row-is-optional`).
 - **Trying it as a stranger:** `node scripts/screenshots.mjs --only onboarding --variant <v>` packs the plugin, installs
-  it on a fresh PASEO_HOME with no mcpproxy and walks every shown step: `no-gh` (no GitHub CLI, Claude), `claude`,
+  it on a fresh PASEO_HOME with no mcpproxy and walks both pages: `no-gh` (no GitHub CLI, Claude), `claude`,
   `codex`, `other` (only a plugin provider, standing in for any other provider) and `none` (no provider, no gh).
 - **Setup is one popup** (`setup-is-one-popup`, invariant 123): a dialog on desktop, a sheet on a phone. The intro
-  step is its welcome page (the logo, the pitch, four features, Set up Follow-up, a quiet What's new link), the other
-  steps follow with "2 of N" and a progress rule, and Finish shows a done page. `SetupGate` (`client/setup-gate.tsx`)
+  step is its welcome page (the logo, the pitch, four features, Set up Follow-up, a quiet What's new link), the one
+  step follows with "2 of 2" and a progress rule, and Finish shows a done page. `SetupGate` (`client/setup-gate.tsx`)
   draws it on whichever surface mounts first (Home, the panel, the sidebar item), once per app session. Close puts it
-  away on this device (`follow-up.setup.closed`, a view key) and tells the server nothing: setup stays on its step and
-  Home shows "Finish setup", which opens it there. Setup ending or Set up again clears the Close. The rules are
+  away on every device (`set-onboarding` `close`; the older per-device `follow-up.setup.closed` view key is still read
+  and told to the host once): setup stays on its step and Home shows "Finish setup" (`start`), which opens it there.
+  Setup ending or Set up again clears the Close.
+- **Setup never shows twice** (`setup-never-shows-twice`, invariant 244): the gate decides nothing while the host's view
+  or this device's saved Close is unknown. A finished or skipped setup reopens only on `restart` (recorded as
+  `reopenedAt`); `start` never reopens it, and Close on a reopened setup puts it back as it was (`reopenedFrom`). The worker logs every status change with its action, and repairs once a
+  settled record left on its welcome page with no recorded restart (`repairReopened`). The rules are
   `shared/setup-popup.ts`; the frame, welcome and done pages are `client/setup-dialog.tsx`; the session (which surface
   draws it, the done page) is `client/setup-ui.ts`. The desktop dialog keeps one height, so steps never resize it.
 - **RPCs:** `follow.onboarding`, `follow.set-onboarding`, `follow.onboarding-checks`. **Tools:**

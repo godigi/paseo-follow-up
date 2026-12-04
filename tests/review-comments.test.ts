@@ -1,0 +1,100 @@
+// review-comment-wording-follows-the-setting: Shipping PRs → Review comments (Fix with, the command, follows it unless Off). "reply" (the default,
+// what every install did before) fixes then answers and closes the addressed threads; "fix" pushes the fix and leaves
+// every GitHub comment to people, so no repair, hook or batch text asks the agent to reply or resolve; "off" sends no
+// review-comment repairs at all. Fixtures are fictional.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { tasksFor } from "../server/tasks";
+import { batchParagraph, batchInstructions, bridgeInstructions, workspaceText, FIX_ONLY_LINE } from "../shared/agent-text.mjs";
+import { prWorkflowConfigSchema, reviewCommentsFor, setPrWorkflowInputSchema, THREAD_REPLY_WORDS, workspaceReviewComments, type ReviewComments } from "../shared/pr-workflow";
+import { clock, pr, snapshot, workspace } from "./fixtures";
+
+const src = (path: string) => readFile(new URL(`../${path}`, import.meta.url), "utf8");
+const threads = [{ id: "t1", updatedAt: "2026-11-20T10:00:00Z" }, { id: "t2", updatedAt: "2026-11-20T11:00:00Z" }];
+const review = (patch = {}) => workspace({ prs: [pr({ key: "acme/app#7", repo: "acme/app", number: 7, snapshot: snapshot({ threads, failedChecks: ["lint"], ...patch }) })] });
+const titles = (w: ReturnType<typeof workspace>, comments: ReviewComments, fix: string | null) =>
+  tasksFor(w, clock, { reviewFix: () => fix, reviewComments: () => comments });
+// Every agent-facing text that carries review-comment wording, for one workflow.
+const agentTexts = (workflow: Parameters<typeof batchParagraph>[0]) => [
+  batchParagraph(workflow),
+  batchInstructions(workflow),
+  bridgeInstructions({ role: "main", brief: false, acting: false, overseeing: false, workflow }),
+  workspaceText({ contributor: false, workflow, clientEntry: "/x", bridge: "/y" }),
+];
+const workflows = (comments: ReviewComments) => (["graphite", "github"] as const).flatMap(mode => [null, "/fix-pr", "/team-fix"].map(reviewFix => ({ mode, reviewFix, reviewComments: comments })));
+
+test("upgrades keep today's behaviour: a saved config without the field reads Fix and reply, and the text is unchanged", () => {
+  const old = prWorkflowConfigSchema.parse({ version: 1, default: "auto", reviewFix: { kind: "command", command: "/fix-pr" }, repos: { "acme/app": { workflow: "github" } } });
+  assert.equal(old.reviewComments, "reply");
+  assert.equal(reviewCommentsFor(old, "acme/app"), "reply");
+  // "reply" written or absent: byte-for-byte the text agents had before.
+  for (const w of workflows("reply")) {
+    const { reviewComments: _, ...before } = w;
+    assert.equal(batchParagraph(w), batchParagraph(before));
+    assert.equal(batchInstructions(w), batchInstructions(before));
+  }
+  const [task] = titles(review(), "reply", null).filter(t => t.kind === "review");
+  assert.match(task.title, /then reply and resolve$/, "the built-in repair still asks for the reply");
+});
+
+test("Fix only: no repair title, hook, bridge or batch text asks the agent to reply to or resolve a thread", () => {
+  for (const fix of [null, "/fix-pr", "/team-fix"]) {
+    const repairs = titles(review(), "fix", fix).filter(t => t.kind === "review");
+    assert.equal(repairs.length, 1, "the fix itself is still sent");
+    assert.doesNotMatch(repairs[0].title, THREAD_REPLY_WORDS, repairs[0].title);
+    assert.ok(repairs[0].title.includes(FIX_ONLY_LINE), "it says people own every comment");
+  }
+  for (const w of workflows("fix")) for (const text of agentTexts(w)) {
+    assert.doesNotMatch(text, THREAD_REPLY_WORDS, `${w.mode} ${w.reviewFix}: ${text.match(THREAD_REPLY_WORDS)?.[0]}`);
+    assert.ok(text.includes(FIX_ONLY_LINE), `${w.mode} ${w.reviewFix}`);
+  }
+  // The checks the words are held to really do name a reply under the default.
+  for (const w of workflows("reply")) assert.match(batchParagraph(w), THREAD_REPLY_WORDS);
+});
+
+test("Off: Follow-up sends no review-comment repair, for threads or changes requested; other repairs still go", () => {
+  for (const patch of [{}, { threads: [], reviewDecision: "CHANGES_REQUESTED" }]) {
+    const tasks = titles(review(patch), "off", "/fix-pr");
+    assert.deepEqual(tasks.filter(t => t.kind === "review"), [], "no review repair");
+    assert.ok(tasks.some(t => t.kind === "checks"), "the failed check is still a repair");
+  }
+  for (const w of workflows("off")) for (const text of agentTexts(w)) assert.doesNotMatch(text, /review comment|THREAD_REPLY|reply\/resolve|unresolved/i, `${w.mode} ${w.reviewFix}`);
+});
+
+test("one workspace, several repositories: any Fix only repository keeps every reply out; all off says nothing", () => {
+  assert.equal(workspaceReviewComments(["reply", "fix"]), "fix");
+  assert.equal(workspaceReviewComments(["off", "fix"]), "fix");
+  assert.equal(workspaceReviewComments(["off", "off"]), "off");
+  assert.equal(workspaceReviewComments(["reply", "off"]), "reply");
+  assert.equal(workspaceReviewComments([]), "reply");
+});
+
+test("default and per repository, set by people and agents alike (set_pr_workflow takes the same input)", async () => {
+  assert.equal(setPrWorkflowInputSchema.parse({ reviewComments: "fix" }).reviewComments, "fix");
+  assert.equal(setPrWorkflowInputSchema.parse({ repo: "acme/app", reviewComments: null }).reviewComments, null);
+  assert.throws(() => setPrWorkflowInputSchema.parse({ reviewComments: "sometimes" }));
+  const config = prWorkflowConfigSchema.parse({ reviewComments: "fix", repos: { "acme/app": { reviewComments: "off" } } });
+  assert.equal(reviewCommentsFor(config, "Acme/App"), "off", "the repository's own setting wins");
+  assert.equal(reviewCommentsFor(config, "acme/web"), "fix", "others use the default");
+  assert.match(await src("server/mcp.mjs"), /reviewComments: \{ type: \["string", "null"\], enum: \["reply", "fix", "off", null\] \}/);
+  const server = await src("index.server.ts");
+  assert.match(server, /reviewComments: repo => prWorkflow\.reviewComments\(repo\)/, "the engine words repairs by it");
+  assert.match(server, /if \(reviewComments\) config\.reviewComments = reviewComments;/);
+  // The hook and the stdio bridge are built from the same text (scripts/build.mjs inlines shared/agent-text.mjs).
+  for (const f of ["server/hook-source.ts", "server/mcp-source.ts"]) assert.ok((await src(f)).includes(FIX_ONLY_LINE), f);
+});
+
+test("Settings: the choice is the row named Review comments, first; Fix with (the command) follows it, hidden under Off", async () => {
+  const ui = await src("client/shipping.tsx");
+  assert.match(ui, /label="Review comments" hint=\{hint\}/, "the choice carries the name");
+  assert.doesNotMatch(ui, /What agents do/);
+  // Default card and each repository: the choice comes first, and Fix with only when the choice isn't Off.
+  assert.match(ui, /<ReviewCommentsSelect value=\{data\.reviewComments\}[\s\S]{0,300}\{data\.reviewComments !== "off" && <ReviewFixSelect label="Fix with"/);
+  assert.match(ui, /<ReviewCommentsSelect value=\{row\.reviewComments\}[\s\S]{0,300}\{\(row\.reviewComments \?\? view\.reviewComments\) !== "off" && <ReviewFixSelect label="Fix with"/);
+  assert.doesNotMatch(ui, /<ReviewFixSelect label="Review comments"/);
+  // The agent tool uses the same words.
+  const mcp = await src("server/mcp.mjs");
+  assert.match(mcp, /Review comments as reviewComments/);
+  assert.match(mcp, /Fix with as reviewFix/);
+});

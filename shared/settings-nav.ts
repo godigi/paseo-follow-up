@@ -14,7 +14,7 @@ export const SETTINGS_CATEGORIES = [
   { id: "reviewers", title: "Reviewers", icon: "UserCheck", blurb: "Default and per-repo lists" },
   { id: "agents", title: "Agents", icon: "Bot", blurb: "Questions, Overseer, models" },
   { id: "new", title: NEW_WORK, icon: "SquarePlus", blurb: `${NEW_OF} actions, where work goes, bases` },
-  { id: "display", title: "Inbox & display", icon: "Inbox", blurb: "Sidebar, pills, Needs-you inbox" },
+  { id: "display", title: "Chats & display", icon: "Inbox", blurb: "What it adds to chats, where it shows" },
   // Was Morning brief: the one place for what sets the developer's priorities (one-place-for-priority-inputs). The id
   // stays, so saved links and screen ids land here.
   { id: "brief", title: "Compass", icon: "Compass", blurb: "What sets your priorities, this week's plan" },

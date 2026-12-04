@@ -16,6 +16,25 @@
 All state comes from RPCs ([rpcs-and-tools.md](rpcs-and-tools.md)) through React Query keys in `client/keys.ts`.
 Nothing polls while the app is hidden.
 
+### Stable move selectors
+
+`client/move-testids.ts` defines the automation contract for the composer pill card, Home's pane head
+(including its fallback without a live agent), and Home's phone dock above the composer:
+
+| Move | React Native `testID` (web: `data-testid`) |
+| --- | --- |
+| Sign off | `follow-up-move-sign-off` |
+| Sign off & next | `follow-up-move-sign-off-next` |
+| Later | `follow-up-move-later` |
+
+Scope selectors to the surface being tested, since the same move uses the same ID on every surface.
+The pill already shows Later's time choices inline: its choice group has the Later ID. Home's Later
+triggers carry the same base ID. Every time choice adds its stable choice key (`-hour`, `-tonight`,
+`-tomorrow`, `-next-event`) to that base ID, identically in the pill, both Home pane-head branches and
+the phone's Later sheet. For example, the hour choice is always `follow-up-move-later-hour`.
+`client/kit.tsx` forwards `testID` through Button to its pressable; the pane's existing `nativeID`
+still controls focus. `tests/move-testids.test.ts` pins the strings, every render site and native forwarding.
+
 ## Design rules
 
 - Use native React Native controls and host theme tokens (`client/theme.ts`).
@@ -91,6 +110,7 @@ Nothing polls while the app is hidden.
 | `client/slash-commands.tsx`, `client/float-over.ts`, `shared/agent-commands.ts` | The reply box's `/` list ([Slash commands](#slash-commands)): `useSlashCommands` (reads, cache, keys on the field) and `SlashCommandList`; the pure filter, query and key rules. |
 | `client/image-attach.tsx` | Pasted images ([Pasted images](#pasted-images)): `useImageAttachments`, `ImageField`, `ImageAttachmentsRow`, `useImagePaste`. The one component every agent-bound field uses. |
 | `client/more-context.tsx` | More context for every question surface ([needs-you.md](needs-you.md#more-context)): `MorePanel`, `MoveResult` and `ContextAnswer` (Catch up's), and `QuestionMoreContext`, the quiet link `QuestionBody` draws on an open question outside Catch up. Reads the asks from one store, Home's extras (`setContextSource`, set in `index.client.tsx`). |
+| `client/last-known.ts`, `shared/last-known.ts` | What each store kept when the client stopped, drawn by the next client on its first frame ([A client restart](#a-client-restart), invariant 213). |
 | `client/feeds.ts` | `openFeed`, `hasFeeds`: the stores subscribe to the worker's feeds on Paseo 0.16 (resubscribing after a worker restart) and poll on 0.15. See [Feeds](#feeds). |
 | `client/shared-read.ts` | `sharedRead`: a read the client's modules make together at mount (the Display document on Paseo 0.15, the usage meters) goes out once; a caller joins the read in flight or, for `freshMs`, reuses its answer (one-read-per-key-at-mount, invariant 142). On Paseo 0.16 the feeds' first events are the documents, so Home's order and the search shortcut read none, and each feed is subscribed once: Home's order follows the Display store's feed (`followDisplayDoc`, `client/display.tsx`). |
 | `client/home-list.tsx`, `shared/list-entries.ts` | The one virtualised list, used by Home and the sidebar view; `listEntries` builds what it draws, in order. A desktop row's badges and PR chip sit in `ChipRail`, which yields (shrinks, drops the last chip in `railChips`' red-amber-green-grey order, truncates) before the time column moves (invariant `row-chips-never-cover-the-time`, `tests/row-chips.test.ts`). A row draws again only when what it shows moved: `Row` compares its search hit by value (`sameHit`), the result pick is one stable callback, and `ChipRail` and the time are memoised on the row's `sig`, so a key in the search redraws only rows whose highlight moved (invariant `typing-never-redraws-unchanged-rows`, `tests/search-rows.test.ts`). |
@@ -129,7 +149,7 @@ Nothing polls while the app is hidden.
 | `client/about.tsx` | Summary at the top of Home's detail pane and the panel. |
 | `client/inbox.tsx`, `client/inbox-store.ts`, `client/done-windows.ts` | Needs-you rows, the undo bar and inbox commands, plus the shared inbox poll and Done's per-agent Undo windows (the pill says Done while one is open). |
 | `client/brief.tsx` | The brief card in agent timelines. |
-| `client/card-store.ts` | Per-card picks, Something else words and pick notes, shared by every copy of a card and kept across re-renders. |
+| `client/question-draft.ts`, `shared/question-draft.ts` | The one store of answers in progress (invariant 205): the pick, the words and the open note per question (or per brief-only decision), read by every surface that draws the question, kept in memory and this device's localStorage, cleared on Send. |
 | `client/pill.tsx` | The composer pill. |
 | `client/chat.tsx` | Compact rows for Follow-up's tool calls, batch cards and Done cards in chats (recognised by `shared/chat.ts`). |
 | `client/live.tsx`, `client/workspace-data.ts`, `shared/list.ts` | The shared workspace poll (diffed `follow.list`, list forms only) and the per-workspace full read (`follow.get`). Opening a workspace reads it once: the check it asks for (`follow.refresh`) reaches the view as a list change (one re-read) or as read stamps over the copy it holds (`newerReadStamps`), and new reviewer lists redraw that copy, never a read (invariant `opening-reads-the-workspace-once`, `tests/panel-open-reads.test.ts`). |
@@ -138,10 +158,11 @@ Nothing polls while the app is hidden.
 | `client/settings.tsx`, `client/settings-shell.tsx`, `client/settings-screens.ts` | The settings screens (one per category on Paseo 0.16, one with Follow-up's own tabs on 0.15) and their collapsible sections. |
 | `client/view-store.ts` | The device settings document `follow-up-view` (Paseo 0.16): view state per device, seeded once from localStorage; `<ViewSync />` mounts it on each surface ([settings.md](settings.md#where-settings-live)). |
 | `client/agents.tsx` | Settings → Agents: the shared job rows with each row's More, and Background jobs (Wait). |
-| `client/job-rows.tsx` | The job rows Settings → Agents and setup's Helper agents step share (`JobRows`, `RolePickers`). |
+| `client/job-rows.tsx` | The job rows Settings → Agents and setup's step share (`JobRows`, `RolePickers`). |
 | `client/shipping.tsx` | Settings → Following → Shipping PRs. |
 | `client/review-mode.tsx` | Per-repository review mode: the Settings Review row (its menu uses `MenuItemContent`), the Needs-you reviewers row's "Let the agent merge in <repo>" link, and the Undo toast both share. See [docs/prs.md](prs.md#review-mode). |
 | `client/onboarding.tsx` | Getting started: the steps and their moves. |
+| `client/onboarding-read.ts` | `useOnboarding`: the one read of setup's state (once per installed version), shared by setup, Home and the job rows (the install kind). |
 | `client/setup-gate.tsx`, `client/setup-dialog.tsx`, `client/setup-ui.ts` | Setup's popup (`setup-is-one-popup`): `SetupGate` on the first surface to mount, Home's `FinishSetupLine`, the dialog/sheet frame with the welcome and done pages, and the session store. |
 | `client/updates.tsx` | Settings → General's Updates sections, Home's update notice, setup's Updates step ([updates.md](updates.md)). |
 | `client/install-scope.ts` | Reads kept for the session (`INSTALL_SCOPED_KEYS`: release notes, onboarding) refetch when the client hears a new installed version: a reply that carries it, or the home feed's `version` (invariant 198). |
@@ -172,7 +193,8 @@ row) for quick moves without opening it. `rowMenu()` in `shared/row-menu.ts` lis
 2. Answer Q<n> for up to two open questions.
 3. Resume follow-up, Send N repairs and Retry repairs, each shown only when it applies.
 4. Open chat, and Ask the Overseer about this (it pre-fills the omnibox and doesn't send).
-5. Copy branch name, Rename title with AI…, Rewrite summary, Make <agent> the main agent, Stop
+5. Copy workspace name, Copy workspace ID (on every row with a workspace, tracked or not; invariant 194), Copy
+   branch name, Rename title with AI…, Rewrite summary, Make <agent> the main agent, Stop
    following… (which asks first), and Archive workspace….
 6. Report a bug…: the Report sheet, already about that workspace (invariant 154,
    [report-issue.md](report-issue.md#about-a-workspace)). Last, in its own section, on every row with a workspace,
@@ -334,6 +356,44 @@ the next, so the decision reads first as it does in one column. Activity and Spe
   every layout; the others follow Your questions in one column and take their own slots in the pool with more.
 - **Amber is Needs you's alone**: stale tasks and Your questions' unread chip are neutral.
 
+## The new workspace view (beta)
+
+Settings → Inbox & display → **New workspace view (beta)** (Display `enable_new_workspace_view`, default off;
+invariant 220) draws the workspace view as an index and a reader (`client/view-r.tsx`). Off, `WorkspaceView` draws as
+above, unchanged. On, `WorkspaceViewBody` returns `ViewR` with its own one-row header (`client/view-r-header.tsx`:
+⌂ Home, the title, the status, the stack bar, Checked and ↻, Auto-send, ⋯ with Settings and the version), and keeps the
+same sheets and actions.
+
+- **The index** (left, 272-320 px wide from 760; the whole page on the side panel and a phone): one line per thing in
+  the workspace, in fixed sections (`indexSections`, `shared/view-r.ts`): the goal, Needs you, Agents, Pull requests,
+  Spec and linked, Tasks, Cards. Narrow, the goal sits under Needs you. Every section header folds it (click or Enter),
+  remembered per device (`useFold("view-r.<section>")`); folded, it keeps its count and most urgent state in words
+  (`sectionSummary`: "1 to fix", "a question waits", "1 working · 8 subagents").
+- **Agents** are a tree (invariant 221): an agent with subagents has a folded "N subagents" row that reads
+  `follow.agent-tree` when opened and shows them nested, each with its state; any of them opens in the reader. The
+  "N subagents" row only folds and unfolds: the reader keeps what it shows and a click leaves the highlight where it
+  was (j/k can step onto the row, Enter folds it there); the agent row above it opens the chat.
+- **Pull requests**: one row per stack ("Checkout retries · 4 PRs · 1 to fix") and one per PR outside a stack
+  (`stackRows`, the ones to fix first). A stack opens in the reader base to top, joined by a stack line, each PR with
+  its state, checks and what's queued for its agent; the header's **All** opens every stack and lone PR, merged ones
+  folded. A PR opens `PrDetail` (`client/pr-sheet.tsx`, the sheet's facts and controls inline), where each failing
+  optional check has **Add to repairs** (invariant 222).
+- **The reader** opens on the first ask on wide surfaces; a question there is two columns (`QuestionBody` `split`:
+  the text left, options, field and Send right). Narrow, a row pushes the reader with Back and ‹ ›, and a question's
+  answer foot sticks to the bottom (`footSticky`) with Later and Reply. Cards open at full width with a reply box to
+  their agent; a question's card link opens it in the reader with "Back to Q1" (`CardOpenContext`). The goal row opens
+  the overview (the goal, what the work waits on, the main agent's last messages) at any time; it is also what the
+  reader shows when nothing waits.
+- **Keys** (invariant 223, `keyIntent`): j/k and ↑/↓ walk the index, Enter or → move into the reader, a-e pick an
+  option, ⌘↵ sends, Esc or ← go back. The header's "5 need you" and "1 to fix" select the first ask and the first PR to
+  fix.
+- **One Needs-you count** (invariant 224): the section header (open and folded), the header's "N need you" and the
+  overview count the same rows, `needsCount(needsEntries(...))` in `shared/view-r.ts`; `headline` takes that count.
+  The rows are the panel block's (`needsYouBlock`): a brief that points at an open question is that question's row,
+  and each row has its kind's icon and words, Home's (`needLook`; invariant 249).
+- **Cost**: `tests/support/view-r-cost.ts` measures opening the view and a new question, off and on; on never costs
+  more (`tests/view-r.test.ts`).
+
 ## Chat section
 
 The Chat section's body (`StepsBody`, `client/agent-card.tsx`; invariant 172 `a-chat-section-keeps-what-it-read`):
@@ -478,7 +538,8 @@ can only return plugin items, so a transformed call always leaves the group and 
 - **Classify every agent tool.** Follow-up's tools and Wait's are classified in `TOOL_PRESENTATION`
   (`shared/chat.ts`).
 - **Routine bookkeeping returns `undefined`** and stays Paseo's own call.
-- **Only a moment the developer must see becomes a row:** `declare_done`'s card, or `ask_question`.
+- **Only a moment the developer must see becomes a row or card:** `declare_done`'s card, and the moment cards
+  (`show_card`, `ask_question`, `note_question`; [below](#follow-up-s-moments-in-the-chat)).
 - **A new tool is routine** unless it's such a moment.
 - **A repeated `declare_done`** for the same workspace and summary draws one card.
 - **Tests and screenshots:** `tests/chat-grouping.test.ts`. `scripts/check-chat-grouping.mjs` renders a synthetic
@@ -505,6 +566,23 @@ panel opens and again when its PR sheet opens, and when Home's or a brief's PR s
 an open brief card, the PR controls and Summary's pending back-off. A created-agent card follows Paseo's own agent
 stream on 0.16 (`watchAgent` in `client/home-view.ts`) and polls `follow.created-items` every 20 s on 0.15. Clock
 ticks (ages, the pill's 60 s re-render) make no RPC.
+
+## A client restart
+
+Paseo stops and starts a plugin's client on a plugin reload and, on Paseo 0.19's web app, on every popstate
+navigation (browser Back, Workspace Switcher's fallback when a workspace's row isn't drawn in Paseo's sidebar). The new
+client's stores start before any feed answers, so each draws what the last client kept (invariant 213,
+`a-client-restart-never-blanks-follow-up`): the tracked list (`workspaces`), Needs you (`inbox`, without its etag),
+Home's feed values (`home`), the Display document (`display`, which the header button and pill wait on) and Paseo's
+workspace list (`paseo`, which registers the header buttons at once; a kept row the first whole listing doesn't name
+is removed then). Each store registers what it keeps (`registerLastKnown`) and recalls it once (`recallLastKnown`);
+`keepLastKnown` writes them to sessionStorage when the client stops, first in its cleanup, and on `pagehide`, never on
+a push. The feeds' first events replace what was drawn, and nothing is settled against a kept value. A record is
+bounded (`LAST_KNOWN_MAX_CHARS` per store), dropped when older than `LAST_KNOWN_MAX_AGE_MS`, when its format or shape
+changed, and when two Follow-up clients are alive on one page (two hosts), since they can't tell their records apart.
+Storage that throws keeps nothing and draws as before. Each record names the host whose client kept it (the `host.id` a mounted surface was given, else the `/h/<serverId>/` route when the client started), and a client that knows its host draws only records kept for it, so switching hosts in one page (the desktop app) never draws one host's lists under another; with no host known on either side, one host per page is assumed.
+`tests/last-known.test.ts` restarts the real stores against a fake host; `scripts/screenshots.mjs --only restart` measures each
+surface's blank frames after a popstate restart and a plugin reload in the harness.
 
 ## Created agent and workspace cards
 
@@ -548,6 +626,34 @@ group no longer counts it, the same as the Done card (a transform can only repla
   text has Paseo's `<key>_count=` summary in front of the JSON (the object is in `structuredContent`). Tests run every
   reader over the real shapes in `tests/fixtures/paseo-tool-results.ts` (`tests/tool-result.test.ts`).
 
+
+## Follow-up's moments in the chat
+
+Three of Follow-up's own calls draw as a card in the created card's frame (`client/timeline-card.tsx`, shared by
+both), parsed by `followChatItem` (`shared/moments.ts`) and drawn by `client/moments.tsx` (invariant 195):
+
+| Moment | Card says | Tap opens |
+| --- | --- | --- |
+| `show_card`, the first show of each card | the card's live title; "Agent card · in Follow-up", or removed | the card (`goToCard`: scrolled to beside the chat, else its own screen) |
+| `ask_question` | Q-id and title; "Waiting for you", then "Answered" with the choice and words, or Withdrawn | the workspace's Follow-up view (docked beside the chat unless that's off or on a phone), scrolled to it in Needs you, while it is open |
+| `note_question` | the developer's question; "Asking", then "Answered · answer kept in Your questions" (the answer itself is right below in the chat) | the workspace's Follow-up view at Your questions, docked like the question's |
+
+- **One target:** every tap goes through `open(workspaceId, target, compact)` (`client/moments.tsx`, wired in
+  `index.client.tsx`), the target a card, a question or Your questions.
+- **The new workspace view** (Display `enable_new_workspace_view` on): the tap opens the view as above and sets the
+  target in `client/view-at.ts` (`openViewAt`); the reader (`client/view-r.tsx`) picks the question's Needs-you row
+  (its ask, else its answer still to send) or the card's row (`viewAtRow`, `shared/view-r.ts`), and an Earlier card
+  opens alone in the reader. A view that opens late still takes the target for 10 s. That view has no Your questions,
+  so a chat question's card is words only there and its line never names it: "Your question", then "answered in this chat".
+- **Live, no request:** a card reads the live store (`shownCards`, `questions`) and Your questions' store
+  (`useContextStore`), both kept current by the feeds.
+- **One item per moment:** the ledger keeps the first call per card, question or request. A finished follow-on call
+  to a drawn one (a re-show or remove, a repeated ask or note, `record_answer`, `withdraw_question`, the `context_reply`
+  that answers a noted question) folds into its card: the transform returns no items, so it leaves Paseo's stream and
+  its group's count, and the card's live words say what it did. Running, failed and refused calls stay in the group.
+- **Off switches:** Agent cards off and Questions you ask in chat off drop their item in the transform and at render.
+- **Skipped on purpose:** `register_pr` and `update_obligation` are frequent bookkeeping; a card would pull them out of
+  the group, and PR chips already show on the created cards.
 
 ## Images in agent text
 

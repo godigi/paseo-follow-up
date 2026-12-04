@@ -17,13 +17,16 @@ the app, settings, updates and a few things for specific setups. Screenshots use
 ## Setup
 
 The first time Follow-up loads, setup opens as a popup: a welcome page with what Follow-up does and **Set up
-Follow-up**, then a few steps, then a done page. It takes about two minutes, and **Skip setup** leaves it at any point.
-Close (X) puts it away without losing your place: Home shows **Finish setup**, which opens it again on the same step.
+Follow-up**, then one page of choices, then a done page. It takes about a minute, and **Skip setup** leaves it at any
+point. Close (X) puts it away without losing your place: Home shows **Finish setup**, which opens it again.
 
 <img alt="Follow-up's setup popup, welcome page: the Follow-up logo, a one-line pitch, four features and a Set up Follow-up button" src="screenshots/follow-up-setup.png">
 
-It shows what Follow-up does, checks the helper agents and GitHub (with the fix to copy for anything missing), and asks
-what Follow-up may do without asking you, how you ship PRs, who reviews, how it updates and which helpers to turn on.
+The page checks GitHub and your agents (with the fix to copy for anything missing), then asks only what changes your
+chats or uses your model usage: Follow-up's cards in chats, the composer pill, asking agents to state what they need,
+Trust bypass, following every workspace, auto-send, Summaries and AI priority. Each says what it costs. Everything
+else (how you ship PRs, who reviews, updates, other agents' models, where Follow-up shows) is in Settings, and the page
+says where. A fresh install's updates install on their own when no agent is busy; Settings → General changes that.
 Every switch is the same one Settings shows. Run it again from Settings → General → **Set up Follow-up again**.
 
 GitHub is optional. Without the GitHub CLI (`gh`), or with it signed out, setup lists GitHub as optional with a link to
@@ -156,7 +159,8 @@ Betas are on npm's `beta` dist-tag: `paseo plugin install npm:paseo-follow-up@be
 ## Helper agents and providers
 
 Follow-up runs a few small background jobs ("helpers") for you. Each one is optional, and Settings → **Agents** shows
-what each uses and recommends a model from the providers you have, with **Use recommended** in one click.
+what each uses and costs and recommends a model from the providers you have, with **Use recommended** in one click.
+Turning Summaries or AI priority off there stops it completely: no model calls, nothing shown.
 
 | Helper | What it does | Runs on |
 | --- | --- | --- |
@@ -176,13 +180,13 @@ Settings (the gear on Home, or ⌘K → **Follow-up: settings**) has seven categ
 
 - General: updates (Install automatically, Tell me or Off; Stable or Beta), setup, and the release notes.
 - Following: which projects and workspaces Follow-up follows, auto-send, how each repository ships PRs (GitHub or
-  Graphite, the merge method, how agents handle review comments), and Trust bypass for permission prompts.
+  Graphite, the merge method, how agents handle review comments: fix and reply, fix only so people write every GitHub comment, or off), and Trust bypass for permission prompts.
 - Reviewers: who **Add reviewers** asks, with a default for every repository and a list per repository.
-- Agents: the helper agents and their models (Dispatch is the role that starts Dispatch's work), what agents do while a question
-  waits, and, on Paseo 0.15, Wait for background jobs.
+- Agents: the helper agents, their switches, models and costs (Dispatch is the role that starts Dispatch's work), what
+  agents do while a question waits, and, on Paseo 0.15, Wait for background jobs.
 - Dispatch: Dispatch in the sidebar, the actions it offers (order, show or hide, reset to built-in), which project each Linear team's work
   goes to, and the base branch per project.
-- Inbox & display: the Needs-you inbox, the sidebar badge, the pills and the Dispatch-from-anywhere key.
+- Chats & display: what Follow-up adds to your chats (the pill, cards in chats, agent cards, questions you ask in chat, the nudge to state what they need), where it shows (the sidebar item, header button, Needs-you inbox) and the keys.
 - Morning brief: this week's plan, its sources and the Linear queue.
 
 ## Report a bug or request a feature

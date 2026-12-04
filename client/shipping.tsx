@@ -8,7 +8,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { z } from "zod";
 import { prWorkflowRpc, setPrWorkflowRpc } from "../shared/contracts";
 import {
-  MERGE_METHOD_LABELS, MERGE_METHOD_SHORT, REVIEW_MODE_LABELS, setNoReviewRepos, PR_WORKFLOWS, setupValue, setupWrite, type setPrWorkflowInputSchema, PR_WORKFLOW_LABELS, commandName, repoShippingSummary, reposShippingSummary, reviewFixLabel, shippingSummary, workflowName,
+  MERGE_METHOD_LABELS, MERGE_METHOD_SHORT, REVIEW_MODE_LABELS, REVIEW_COMMENTS, REVIEW_COMMENTS_LABELS, type ReviewComments, setNoReviewRepos, PR_WORKFLOWS, setupValue, setupWrite, type setPrWorkflowInputSchema, PR_WORKFLOW_LABELS, commandName, repoShippingSummary, reposShippingSummary, reviewFixLabel, shippingSummary, workflowName,
   type MergeMethod, type PrWorkflowSetting, type PrWorkflowView, type RepoWorkflowView, type ReviewFix,
 } from "../shared/pr-workflow";
 import { Button, errorText, text, type Theme, SubmitScope } from "./kit";
@@ -27,7 +27,7 @@ export function shippingInfo(view: PrWorkflowView | undefined): string {
   const graphite = !!view && (view.gt.installed || view.repos.some(r => r.effective === "graphite" || r.detected === "graphite"));
   return graphite ? `${base} It picks Graphite where the gt CLI is signed in and the repository is initialised, and only reads files to decide.` : base;
 }
-const BUILTIN_HINT = "Agents read the unresolved threads with gh, fix and push, then reply to each thread and resolve it.";
+const BUILTIN_HINT = "Agents read the open threads with gh, fix them and push.";
 
 /** Where a nested fold's title starts (Disclosure: 36 in, 14 chevron, 8 gap) less a settings row's own 16 padding. */
 const REPO_INSET = 36 + 14 + 8 - 16;
@@ -56,8 +56,10 @@ export function ShippingSettings({ theme, compact }: { theme: Theme; compact: bo
         <SettingsSelect<PrWorkflowSetting> label="Ship PRs with" hint={defaultHint(data)} value={data.default} disabled={change.isPending}
           options={PR_WORKFLOWS.map(w => ({ value: w, label: PR_WORKFLOW_LABELS[w].label }))}
           onValueChange={value => change.mutate({ default: value, toast: `Default: ship with ${PR_WORKFLOW_LABELS[value].label}` })} />
-        <ReviewFixSelect label="Review comments" value={data.reviewFix} theme={theme} compact={compact} busy={change.isPending}
-          onSave={fix => { if (fix) change.mutate({ reviewFix: fix, toast: `Default: review comments → ${reviewFixLabel(fix)}` }); }} />
+        <ReviewCommentsSelect value={data.reviewComments} busy={change.isPending}
+          onChange={v => { if (v) change.mutate({ reviewComments: v, toast: `Default: review comments → ${REVIEW_COMMENTS_LABELS[v].label}` }); }} />
+        {data.reviewComments !== "off" && <ReviewFixSelect label="Fix with" value={data.reviewFix} theme={theme} compact={compact} busy={change.isPending}
+          onSave={fix => { if (fix) change.mutate({ reviewFix: fix, toast: `Default: fix review comments with ${reviewFixLabel(fix)}` }); }} />}
       </SettingsCard>
       {signInWarning(data) && <Text accessibilityRole="alert" style={[t.meta, { color: c.statusWarning }]}>{signInWarning(data)}</Text>}
       {data.repos.length ? <Disclosure id="shipping.repos" title="Repositories" summary={reposShippingSummary(data.repos)}
@@ -111,8 +113,10 @@ function RepoShipping({ row, view, theme, compact, busy, set }: { row: RepoWorkf
         onValueChange={value => set({ mergeMethod: value === "default" ? null : value }, value === "default" ? "GitHub's default merge method" : MERGE_METHOD_LABELS[value])} />}</View>}
     <View style={{ zIndex: 2 }}>{rule}<ReviewModeRow repo={row.repo} value={row.review} theme={theme} compact={compact} busy={busy}
       onChange={mode => set({ review: mode === "team" ? null : mode }, mode === "none" ? `no review. ${REVIEW_MODE_LABELS.none.hint}` : `team review. ${REVIEW_MODE_LABELS.team.hint}`)} /></View>
-    <View>{rule}<ReviewFixSelect label="Review comments" value={row.reviewFix} inherited={view.reviewFix} theme={theme} compact={compact} busy={busy}
-      onSave={fix => set({ reviewFix: fix }, fix ? `review comments: ${reviewFixLabel(fix)}` : "review comments back to the default")} /></View>
+    <View>{rule}<ReviewCommentsSelect value={row.reviewComments} inherited={view.reviewComments} busy={busy}
+        onChange={v => set({ reviewComments: v }, v ? `review comments: ${REVIEW_COMMENTS_LABELS[v].label}` : "review comments back to the default")} />
+      {(row.reviewComments ?? view.reviewComments) !== "off" && <ReviewFixSelect label="Fix with" value={row.reviewFix} inherited={view.reviewFix} theme={theme} compact={compact} busy={busy}
+        onSave={fix => set({ reviewFix: fix }, fix ? `fix review comments with ${reviewFixLabel(fix)}` : "fix review comments with the default")} />}</View>
     <View>{rule}<DeployCheckRow deploy={row.deploy} theme={theme} compact={compact} /></View>
   </View>;
 }
@@ -135,6 +139,19 @@ function DeployCheckRow({ deploy, theme, compact }: { deploy: RepoWorkflowView["
 function listMethods(methods: MergeMethod[]): string {
   const words = methods.map(m => ({ squash: "squash", merge: "merge commits", rebase: "rebase" })[m]);
   return words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words.at(-1)}`;
+}
+
+/**
+ * The Review comments row (shared/pr-workflow.ts REVIEW_COMMENTS): Fix and reply, Fix only (people write every GitHub
+ * comment) or Off. First, since it's the choice people come for; "Fix with" (the command) follows it unless it's Off.
+ * `inherited`: a repository's row.
+ */
+function ReviewCommentsSelect({ value, inherited, busy, onChange }: { value: ReviewComments | null; inherited?: ReviewComments; busy: boolean; onChange: (v: ReviewComments | null) => void }) {
+  const shown = value ?? (inherited ? "inherit" : "reply");
+  const hint = shown === "inherit" ? `Uses the default: ${REVIEW_COMMENTS_LABELS[inherited!].label}. ${REVIEW_COMMENTS_LABELS[inherited!].hint}` : REVIEW_COMMENTS_LABELS[shown].hint;
+  return <SettingsSelect<"inherit" | ReviewComments> label="Review comments" hint={hint} value={shown} disabled={busy}
+    options={[...(inherited ? [{ value: "inherit" as const, label: `Default · ${REVIEW_COMMENTS_LABELS[inherited].label}` }] : []), ...REVIEW_COMMENTS.map(v => ({ value: v, label: REVIEW_COMMENTS_LABELS[v].label }))]}
+    onValueChange={next => onChange(next === "inherit" ? null : next)} />;
 }
 
 /**

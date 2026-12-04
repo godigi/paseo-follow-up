@@ -13,6 +13,7 @@ import type { Sources } from "../server/inbox-classifier";
 import { Wait } from "../server/wait";
 import type { Agent, Daemon, withDaemon } from "../server/daemon";
 import { shipped } from "./support/shipped";
+import { stopSaid } from "./support/stop-said";
 
 /*
  * Invariant: a background agent (Paseo 0.16 `background: true`, a helper another plugin runs for itself) never gets
@@ -130,5 +131,5 @@ test("the hook stays silent for a listed background agent: no context, no Stop-h
   await fire("helper", { hook_event_name: "UserPromptSubmit", prompt: "classify this" });
   assert.equal(await fire("helper", { hook_event_name: "Stop" }), "", "no needs_you nudge, so no extra model turn");
   await fire("root", { hook_event_name: "UserPromptSubmit", prompt: "do it" });
-  assert.equal(JSON.parse(await fire("root", { hook_event_name: "Stop" })).decision, "block", "a root agent still gets it");
+  assert.ok(stopSaid(await fire("root", { hook_event_name: "Stop" })), "a root agent still gets it");
 });

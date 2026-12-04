@@ -194,7 +194,9 @@ export function rangeArgs(props: readonly string[], start: string, end: string, 
 // ---------- parsing what a calendar or mail tool returns ----------
 
 /** `guests`: how many others it invites (null: the reply doesn't say), for a Compass calendar place's "meetings with guests". */
-export type BriefEvent = { title: string; start: string | null; url: string | null; guests?: number | null };
+export type BriefEvent = { title: string; start: string | null; url: string | null; guests?: number | null;
+  /** When it ends, when the reply says (the daily brief's day line; never part of the ranker's input). */
+  end?: string | null };
 export type BriefMail = { from: string | null; subject: string; at: string | null; url: string | null };
 
 /** Every object in a JSON reply (the reply is often JSON inside a text block, or JSON inside a string field). */
@@ -223,11 +225,12 @@ export function parseEvents(text: string): BriefEvent[] {
     const k = `${title}|${start}`; if (seen.has(k)) continue; seen.add(k);
     const people = [o.attendees, o.guests, o.participants].find(Array.isArray) as unknown[] | undefined;
     const others = people ? people.filter(p => !(p && typeof p === "object" && ((p as { self?: unknown }).self === true || (p as { organizer?: unknown }).organizer === true && people.length === 1))).length : null;
-    out.push({ title: title.slice(0, 160), start: start.slice(0, 40), url: httpUrl(firstStr(o, ["htmlLink", "url", "link", "meetingUrl", "hangoutLink"])), ...(others !== null ? { guests: others } : {}) });
+    const end = when(o.end ?? o.endTime ?? o.end_time ?? o.endDate);
+    out.push({ title: title.slice(0, 160), start: start.slice(0, 40), url: httpUrl(firstStr(o, ["htmlLink", "url", "link", "meetingUrl", "hangoutLink"])), ...(others !== null ? { guests: others } : {}), ...(end ? { end: end.slice(0, 40) } : {}) });
   }
   if (!out.length) {
     // Text form: "- 10:00–10:30 Standup" or "10:00 Standup".
-    for (const m of text.matchAll(/^\s*(?:[-*]\s*)?(?:\*\*)?(\d{1,2}:\d{2})(?:\s*[-–]\s*\d{1,2}:\d{2})?(?:\*\*)?\s*[:·-]?\s*(.{2,160})$/gm)) out.push({ title: m[2].trim(), start: m[1], url: null });
+    for (const m of text.matchAll(/^\s*(?:[-*]\s*)?(?:\*\*)?(\d{1,2}:\d{2})(?:\s*[-–]\s*(\d{1,2}:\d{2}))?(?:\*\*)?\s*[:·-]?\s*(.{2,160})$/gm)) out.push({ title: m[3].trim(), start: m[1], url: null, ...(m[2] ? { end: m[2] } : {}) });
   }
   return out.sort((a, b) => (a.start ?? "").localeCompare(b.start ?? "")).slice(0, 20);
 }

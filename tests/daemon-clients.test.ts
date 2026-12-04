@@ -13,7 +13,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createRequire } from "node:module";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { daemonFailure, daemonSocketFactory, daemonSocketPath, daemonUrl } from "../shared/daemon-url.mjs";
+import { daemonFailure, daemonSocketFactory, daemonSocketPath, daemonUrl } from "../server/daemon-url.mjs";
 import { mcpSource } from "../server/mcp-source";
 import { sharedDaemon, type Daemon } from "../server/daemon";
 
@@ -131,7 +131,7 @@ test("daemon-clients: a failed connection logs its real cause once, then again o
   const connect = sharedDaemon(() => next(), { log: line => lines.push(line) });
   const attempt = () => connect(async () => true).catch(() => false);
   await attempt(); await attempt(); await attempt();
-  assert.deepEqual(lines, ["[follow-up] can't connect to Paseo at ws+unix:///tmp/acme.sock:/ws: connect ENOENT /tmp/acme.sock"]);
+  assert.deepEqual(lines, ["[follow-up] can't connect to Paseo at /tmp/acme.sock: connect ENOENT /tmp/acme.sock"]);
   next = async () => { throw new Error("connect ECONNREFUSED"); };
   await attempt(); await attempt();
   assert.equal(lines.length, 2);
@@ -174,7 +174,7 @@ test("daemon-clients: diagnostics say why the versions are unknown when Paseo ca
   const { versionsSection } = await import("../server/report-issue-adapter");
   const down = async () => { throw new Error(daemonFailure("ws+unix:///tmp/acme.sock:/ws", new Error("connect ENOENT /tmp/acme.sock"))); };
   const section = await versionsSection({ updates: down, serverInfo: down } as never);
-  const why = "unknown (can't connect to Paseo at ws+unix:///tmp/acme.sock:/ws: connect ENOENT /tmp/acme.sock)";
+  const why = "unknown (can't connect to Paseo at /tmp/acme.sock: connect ENOENT /tmp/acme.sock)";
   assert.deepEqual(section.rows, [["Follow-up", why], ["Paseo", `daemon ${why}`]]);
   const up = await versionsSection({ updates: async () => ({ version: "9.9.9", channel: "beta", installKind: "npm", mode: "notify", history: [] }), serverInfo: async () => ({ version: "0.18.1" }) } as never);
   assert.deepEqual(up.rows, [["Follow-up", "9.9.9 (beta channel, installed from npm, updates: notify)"], ["Paseo", "daemon 0.18.1"]]);

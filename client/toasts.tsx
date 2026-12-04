@@ -15,7 +15,7 @@ import type { Theme } from "./kit";
  */
 
 export { pushToast, dismissToast, notice, runAction, runUndoable, openQuestion, useQuestionOpener, hasToastHost } from "./toast-store";
-import { dismissToast, emit, holdToast, hosts, subscribe, toastsNow, undoShortcut, type KeyLike, type ToastItem } from "./toast-store";
+import { dismissToast, emit, holdToast, hosts, shownToasts, subscribe, undoShortcut, type KeyLike, type ToastItem } from "./toast-store";
 type UndoKey = KeyLike & { preventDefault(): void; stopPropagation(): void };
 const isMac = () => /Mac|iPhone|iPad/.test((globalThis as { navigator?: { platform?: string } }).navigator?.platform ?? "");
 /** Web only: the Undo button's name says its key, so screen readers and hover-less users can find it. */
@@ -117,7 +117,7 @@ class IconSafe extends Component<{ children: ReactNode }, { failed: boolean }> {
 }
 
 function ToastStack({ theme, compact }: { theme: Theme; compact: boolean }) {
-  const list = useSyncExternalStore(subscribe, toastsNow, toastsNow);
+  const list = useSyncExternalStore(subscribe, shownToasts, shownToasts);
   const [hostBottom, setHostBottom] = useState(0);
   const [dock, setDock] = useState(0);
   // Only while Follow-up shows a toast: watch for Paseo's own above it, and on phones the dock below it (cheap DOM

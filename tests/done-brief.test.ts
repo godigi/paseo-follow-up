@@ -61,3 +61,32 @@ test("the panel and Home's detail pane pick their Needs-you brief with the one s
   assert.match(home, /const inBlock = !!w && !!showBrief && !later && briefAsks\(b, row\);/, "Home inBlock");
   for (const [name, src] of [["panel", panel], ["home", home]]) assert.doesNotMatch(src, /needs[^\n]*source !== "none"|source === "none" \? null : b/, `${name} keeps no inline copy of the rule`);
 });
+
+/**
+ * a-done-card-is-never-answered (2026-12-04, the side-panel prototype's small workspace): a turn ended with needs_you
+ * kind=done ("Nothing needed: the help page it pointed at was removed last week."), the developer sent the next task,
+ * and the chat redrew that card as a full card reading "You replied · Answered 12:25 PM". Nothing was asked, so
+ * nothing was answered: a message leaves a done brief as it was, and a done card is the one muted "Nothing needed"
+ * line in every state, including the ones stored before this fix.
+ */
+test("a-done-card-is-never-answered: a message doesn't answer a done brief", async () => {
+  const { briefStep, pickBrief } = await import("../shared/brief");
+  const at = (m: number) => new Date(Date.parse("2026-12-04T10:00:00.000Z") + m * 60_000).toISOString();
+  const content = pickBrief({ agent: { ask: "Nothing needed: the help page it pointed at was removed last week.", kind: "done" } });
+  const open = briefStep(null, { type: "create", id: "brief:t1", turnId: "t1", content, flagged: false, seq: 1 }, at(0)).brief!;
+  assert.equal(open.kind, "done");
+  const r = briefStep(open, { type: "message", text: "Fix the broken link in the receipt footer." }, at(1));
+  assert.deepEqual(r.appends, [], "no new version: nothing was asked");
+  assert.equal(r.brief!.state, "open");
+  assert.equal(r.brief!.outcome ?? null, null, "never \"You replied\"");
+  // A decision brief still records the reply.
+  const ask = briefStep(null, { type: "create", id: "brief:t2", turnId: "t2", content: pickBrief({ agent: { ask: "Point the footer where?", kind: "decision" } }), flagged: true, seq: 2 }, at(2)).brief!;
+  assert.equal(briefStep(ask, { type: "message", text: "The help center" }, at(3)).brief!.outcome, "You replied");
+});
+
+test("a-done-card-is-never-answered: the card draws a done brief as the muted line before any closed-card branch", () => {
+  const src = readFileSync(new URL("../client/brief.tsx", import.meta.url), "utf8");
+  const quiet = src.indexOf("quietDone(");
+  const past = src.indexOf('if (shown.brief.state !== "open") return <Past');
+  assert.ok(quiet > 0 && past > 0 && quiet < past, "the Nothing needed line is chosen before a closed brief becomes a Past card");
+});

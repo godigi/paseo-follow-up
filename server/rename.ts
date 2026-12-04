@@ -108,7 +108,7 @@ export class RenameService {
     for (let attempt = 0; attempt < 2; attempt++) {
       const allowed = await this.d.store.mutate(file => { const b = dailyBudget(file.daily, this.now(), RENAME_DAILY_CAP); if (b.allowed) file.daily = b.next; return b.allowed; });
       if (!allowed) return { name: best, notice: `Rename title with AI has made its ${RENAME_DAILY_CAP} suggestions for today. Type a name instead.` };
-      const r: JobResult<{ name: string }> = await this.d.jobs.run({ name: "rename", prompt: renamePrompt(inputs, rejected), schema: renameReplySchema, system: RENAME_SYSTEM,
+      const r: JobResult<{ name: string }> = await this.d.jobs.run({ name: "rename", trigger: "developer", prompt: renamePrompt(inputs, rejected), schema: renameReplySchema, system: RENAME_SYSTEM,
         provider: role.provider, model: role.model ?? undefined, thinking: null, ...(role.provider === "claude" ? { runner: renameRunner() } : {}), timeoutMs: 45_000, maxPromptChars: 8000, maxOutputChars: 8000,
         diagnose: reply => { const checked = checkName(reply.name, { keys, current }); return checked.ok ? null : checked.rule; } });
       if (!r.ok) {

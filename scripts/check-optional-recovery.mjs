@@ -9,6 +9,7 @@ import {DaemonClient} from '@getpaseo/client/internal/daemon-client';
 import {createPaseoApi} from '@getpaseo/client';
 import { harness } from "./harness.mjs";
 import { harnessEnv } from "./harness-env.mjs";
+import { launchPersistentContext } from "./harness-browser.mjs";
 await harness();
 const p=JSON.parse(await readFile('.preview-isolated.json','utf8'));
 assert.ok(p.root.startsWith('/tmp/follow-install-')&&p.home===p.root+'/home');
@@ -36,7 +37,7 @@ await c.sendMessage(main.id,'Fixture: keep running',{messageId:'optional-busy-ma
 await wait(async()=>{const v=(await call('follow.get',{workspaceId:w.id})).workspace;return v.runtimeBusy?v:null;},'real busy main');
 const {chromium}=createRequire(process.env.SEND_TO_PASEO_SOURCE+'/extension/package.json')('playwright-core');
 const profile=await mkdtemp(join(tmpdir(),'follow-optional-browser-'));
-const context=await chromium.launchPersistentContext(profile,{executablePath:process.env.STP_CHROMIUM,headless:true,viewport:{width:1440,height:1050},args:['--disable-extensions','--no-first-run']});
+const context=await launchPersistentContext(chromium, profile,{executablePath:process.env.STP_CHROMIUM,headless:true,viewport:{width:1440,height:1050},args:['--disable-extensions','--no-first-run']});
 const errors=[];context.on('weberror',e=>errors.push(String(e.error())));
 try{
 const page=await context.newPage();await fetch(`http://127.0.0.1:${p.port}/llms.txt`);await page.goto(`http://127.0.0.1:${p.port}/`);

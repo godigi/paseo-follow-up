@@ -42,8 +42,14 @@ export type TurnItem = {
 export type StepStatus = "running" | "done" | "failed" | "canceled";
 export type TurnStep = { icon: string; verb: string; target?: string; mono?: boolean; status: StepStatus };
 export type RunCounts = { thoughts: number; commands: number; read: number; edited: number; searches: number; other: number; paseo: number };
+/**
+ * The line over a message from another agent: senderLabel's words as they are, so "From" is said once (2026-12-03:
+ * the side panel's chat read "From From Billing agent", and "From Billing agent finished").
+ */
+export const messageHead = (r: Extract<TurnRow, { kind: "message" }>) => r.from;
 export type TurnRow =
   | { kind: "you"; text: string }
+  /** `from`: the sender's whole label (senderLabel: "From Billing agent", "Billing agent finished"). */
   | { kind: "message"; from: string; text: string }
   | { kind: "reply"; text: string }
   | { kind: "run"; key: string; steps: TurnStep[]; hidden: number; counts: RunCounts; live: boolean; failed: number }

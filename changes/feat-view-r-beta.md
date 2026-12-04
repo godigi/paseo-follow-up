@@ -1,0 +1,1 @@
+- A new workspace view to try: everything in the workspace as a list, the item you pick read whole beside it. Turn it on in Settings → Inbox & display.

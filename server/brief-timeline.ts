@@ -5,9 +5,15 @@ import { isLoaded, type LoadSignals } from "../shared/agent-load";
 export class BriefTimeline {
   private pending = new Map<string, { brief: Brief; deferred: boolean }>();
   private running = new Map<string, Promise<void>>();
-  constructor(private o: { loaded(id: string): Promise<LoadSignals | null>; current(id: string): Promise<Brief | null>; append(id: string, brief: Brief): Promise<void> }) {}
+  /**
+   * `enabled`: Display `enable_chat_cards` (off-means-fully-off). Off, no card is appended to any chat: a brief that
+   * arrives is dropped, not held for later. Unknown is on (invariant 7).
+   */
+  constructor(private o: { loaded(id: string): Promise<LoadSignals | null>; current(id: string): Promise<Brief | null>; append(id: string, brief: Brief): Promise<void>; enabled?(): Promise<boolean> }) {}
+  private async on(): Promise<boolean> { return this.o.enabled ? await this.o.enabled().catch(() => true) : true; }
 
   async sink(id: string, brief: Brief): Promise<void> {
+    if (!await this.on()) { this.pending.delete(id); return; }
     const previous = this.pending.get(id);
     this.pending.set(id, { brief, deferred: previous?.brief.id === brief.id && previous.deferred || false });
     await this.deliver(id);
@@ -34,6 +40,8 @@ export class BriefTimeline {
         // waited, an obsolete card is dropped; it must not appear for the first time after a newer brief.
         if (replaced && (pending.deferred || pending.brief.state === "open")) { this.pending.delete(id); continue; }
         if (!isLoaded(agent)) { pending.deferred = true; return; }
+        // Turned off while it waited: nothing reaches the chat.
+        if (!await this.on()) { this.pending.delete(id); return; }
         await this.o.append(id, replaced ? pending.brief : current!);
         if (this.pending.get(id) === pending) this.pending.delete(id);
       } catch {

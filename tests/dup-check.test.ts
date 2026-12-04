@@ -73,7 +73,7 @@ test("a-new-task-is-checked-once: similarity is token Jaccard on the first 60 ch
 test("a-new-task-is-checked-once: the agent can say new=true, and who made a task stays on the server", async () => {
   assert.equal(obligationRpc.input.safeParse({ agentId: MAIN, title: "x", status: "pending", new: true }).success, true);
   const mcp = await readFile(join(import.meta.dirname, "..", "server", "mcp.mjs"), "utf8");
-  assert.match(mcp, /new: \{ type: "boolean", description: "Add a separate task even though a similar open one exists\." \}/);
+  assert.match(mcp, /new: \{ type: "boolean", description: "Add it even though a similar open task exists\." \}/);
   const w = empty();
   add(w, "Wire alert thresholds");
   assert.equal("createdBy" in (listEntry(w) as { obligations: object[] }).obligations[0], false, "the panel never needs it");

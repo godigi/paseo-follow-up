@@ -3,7 +3,8 @@ import { useEffect } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRpc, type PluginClientContext, type PluginTimelineItemProps } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { Pressable, Text } from "./text";
+import { Text } from "./text";
+import { TimelineCard } from "./timeline-card";
 import { Spinner } from "./motion";
 import { RichText } from "./rich-text";
 import { BRAND_ICONS } from "./brand-icons";
@@ -84,7 +85,6 @@ function CreatedCardView({ item, theme, layout, deps }: PluginTimelineItemProps<
   // Green while working; hollow (no fill) for a closed session or an archived agent.
   const dot = presence.tone === "working" ? c.statusSuccess : presence.tone === "closed" || presence.tone === "archived" ? "closed" : null;
   const wordColor = presence.tone === "working" ? c.statusSuccess : c.foregroundMuted;
-  const tile = compact ? 32 : 28;
   const chipColor = (tone: "success" | "danger" | "warning" | "merged" | "muted") => tone === "success" ? c.statusSuccess : tone === "danger" ? c.statusDanger : tone === "warning" ? c.statusWarning : tone === "merged" ? mergedColor(c) : c.foregroundMuted;
   const glyph = card.phase === "starting" ? <Spinner color={c.foregroundMuted} size={13} label={card.kind === "agent" ? "Starting" : "Creating"} />
     : failed ? <Icon name="CircleAlert" size={15} color={c.statusDanger} />
@@ -93,39 +93,20 @@ function CreatedCardView({ item, theme, layout, deps }: PluginTimelineItemProps<
     : <Icon name={card.provider === "codex" ? "SquareTerminal" : "Bot"} size={15} color={c.foregroundMuted} />;
   const label = [title, presence.word, meta, follow?.question ? `${follow.question.id} · ${follow.question.title}` : "", ...(follow?.chips.map(x => x.text) ?? []), follow?.line ?? ""].filter(Boolean).join(". ");
   const open = () => { if (!opens || !card.id) return; if (card.kind === "agent") deps.openAgent(card.id); else deps.openWorkspace(card.id); };
-
-  const body = <>
-    <View style={{ width: tile, height: tile, borderRadius: 7, backgroundColor: c.surface2, alignItems: "center", justifyContent: "center", marginTop: 1 }}>
-      {glyph}
-      {dot && <View style={{ position: "absolute", right: -3, bottom: -3, width: 10, height: 10, borderRadius: 5, borderWidth: 2, borderColor: c.surface1,
-        backgroundColor: dot === "closed" ? c.surface1 : dot }}>{dot === "closed" && <View style={{ flex: 1, borderRadius: 3, borderWidth: 1.5, borderColor: c.foregroundMuted }} />}</View>}
-    </View>
-    <View style={{ flex: 1, minWidth: 0 }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-        <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: c.foreground, fontSize: compact ? 14 : 13, lineHeight: compact ? 20 : 18, fontWeight: card.phase === "created" && opens ? "600" : "500" }}>{title}</Text>
-        {!!presence.word && <Text style={{ color: wordColor, fontSize: 12, lineHeight: 17 }}>{presence.word}{presence.link ? <Text style={{ color: c.foregroundMuted }}> · </Text> : null}{presence.link ? <Text style={{ color: c.foreground, fontWeight: "500" }}>{presence.link}</Text> : null}</Text>}
-        {opens && <Icon name="ChevronRight" size={14} color={c.foregroundMuted} />}
-      </View>
-      {!!meta && <Text numberOfLines={failed ? 2 : 1} style={{ color: c.foregroundMuted, fontSize: 12, lineHeight: 17, marginTop: 1 }}>{meta}</Text>}
-      {follow && <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, marginTop: 6 }}>
-        {follow.question && <View style={{ flexDirection: "row", alignItems: "center", gap: 4, borderRadius: 5, paddingHorizontal: 6, paddingVertical: 1, backgroundColor: tint(c.statusWarning, c) }}>
-          <Icon name="CircleHelp" size={12} color={c.statusWarning} /><RichText plain style={{ color: c.statusWarning, fontSize: 12, lineHeight: 17, fontVariant: ["tabular-nums"] }}>{follow.question.id}</RichText>
-        </View>}
-        {follow.question && <RichText plain numberOfLines={1} style={{ flex: 1, minWidth: 0, color: c.foregroundMuted, fontSize: 12, lineHeight: 17 }}>{follow.question.title}</RichText>}
-        {follow.chips.map(x => <View key={x.text} style={{ borderRadius: 5, paddingHorizontal: 6, paddingVertical: 1, backgroundColor: x.tone === "muted" ? c.surface2 : tint(chipColor(x.tone), c) }}>
-          <Text style={{ color: chipColor(x.tone), fontSize: 12, lineHeight: 17, fontVariant: ["tabular-nums"] }}>{x.text}</Text>
-        </View>)}
-        {!!follow.line && <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foregroundMuted, fontSize: 12, lineHeight: 17 }}>{follow.line}</Text>}
+  return <TimelineCard theme={theme} compact={compact} glyph={glyph} dot={dot} title={title} strong={card.phase === "created" && opens} word={presence.word} wordColor={wordColor} link={presence.link}
+    meta={meta} metaLines={failed ? 2 : 1} onPress={opens ? open : null} label={label}
+    hint={card.kind === "agent" ? presence.link === "Open chat" ? "Opens the agent's chat" : "Opens the agent" : "Opens the workspace"}>
+    {follow && <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, marginTop: 6 }}>
+      {follow.question && <View style={{ flexDirection: "row", alignItems: "center", gap: 4, borderRadius: 5, paddingHorizontal: 6, paddingVertical: 1, backgroundColor: tint(c.statusWarning, c) }}>
+        <Icon name="CircleHelp" size={12} color={c.statusWarning} /><RichText plain style={{ color: c.statusWarning, fontSize: 12, lineHeight: 17, fontVariant: ["tabular-nums"] }}>{follow.question.id}</RichText>
       </View>}
-    </View>
-  </>;
-  const frame = { flexDirection: "row" as const, gap: 10, alignItems: "flex-start" as const, borderRadius: 10, borderWidth: 1, borderColor: c.border, paddingHorizontal: compact ? 14 : 12, paddingVertical: compact ? 12 : 10, minHeight: compact ? 56 : undefined };
-  return <View style={{ width: "100%", maxWidth: compact ? undefined : 560 }}>
-    {opens
-      ? <Pressable accessibilityRole="link" accessibilityLabel={label} accessibilityHint={card.kind === "agent" ? presence.link === "Open chat" ? "Opens the agent's chat" : "Opens the agent" : "Opens the workspace"} onPress={open}
-          style={state => ({ ...frame, backgroundColor: state.pressed || (state as { hovered?: boolean }).hovered ? c.surface2 : c.surface1 })}>{body}</Pressable>
-      : <View accessible accessibilityLabel={label} style={{ ...frame, backgroundColor: c.surface1 }}>{body}</View>}
-  </View>;
+      {follow.question && <RichText plain numberOfLines={1} style={{ flex: 1, minWidth: 0, color: c.foregroundMuted, fontSize: 12, lineHeight: 17 }}>{follow.question.title}</RichText>}
+      {follow.chips.map(x => <View key={x.text} style={{ borderRadius: 5, paddingHorizontal: 6, paddingVertical: 1, backgroundColor: x.tone === "muted" ? c.surface2 : tint(chipColor(x.tone), c) }}>
+        <Text style={{ color: chipColor(x.tone), fontSize: 12, lineHeight: 17, fontVariant: ["tabular-nums"] }}>{x.text}</Text>
+      </View>)}
+      {!!follow.line && <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foregroundMuted, fontSize: 12, lineHeight: 17 }}>{follow.line}</Text>}
+    </View>}
+  </TimelineCard>;
 }
 
 /**

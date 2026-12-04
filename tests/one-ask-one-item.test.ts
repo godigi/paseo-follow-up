@@ -143,7 +143,7 @@ test("one-done-button: the panel and the chat card draw one Done, and a brief's 
   const chat = await readFile(new URL("../client/brief.tsx", import.meta.url), "utf8");
   assert.match(panel, /const doneOnly = open && isDoneOnly\(q\) && !other;/);
   assert.match(panel, /!!q\.options\.length && !doneOnly && <View accessibilityRole="radiogroup"/, "no option to pick on an action card");
-  assert.match(panel, /open && !doneOnly && <Button shortcut[^\n]*title="Send to agent"/, "no Send beside Done");
+  assert.match(panel, /open && !doneOnly && <WhyDisabled[^\n]*<Button shortcut[^\n]*title="Send to agent"/, "no Send beside Done");
   assert.match(panel, /doneOnly && <Button shortcut=\{rowWidth >= DONE_HINT_MIN_WIDTH\}[^\n]*title="Done"/, "Done keeps its Ctrl ⏎ hint only where the row fits it beside Add note and Reply instead");
   assert.match(chat, /!done && d\.options\.map\(o => <OptionRow/, "the chat card draws no 'A Done' row beside its Done button");
   assert.match(chat, /doneMove \? \(\) => press\(doneMove\) : null/, "Ctrl+Enter sends Done on the chat card too");

@@ -111,6 +111,23 @@ export function turnEndCheck(i: TurnEndInput): { text: string | null; receipt: N
   return { text: [turnEndMessage(d), i.runLine, told].filter(Boolean).join("\n\n"), receipt: d.receipt };
 }
 
+/** The queue id of a turn-end check, so the queue can tell one apart (`turnEndDelivery`). */
+export const turnEndItemId = (agentId: string, turnId: string | null, messageId: string) => `turn-end:${agentId}:${turnId ?? messageId}`;
+export const isTurnEndItem = (id: string) => id.startsWith("turn-end:");
+export const TURN_END_SUPERSEDED = "The agent started a newer turn, whose own end is checked instead.";
+export const TURN_END_WAITS = "Waiting for the agent's running turn to end.";
+/**
+ * Invariant 247, a-turn-end-check-never-interrupts: a queued turn-end check is about one turn. Once the agent started a
+ * newer turn it is dropped (that turn's own end is checked), and it never goes into a running turn (Paseo delivers by
+ * steering, which force-cancels a turn that doesn't settle: the developer's quick next prompt, killed by a reminder).
+ * Null: send it.
+ */
+export function turnEndDelivery(f: { turnId: string | null; latestTurn: string | null; running: boolean; startedSince?: boolean }): { cancel: string } | { defer: string } | null {
+  // A turn end Paseo reports without a turn id (some providers) still knows a newer turn by when it started.
+  if (f.startedSince || f.turnId && f.latestTurn && f.latestTurn !== f.turnId) return { cancel: TURN_END_SUPERSEDED };
+  if (f.running) return { defer: TURN_END_WAITS };
+  return null;
+}
 export type TurnEndDeps = {
   input(agentId: string, provider: string, items: readonly unknown[] | null, startedAt: number | null): Promise<Omit<TurnEndInput, "provider" | "items" | "startedAt" | "now"> | null>;
   saveReceipt(workspaceId: string, receipt: NudgeReceipt): Promise<void>;

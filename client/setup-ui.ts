@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { deviceStorage } from "../shared/settings-nav";
+import { deviceStorage, viewStatus } from "../shared/settings-nav";
 import { SETUP_CLOSED_KEY } from "../shared/setup-popup";
 
 /**
@@ -20,8 +20,15 @@ export const useSetupSession = () => useSyncExternalStore(setupSession.subscribe
 /** Tests and a fresh app session: nobody draws the popup, no done page. */
 export const resetSetupSession = () => setupSession.set({ owner: null, done: false });
 
-export const setupClosed = () => deviceStorage.get(SETUP_CLOSED_KEY) === "1";
-/** Close (X): put the popup away on this device. The server hears nothing; setup stays on its step. */
+/**
+ * This device's older Close, or undefined while it is unknown: the device document is still loading and the local cache
+ * doesn't already say closed (setup-never-shows-twice: the gate never opens the popup on an unknown).
+ */
+export const setupClosed = (): boolean | undefined => {
+  if (deviceStorage.get(SETUP_CLOSED_KEY) === "1") return true;
+  return viewStatus() === "loading" ? undefined : false;
+};
+/** Close (X) on this device too, so the popup stays away here before the host's answer comes back. */
 export const closeSetup = () => deviceStorage.set(SETUP_CLOSED_KEY, "1");
 /** Finish setup, Set up again, or setup ending: the next time setup is under way, the popup opens by itself. */
 export const reopenSetup = () => { if (deviceStorage.get(SETUP_CLOSED_KEY) === "1") deviceStorage.set(SETUP_CLOSED_KEY, ""); };

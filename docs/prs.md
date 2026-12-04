@@ -10,6 +10,13 @@
   `gt`, and caches for 10 minutes.
 - **What the setting holds.** The default, per-repository overrides, merge methods, and the review-fix command. The
   first start seeds `/fix-pr` when that command or skill exists.
+- **Review comments** (`reviewComments`, default and per repository, the first row of Shipping PRs; **Fix with**, the
+  review-fix command, follows it and hides when it is Off): **Fix and reply** (`reply`, the default and what every install did before) fixes,
+  pushes, then answers and closes the threads it addressed; **Fix only** (`fix`) pushes the fix and leaves every GitHub
+  comment and thread to people, so no repair title, hook or batch text asks for a reply (`FIX_ONLY_LINE`, invariant
+  245); **Off** (`off`) sends no review-comment repairs, and the threads still show on the PR. One workspace's hook text
+  covers every repository it touches: any Fix only repository keeps every reply out (`workspaceReviewComments`). With a
+  custom command and Fix only, a team's command can open a PR against the feature branch instead.
 - **RPCs and tools.** `follow.pr-workflow` and `follow.set-pr-workflow`; tools `pr_workflow` and `set_pr_workflow`.
 - **Where the workflow is used.** `scopes.json` carries each agent's workflow, so the hook's and the tools'
   instructions match (`describeAction` in `server/mcp.mjs`). The engine words repairs per repository
@@ -68,10 +75,30 @@ follow the mode: `scopes.json` carries `workflow.noReview`, true only when every
 No review, and the hook and the tools say "merge your own PR once CI is
 green" instead of "Merging and archiving remain the developer's actions."
 
-Set it in Settings → Following → Shipping PRs → a repository → Review, from the Needs-you reviewers row ("Let the
+Set it in Settings → Following → Shipping PRs → a repository → Review, from the Needs-you reviewers or merge row ("Let the
 agent merge in <repo>", with Undo), or with `set_pr_workflow` (`review: "team" | "none"`, a dry run first, then
 `confirm`). `pr_workflow` reads it. UI: `client/review-mode.tsx`. Invariant
 `a-no-review-repo-never-asks-for-review-or-merge`, `tests/review-mode.test.ts`.
+
+## Who merges
+
+`whoMerges(pr)` (`shared/pr-workflow.ts`) says who merges a PR, and only `developer` is ever asked:
+
+- **maintainers:** the developer's GitHub permission in the PR's repository is below WRITE (READ or TRIAGE), so
+  neither they nor their agent can merge it; a registry or upstream repository is the usual case. `Github.observe`
+  reads `repository.viewerPermission` in the query it already makes (no extra request), in both workflows, and stores
+  `snapshot.maintainersMerge`. Review mode and register_pr don't change it.
+- **agent:** `agentMerges(pr)` ([review mode](#review-mode)).
+- **developer:** everything else.
+
+`developerMerges(pr)` gates every ask: Needs you's Merge and Add reviewers, the inbox's reviewers flag, held merges
+and the "No reviewers" fragment. A merge by anyone but the developer is `quiet` (`prEndEvent`): it flags nobody, and
+still wakes "until this PR merges" snoozes and merge-triggered tasks. When every open PR in a workspace waits on maintainers, its live line says so
+(`maintainersWait`: "Waiting on <repo>'s maintainers"). The PR row reads "Waits on maintainers"; the PR
+sheet shows `maintainersLine` ("Waits on <repo>'s maintainers. Your GitHub access there can't merge it.") instead of
+Merge and the auto-merge switch, and a merge plan (`PrActions.prepare`, the agent's `merge` too) refuses with the same
+line. `pr_workflow` reports `canMerge` per repository, from its newest fully read PR (null until one is read).
+Invariant `a-pr-you-cant-merge-never-asks-you` (AGENTS.md 201), `tests/who-merges.test.ts`.
 
 ## Observing PRs
 

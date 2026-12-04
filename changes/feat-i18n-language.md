@@ -1,0 +1,2 @@
+- Follow-up has its own language setting (Same as Paseo, or a language it ships). Agents read and set it with display_settings and set_display; Settings shows it once a second language ships.
+- Sign off, Sign off & next, Later and its times now come from Follow-up's translation layer. Only English ships so far; npm run i18n:export writes the strings for translators.

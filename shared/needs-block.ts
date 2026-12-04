@@ -1,6 +1,6 @@
 import type { NeedItem } from "./attention";
 import type { Question } from "./questions";
-import { reviewersBriefPr } from "./brief";
+import { repairBriefPrs, reviewersBriefPr } from "./brief";
 
 /**
  * What one surface's Needs you block shows (the workspace panel, Home's detail pane): one "Needs you · N" frame whose
@@ -15,6 +15,9 @@ import { reviewersBriefPr } from "./brief";
  *  - the rows below drop every question, so nothing asks twice. Status invariant an-open-question-renders-once-per-surface.
  *  - Follow-up's own add-reviewers brief folds into its PR's reviewers row, which already names the suggested reviewer
  *    (needsYou), so one PR asks once and counts 1. Invariant one-reviewers-ask-per-pr.
+ *  - Follow-up's own PR-event brief ("Merge conflict to fix on #N") folds into the Send repairs row that holds that
+ *    PR's repair: Send is the move that fixes it, the brief only opens the PR. With nothing waiting to send (Auto-send
+ *    has it), the brief keeps its row. Invariant one-ask-reads-the-same-everywhere.
  *
  * The answer path is the question's own (follow.answer-question), whichever surface it is answered from, so the
  * panel, Home, the pill, the chat card and the brief all clear together.
@@ -23,10 +26,10 @@ export type AskCard =
   | { kind: "brief" }
   | { kind: "question"; questionId: string; /** This card carries the open brief's context. */ brief: boolean; expanded: boolean };
 
-export type NeedsBlock = { cards: AskCard[]; rows: NeedItem[]; count: number };
+export type NeedsBlock = { cards: AskCard[]; rows: NeedItem[]; count: number; /** The row a folded brief rides on (its Send or reviewers row): it carries the brief's context. */ foldedInto?: string };
 
 /** `items`: needsYou(w) (or the snooze-aware activeNeeds). `brief`: the agent's open brief this surface would show, or null. */
-export type BlockBrief = { questionIds: readonly string[]; kind?: string; prKey?: string; moves?: readonly { kind: string; prKey?: string | null }[] };
+export type BlockBrief = { questionIds: readonly string[]; kind?: string; prKey?: string; moves?: readonly { kind: string; prKey?: string | null }[]; source?: string; factsPr?: string | null; ask?: string };
 export function needsYouBlock(items: readonly NeedItem[], brief: BlockBrief | null, questions: readonly Pick<Question, "id" | "answer" | "closed">[] = []): NeedsBlock {
   const open = items.filter((i): i is Extract<NeedItem, { kind: "question" }> => i.kind === "question").map(i => i.questionId);
   const linked = brief ? brief.questionIds.filter((id, i, all) => open.includes(id) && all.indexOf(id) === i) : [];
@@ -34,12 +37,15 @@ export function needsYouBlock(items: readonly NeedItem[], brief: BlockBrief | nu
   // answered question never comes back as the brief's own card while the server catches up.
   const resolving = !!brief?.questionIds.length && brief.questionIds.every(id => questions.some(q => q.id === id && (q.answer || q.closed)));
   const reviewersPr = brief?.kind ? reviewersBriefPr(brief as { kind: string }) : null;
-  const folded = !!reviewersPr && items.some(i => i.kind === "reviewers" && i.prKey === reviewersPr);
+  const repairPrs = brief ? repairBriefPrs(brief) : null;
+  const into = (reviewersPr ? items.find(i => i.kind === "reviewers" && i.prKey === reviewersPr) : undefined)
+    ?? (repairPrs ? items.find(i => i.kind === "send" && !i.finish && (i.prKeys ?? []).some(repairPrs)) : undefined);
+  const folded = !!into;
   const cards: AskCard[] = brief && !linked.length && !resolving && !folded ? [{ kind: "brief" }] : [];
   const order = [...linked, ...open.filter(id => !linked.includes(id))];
   order.forEach((questionId, i) => cards.push({ kind: "question", questionId, brief: questionId === linked[0], expanded: i === 0 }));
   const rows = items.filter(i => i.kind !== "question");
-  return { cards, rows, count: cards.length + rows.length };
+  return { cards, rows, count: cards.length + rows.length, ...(into && !linked.length && !resolving ? { foldedInto: into.key } : {}) };
 }
 
 /**

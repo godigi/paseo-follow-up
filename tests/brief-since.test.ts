@@ -186,12 +186,13 @@ test("nobody-s-on-it-is-needs-you: the sidebar badge counts the raised issues fr
   const { buildHome, homeCounts } = await import("../shared/home");
   const model = buildHome({ rows: [], tracked: [], paseo: [], now: Date.now(), raised: 1 });
   assert.equal(homeCounts(model).needs, 1, "a raise alone makes Needs you 1");
-  // Home and the sidebar item both count homeCounts(useHomeModel(...)), and useHomeModel takes the worker's raised list
-  // from the home feed's store: no per-surface read that could disagree or go stale.
+  // Home and the sidebar item both count useHomeCounts (invariant 249: arrangedCounts over useHomeModel), and
+  // useHomeModel takes the worker's raised list from the home feed's store: no per-surface read that could disagree.
   const live = await readFile(new URL("../client/live.tsx", import.meta.url), "utf8");
-  assert.match(live, /const count = homeCounts\(useHomeModel\(sources\)\)\.needs;/);
+  assert.match(live, /const count = useHomeCounts\(sources\)\.needs;/);
   const data = await readFile(new URL("../client/home-data.ts", import.meta.url), "utf8");
   assert.match(data, /extras\.queue\(\)\.needs\.length/);
+  assert.match(data, /arrangedCounts\(m, arranged\)/, "useHomeCounts counts raised rows with the arrangement (arrangedCounts adds model.raised)");
   assert.match(data, /buildHome\(\{[^}]*raised[,} ]/);
   const home = await readFile(new URL("../client/home.tsx", import.meta.url), "utf8");
   assert.doesNotMatch(home, /useRaised|linearQueueRpc/, "Home reads no queue of its own for Needs you");

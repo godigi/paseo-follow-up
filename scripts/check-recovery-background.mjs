@@ -16,6 +16,7 @@ import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { createPaseoApi } from "@getpaseo/client";
 import { harness } from "./harness.mjs";
 import { harnessEnv } from "./harness-env.mjs";
+import { launchBrowser } from "./harness-browser.mjs";
 
 await harness();
 const shots = process.argv.includes("--shots") ? process.argv[process.argv.indexOf("--shots") + 1] : null;
@@ -83,7 +84,7 @@ record("after a failed batch: host-collectable too", failed.status === "idle" &&
 const noRealHost = async page => assertNoRealNames(await page.evaluate(() => `${document.title}\n${document.body.innerText}`), "the page");
 const { chromium } = createRequire(process.env.PLAYWRIGHT_CORE + "/package.json")("playwright-core");
 const profile = await mkdtemp(join(tmpdir(), "follow-recovery-bg-browser-"));
-const browser = await chromium.launch({ executablePath: process.env.CHROMIUM, headless: true });
+const browser = await launchBrowser(chromium, { executablePath: process.env.CHROMIUM, headless: true });
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, colorScheme: "light" });
   try {

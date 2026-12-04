@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { setupEntry, ONBOARDING_STEPS } from "../shared/onboarding";
+import { setupEntry } from "../shared/onboarding";
 import { ROLE_INFO } from "../shared/agent-settings";
 
 // Tom (2026-11-10): "What's this about?" read like part of the sentence around it. The feature is called Summary.
@@ -29,12 +29,12 @@ test("the Summary keeps its internal ids: role about, its RPC and tool names", a
 });
 
 test("Set up Follow-up again says where setup stands and resumes one in progress", () => {
-  assert.deepEqual(setupEntry({ status: "done", step: "helpers" }), { label: "Set up Follow-up again", hint: "Recheck GitHub and the helper agents, or change what Follow-up does on its own.", line: "Finished. Run it again any time", action: "Open setup", resume: false });
-  assert.equal(setupEntry({ status: "skipped", step: "intro" }).line, "Skipped. About two minutes");
+  assert.deepEqual(setupEntry({ status: "done", step: "setup" }), { label: "Set up Follow-up again", hint: "Recheck GitHub and your agents, or change what Follow-up does on its own and in your chats.", line: "Finished. Run it again any time", action: "Open setup", resume: false });
+  assert.equal(setupEntry({ status: "skipped", step: "intro" }).line, "Skipped. About a minute");
   assert.equal(setupEntry({ status: "idle", step: "intro" }).resume, false);
   assert.equal(setupEntry(undefined).label, "Set up Follow-up again", "loading still shows the entry");
-  const active = setupEntry({ status: "active", step: "defaults" });
-  assert.deepEqual([active.label, active.action, active.resume, active.line], ["Continue setup", "Continue", true, `In progress, step 3 of ${ONBOARDING_STEPS.length}`]);
+  const active = setupEntry({ status: "active", step: "setup" });
+  assert.deepEqual([active.label, active.action, active.resume, active.line], ["Continue setup", "Continue", true, "In progress"]);
 });
 
 test("Set up Follow-up again leads General, the first Settings category and the default; ⌘K too", async () => {

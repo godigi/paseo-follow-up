@@ -1,0 +1,1 @@
+- Every "working" spinner now turns in step, at the same angle as the others, instead of each at its own point in the turn.

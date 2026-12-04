@@ -17,7 +17,7 @@ with the evidence for the feature PRs.
 | `client/card-viewer.tsx` | `MediaViewer`: an image large inside Paseo; a pair side by side from 900 px, else one Before/After switch and press-and-hold to flip. |
 | `client/shown-cards.tsx` | `ShownCard` (head, fold, freshness, ⋯ menu), `useShownCards` (pointed vs. the rest, stable order), `CardLinkRow` (a question's "below" row), `CardScreen` (Open large: the `follow-up-card` screen, the question's answers docked) and `SpecCardChip`. |
 
-**Off switch.** Settings → Agents → Questions → Agent cards (Display `enable_cards`, default on).
+**Off switch.** Settings → Chats & display → In your chats → Agent cards (Display `enable_cards`, default on).
 Off: `show_card` is never offered to or callable by an agent and the workspace text says nothing about it, and the view
 draws no card, no link to one and no spec card. Saved cards stay in `cards.json` and show again when it's on
 ([settings.md](settings.md)).
@@ -67,8 +67,13 @@ update unless kept; else "Updated 25 m ago". Never a ticking clock.
   the view opens, then stable: an update never moves a card under the developer's eye.
 - Each card folds on its own, per device (`panel.card.<id>`); a folded card is its title and `cardSummary`, within
   `foldedBudget` (76 px, 96 on a phone). A card not updated for 7 days starts folded with its date, unless kept.
-- ⋯: Open large (the card as its own screen; full screen on a phone), Keep, Remove (confirmed in place, then a toast
-  with Undo). They go through `runCardAction` (`client/row-actions.ts`), like a row's.
+- ⋯: Open large (the card as its own screen; full screen on a phone), Keep, Remove (gone on the click, no confirm step,
+  then a toast with Undo for 10 s). They go through `runCardAction` (`client/row-actions.ts`), like a row's. Remove is
+  instant (`every-remove-is-instant`, invariant 202): the card goes into `client/pending-removals.ts` before the
+  request, every surface's workspace drops it from `shownCards` (`withPendingRemovals`, `shared/optimistic-removals.ts`),
+  and it stays hidden until the server's copy no longer lists it; a refusal brings it back with the reason. Undo is
+  instant too: the card is back in the place it stood on the click (`restoreNow` with its summary and index), and goes
+  again with a note if the server refuses.
 - A ? beside the ⋯ (the section hint, `client/hint.tsx`, the same 28 px box as the ⋯) says who made it and how to take
   it away (`cardHint`, `shared/card-view.ts`): "The agent made this to show you its work. If you don't need it, remove
   it from the ⋯ menu." Another agent's card names it instead of "The agent". Hover or focus on

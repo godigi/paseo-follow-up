@@ -13,7 +13,7 @@ import { skipToken, useMutation, useQuery, useQueryClient } from "@tanstack/reac
 import { followSettingsRpc, projectSettingsRpc, setFollowSettingsRpc, setProjectTrackingRpc } from "../shared/contracts";
 import { DEFAULT_MAX_AUTO_SENDS, MAX_AUTO_SENDS_RANGE } from "../shared/send-decision";
 import { Switch, bottomInset, errorText, space, text, type Theme } from "./kit";
-import { AgentFeatureRows, DisplaySections, PermissionsSection } from "./display";
+import { DisplaySections, LanguageSection, PermissionsSection } from "./display";
 import { ReviewerSettings, reviewerSettingsKey } from "./reviewers";
 import { AgentSettings, OutsideRunsSettings, OwnerQuestionLine, WaitSettings, agentSettingsKey } from "./agents";
 import { ShippingSettings } from "./shipping";
@@ -45,7 +45,7 @@ function QuestionSettings({ theme }: Pick<PluginSurfaceProps, "theme">) {
   const c = theme.colors;
   const settings = useSettings(questionPreferences);
   const toast = useToast();
-  const info = "Agents ask decisions they can't make themselves in Follow-up, with lettered options and a recommendation. The mode tells the agent what to do until you answer, and applies to questions asked from now on. Big questions, ones that would reach outside this computer or that most of the work depends on, always wait. Below: what agents may add to Follow-up. Off, they aren't told about it.";
+  const info = "Agents ask decisions they can't make themselves in Follow-up, with lettered options and a recommendation. The mode tells the agent what to do until you answer, and applies to questions asked from now on. Big questions, ones that would reach outside this computer or that most of the work depends on, always wait.";
   return <SettingsSection title="Questions" info={info}>
     {settings.status === "loading" && <ActivityIndicator accessibilityLabel="Loading question settings" color={c.foregroundMuted} style={{ alignSelf: "flex-start", marginVertical: 8 }} />}
     {(settings.status === "error" || settings.status === "invalid") && <SettingsCard>
@@ -59,7 +59,6 @@ function QuestionSettings({ theme }: Pick<PluginSurfaceProps, "theme">) {
       <OwnerQuestionLine theme={theme} />
     </SettingsCard>}
     {settings.status === "ready" && settings.saveError && <Text accessibilityRole="alert" style={{ color: c.statusDanger }}>{settings.saveError}</Text>}
-    <AgentFeatureRows theme={theme} />
   </SettingsSection>;
 }
 
@@ -220,6 +219,7 @@ function GeneralCategory({ theme, compact, setup, openReport }: { theme: Theme; 
     {setup && <SettingsSection title="Setup">
       <SettingsCard><SettingsAction label={setup.entry.label} hint={setup.entry.hint} actionLabel={setup.entry.action} onPress={setup.open} /></SettingsCard>
     </SettingsSection>}
+    <LanguageSection theme={theme} />
     <UpdatesSections theme={theme} compact={compact} />
     {/* Report an issue (docs/report-issue.md): findable where people look for it, next to the version and release notes. */}
     {openReport && <SettingsSection title="Help">

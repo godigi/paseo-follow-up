@@ -1,3 +1,6 @@
+import { QUEUED_FOR_YOU, sendToast } from "../shared/plain-words";
+import { completionCheck } from "../shared/model";
+import { displayValues } from "./display";
 import { useEffect, useMemo, useRef } from "react";
 import { usePaseo, useRpc } from "@getpaseo/plugin/client";
 import { copyText, useToast } from "@getpaseo/plugin/client/ui";
@@ -11,7 +14,10 @@ import { aboutKey } from "./about";
 import { openRename } from "./rename";
 import { openReportSheet } from "./report-issue";
 import { bindToast, pushToast, runAction } from "./toast-store";
+import { confirmRemoval, dropRemoval, hideNow, restoreNow } from "./pending-removals";
+import { cardRemoval, type ShownCard } from "../shared/optimistic-removals";
 import type { HomeSources } from "./home-data";
+import { textNow } from "./i18n";
 
 /** What the surface showing the menu does for the moves that leave the list (open, answer, ask). */
 export type RowMenuHost = {
@@ -59,7 +65,7 @@ export function useRowMenu(host: RowMenuHost) {
       const wsSnooze = wsOnly && w!.snooze && workspaceSnoozed(w!, needs, Date.now()) ? w!.snooze : null;
       const workspaceLater = wsOnly ? { snoozedUntil: wsSnooze ? wakeLabel({ until: wsSnooze.until, at: wsSnooze.at }, Date.now()) || null : null } : null;
       const listed = s.workspaceId ? paseo.get(s.workspaceId) : undefined;
-      return rowMenu({ s, workspaceLater, flagged: !!row?.needs, snoozedUntil: row?.needs && row.snooze ? wakeLabel(row.snooze, Date.now()) || null : null, w, needs, branch: listed?.branch ?? null, canAsk: !!prefillAsk && overseerOn,
+      return rowMenu({ t: textNow(), summaries: displayValues()?.enable_summaries !== false, s, workspaceLater, flagged: !!row?.needs, snoozedUntil: row?.needs && row.snooze ? wakeLabel(row.snooze, Date.now()) || null : null, w, needs, branch: listed?.branch ?? null, canAsk: !!prefillAsk && overseerOn,
         archive: deps().archiveWorkspace ? listed?.archive ?? null : null, settings: !!deps().host.openSettings, ...(deps().setPinned && listed && "pinnedAt" in listed ? { pinnedAt: listed.pinnedAt ?? null } : {}) });
     };
     const pick = (s: Workstream, item: RowMenuItem): Promise<boolean> => {
@@ -70,35 +76,37 @@ export function useRowMenu(host: RowMenuHost) {
       const arg = item.arg ?? "";
       switch (item.action) {
         // Later and Sign off: the Undo bar already says it and offers Undo; no toast on top.
-        case "later": return runAction({ label: "Later", run: () => inbox.snooze([s.agentId!], snoozeUntil(arg as LaterChoice, new Date())), success: null }, `later:${s.key}`);
+        case "later": return runAction({ label: textNow()("moves.later"), run: () => inbox.snooze([s.agentId!], snoozeUntil(arg as LaterChoice, new Date())), success: null }, `later:${s.key}`);
         case "bring_back": return runAction({ label: "Bring back now", run: () => inbox.unsnooze([s.agentId!]), success: "Back in Needs you" }, `bring_back:${s.key}`);
         // Workspace Later: the same Undo bar as an agent's Later; Undo puts back whatever workspace snooze this replaced.
         case "later_ws": {
           const prev = w0(workspaceId)?.snooze ?? null;
           const until = snoozeUntil(arg as LaterChoice, new Date());
-          return runAction({ label: "Later", run: async () => {
+          return runAction({ label: textNow()("moves.later"), run: async () => {
             await control({ workspaceId, snooze: { until } }); after();
             inbox.noteLater(s.title, until, async () => { await control({ workspaceId, snooze: prev && Date.parse(prev.until) > Date.now() || prev?.until === "next-event" ? { until: prev.until } : null }); after(); }, s.key);
           }, success: null }, `later_ws:${workspaceId}`);
         }
         case "bring_back_ws": return runAction({ label: "Bring back now", run: async () => { await control({ workspaceId, snooze: null }); after(); }, success: "Back in Needs you" }, `bring_back_ws:${workspaceId}`);
-        case "sign_off": return runAction({ label: "Sign off", run: () => inbox.signOff([s.agentId!]), success: null }, `sign_off:${s.key}`);
+        case "sign_off": return runAction({ label: textNow()("moves.signOff"), run: () => inbox.signOff([s.agentId!]), success: null }, `sign_off:${s.key}`);
         case "answer": return runAction({ label: "Answer", run: async () => openQuestion(s, arg), success: null });
         case "send_repairs": return runAction({ label: "Send repairs", run: async () => { const r = await send({ workspaceId, batchId: arg }); after(); return r; },
           success: r => {
-            const b = r.batches.find(x => x.id === arg);
-            if (!b || ["sent", "sending", "completed"].includes(b.state)) return "Sent to the main agent";
-            if (b.state === "pending") return "Queued. It goes out when the agent is free.";
-            if (b.state === "uncertain") return "Delivery wasn't confirmed. Check the agent before retrying.";
-            throw new Error(b.result || "The repairs couldn't be sent.");
+            const said = sendToast(r.batches.find(x => x.id === arg));
+            if (said.variant === "error") throw new Error(said.text);
+            return said.text;
           } }, `send:${workspaceId}`);
-        case "retry_batch": return runAction({ label: "Retry message", run: async () => { await control({ workspaceId, retryBatchId: arg }); after(); }, success: "Queued to send again" }, `retry:${workspaceId}`);
+        case "retry_batch": return runAction({ label: "Retry message", run: async () => { const w = await control({ workspaceId, retryBatchId: arg }); after(); return w; },
+          // Ask again sends the new Done check in the same click (controlAndSend); a stuck check's retry only queues it.
+          success: w => { const old = w.batches.find(b => b.id === arg); return old?.movedOn?.reason === "Asked again." ? "Asked an agent to check" : old && completionCheck(old) ? QUEUED_FOR_YOU : "Queued to send again"; } }, `retry:${workspaceId}`);
         case "clear_hold": return runAction({ label: "Resume follow-up", run: async () => { await control({ workspaceId, clearHold: true }); after(); }, success: "Follow-up resumed" }, `hold:${workspaceId}`);
         case "open_chat": return runAction({ label: "Open", run: async () => openFull(s), success: null });
         case "settings": return runAction({ label: "Follow-up settings", run: async () => deps().host.openSettings?.(), success: null });
         case "ask_overseer": return runAction({ label: "Ask the Overseer", run: async () => prefillAsk?.(`About ${s.title}: `), success: null });
         case "pin": return runAction({ label: "Pin to top", run: async () => { await deps().setPinned!(workspaceId, true); }, success: `Pinned ${s.title}`, failure: `Couldn't pin ${s.title}` }, `pin:${workspaceId}`);
         case "unpin": return runAction({ label: "Unpin", run: async () => { await deps().setPinned!(workspaceId, false); }, success: `Unpinned ${s.title}`, failure: `Couldn't unpin ${s.title}` }, `pin:${workspaceId}`);
+        case "copy_name": return runAction({ label: "Copy workspace name", run: () => copyText(arg), success: "Workspace name copied", failure: "Couldn't copy here" });
+        case "copy_id": return runAction({ label: "Copy workspace ID", run: () => copyText(arg), success: "Workspace ID copied", failure: "Couldn't copy here" });
         case "copy_branch": return runAction({ label: "Copy branch", run: () => copyText(arg), success: "Branch name copied", failure: "Couldn't copy here" });
         case "rewrite_summary": return runAction({ label: "Rewrite summary", run: async () => cache.setQueryData(aboutKey(workspaceId), await about({ workspaceId, open: true, refresh: true })), success: "Summary rewritten" }, `about:${workspaceId}`);
         case "report": return runAction({ label: "Report an issue", run: async () => openReportSheet({ kind: "bug", workspaceId, about: workspaceId, aboutTitle: s.title }), success: null });
@@ -128,11 +136,15 @@ export type CardMenuTarget = {
   workspaceId: string; id: string; title: string; keep: boolean;
   act: (id: string, action: "remove" | "undo" | "keep" | "unkeep") => Promise<{ message: string }>;
   openLarge: () => void;
+  /** The workspace's cards as drawn: Undo puts this one back where it stood. */
+  shown?: readonly ShownCard[];
 };
 
 /**
  * A shown card's ⋯ menu: the same runAction as a row's (the menu is closed; a double tap runs once; a failure is a
- * toast with Retry). Remove has already been confirmed in place by RowMenu; its toast carries Undo for 10 s.
+ * toast with Retry). Remove acts on the pick, with no confirm step: the card is gone at once and its toast carries Undo
+ * for 10 s (every-remove-is-instant). Undo is instant too: the card is back in its place on the click, and goes again
+ * with a note if the server refuses.
  */
 export function runCardAction(item: Pick<RowMenuItem, "action">, c: CardMenuTarget): Promise<boolean> {
   const key = `card:${c.workspaceId}:${c.id}`;
@@ -140,8 +152,18 @@ export function runCardAction(item: Pick<RowMenuItem, "action">, c: CardMenuTarg
     case "card_open": return runAction({ label: "Open large", run: async () => c.openLarge(), success: null });
     case "card_keep": return runAction({ label: c.keep ? "Let it fold when old" : "Keep", run: () => c.act(c.id, c.keep ? "unkeep" : "keep"), success: r => r.message,
       failure: c.keep ? "Couldn't let it fold" : "Couldn't keep it" }, key);
-    case "card_remove": return runAction({ label: "Remove", run: () => c.act(c.id, "remove"), success: null, failure: `Couldn't remove ${c.title}`,
-      onSuccess: () => pushToast("info", `Removed ${c.title}`, [{ label: "Undo", onPress: () => void runAction({ label: "Undo", run: () => c.act(c.id, "undo"), success: null, failure: `Couldn't bring back ${c.title}` }, key) }], { durationMs: 10_000 }) }, key);
+    // every-remove-is-instant: the card is gone on the click (hideNow, before the request; Retry hides it again); a
+    // refusal brings it back with the reason, and one already gone elsewhere stays gone with nothing to say.
+    case "card_remove": {
+      const what = cardRemoval(c.id);
+      const index = c.shown?.findIndex(x => x.id === c.id) ?? -1;
+      const restore = index >= 0 ? { card: c.shown![index], index } : {};
+      const undo = () => void runAction({ label: "Undo", run: () => { restoreNow(c.workspaceId, what, restore); return c.act(c.id, "undo"); }, success: null, failure: `Couldn't bring back ${c.title}`,
+        onError: () => dropRemoval(c.workspaceId, what), onSuccess: () => confirmRemoval(c.workspaceId, what) }, key);
+      return runAction({ label: "Remove", run: () => { hideNow(c.workspaceId, what); return c.act(c.id, "remove"); }, success: null, failure: `Couldn't remove ${c.title}`,
+        onError: () => dropRemoval(c.workspaceId, what), reconcile: () => confirmRemoval(c.workspaceId, what),
+        onSuccess: () => { confirmRemoval(c.workspaceId, what); pushToast("info", `Removed ${c.title}`, [{ label: "Undo", onPress: undo }], { durationMs: 10_000 }); } }, key);
+    }
     default: return Promise.resolve(false);
   }
 }

@@ -48,7 +48,7 @@ export async function turnStarted(store: Store, agent: { id: string; workspaceId
  * A turn ended: record the history its tail shows, and a developer's Stop or a failed turn on the main agent holds (or
  * marks the conversation gone). `items` is the bounded tail read outside the state lock; null when it couldn't be read.
  */
-export async function turnEnded(store: Store, agentId: string, outcome: TurnOutcome, turnId: string | null, items: unknown[] | null, o: { interruption: { turnId: string | null; at: string; kind: string } | null; guarded: boolean; newerTurn?: boolean; compaction?: boolean }): Promise<string | null> {
+export async function turnEnded(store: Store, agentId: string, outcome: TurnOutcome, turnId: string | null, items: unknown[] | null, o: { interruption: { turnId: string | null; at: string; kind: string } | null; guarded: boolean; newerTurn?: boolean; compaction?: boolean; ourSend?: boolean }): Promise<string | null> {
   const w = agentTrackedWorkspace(await store.snapshot(), agentId);
   if (!w) return null;
   if (items) await store.mutateWorkspace(w.id, current => {
@@ -66,7 +66,7 @@ export async function turnEnded(store: Store, agentId: string, outcome: TurnOutc
       if (!tracksAgent(current, agentId) || current.mainAgentId !== agentId) return;
       // The provider lost the conversation: every later send fails the same way, so stop sending instead of holding.
       if (outcome.kind === "failed" && conversationGone(outcome.error.message)) { current.goneAgent = { agentId, at: interruption.at, reason: outcome.error.message }; current.completion = null; current.declaration = null; return; }
-      holdOnTurnEnd(current, { agentId, turnId: interruption.turnId, at: interruption.at, outcome, prompt, newerTurn: !!o.newerTurn, compaction: !!o.compaction });
+      holdOnTurnEnd(current, { agentId, turnId: interruption.turnId, at: interruption.at, outcome, prompt, newerTurn: !!o.newerTurn, compaction: !!o.compaction, ourSend: !!o.ourSend });
     });
   }
   return w.id;

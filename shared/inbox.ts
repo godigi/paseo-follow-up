@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { briefAsks, briefSchema, BRIEF_KINDS, BRIEF_SOURCES, BRIEF_STATES, reviewersBriefPr, reviewersBriefWithdrawn } from "./brief";
 export { reviewersBriefPr, reviewersBriefWithdrawn };
-import { agentMerges, agentMergesKey } from "./pr-workflow";
+import { agentMergesKey, developerMerges } from "./pr-workflow";
 
 /**
  * The "Needs you" inbox: one flag per root agent that only the developer clears, by signing it off or
@@ -135,10 +135,12 @@ export type InboxEvent =
   /** An open, non-draft PR with nobody asked to review it: the developer's job (it never waits on open threads). */
   | { type: "reviewers"; dedupeKey: string; detail: string; prKey: string; url: string | null; names: string[] }
   /** A registered PR left OPEN. `merged`: it merged (else it closed unmerged). `quiet`: the agent merged it itself
-   * (register_pr agentMerges), so it wakes a "until this PR merges" snooze but flags nobody. Older events: neither. */
+   * (register_pr agentMerges) or its repository's maintainers did, so it wakes a "until this PR merges" snooze but flags nobody. Older events: neither. */
   | { type: "pr_closed"; dedupeKey: string; detail: string; prKey: string; merged?: boolean; quiet?: boolean; title?: string }
   /** The outside facts (FACT_REASONS) that still hold for this agent's PRs: a flag whose fact ended is withdrawn. */
   | { type: "facts_live"; live: Reason[] }
+  /** The agent's open ask whose linked PRs all ended (shared/brief.ts askExpired): its finish stops asking. */
+  | { type: "ask_ended"; briefId: string }
   /** `dismissed`: the developer's Dismiss, a sign-off that also remembers the brief's ask so it isn't flagged again. */
   | { type: "sign_off"; seq?: number; muteTurn?: boolean; dismissed?: boolean }
   | { type: "undo" }
@@ -388,6 +390,15 @@ export function reduce(prev: Entry, event: InboxEvent, now: string): Entry {
         e.needs = withoutReasons(e.needs, dead); if (!e.needs) e.snooze = null;
       }
       break;
+    case "ask_ended": {
+      const brief = e.brief;
+      if (brief?.state !== "open" || brief.id !== event.briefId || brief.questionIds.length || !brief.flagged || !e.needs) break;
+      const reasons = e.needs.reasons.filter(r => r.reason !== "finished" || r.at !== brief.at);
+      if (reasons.length === e.needs.reasons.length) break;
+      e.needs = reasons.length ? { ...e.needs, reasons } : null;
+      if (!e.needs) e.snooze = null;
+      break;
+    }
     case "pr_closed": // #10, and a "until this PR merges" snooze wakes here.
       if (!seen(e, event.dedupeKey)) {
         if (e.snooze?.until === `pr:${event.prKey}`) e.snooze = null;
@@ -606,10 +617,28 @@ export const inboxRowSchema = z.object({
     /** An add-reviewers brief's PR, so the client withdraws it with the PR's reviewers flag (`withoutWithdrawnAsks`). */ prKey: z.string().optional() }).nullable().optional(),
   /** When the agent's current turn started, if the worker saw it start (status invariant running-is-not-stale). */
   turnStartedAt: z.string().nullable().optional(),
+  /** Its live subagents by Paseo's parentAgentId, any depth (invariant 221); absent means none. follow.agent-tree lists them. */
+  subagents: z.number().int().positive().optional(),
   /** Paseo 0.16: the agent's live background work (shells, tasks); absent means none or a 0.15 host. */
   backgroundWork: z.number().int().positive().optional(),
 });
 export type InboxRow = z.infer<typeof inboxRowSchema>;
+
+/**
+ * A quiet finish (one-ask-reads-the-same-everywhere): a flag that is only "finished" with no ask stated, from an agent
+ * that doesn't speak for its workspace: a child started from another workspace (`delegatedFrom`; its parent reports
+ * for it) or a contributor (a root agent beside the workspace's main agent; the workspace's row reports for it). No
+ * surface draws it as a Needs-you row or counts it; the Agents section shows the agent idle. An ask, an error, a pause
+ * or a permission keeps the agent's own row.
+ */
+export function quietFinish(row: Pick<InboxRow, "agentId" | "needs" | "brief" | "delegatedFrom">, mainAgentId: string | null | undefined): boolean {
+  if (!row.needs?.reasons.length || row.needs.reasons.some(r => r.reason !== "finished")) return false;
+  if (row.brief && row.brief.state === "open" && briefAsks(row.brief, row)) return false;
+  return !!row.delegatedFrom || (!!mainAgentId && row.agentId !== mainAgentId);
+}
+
+/** An inbox row's agent is at work (invariant 240): the one rule Home's running count and the view's "N working" read. */
+export const agentRunning = (row: Pick<InboxRow, "status">): boolean => row.status === "running" || row.status === "initializing";
 
 export type Section = "needs" | "later" | "running" | "signed";
 export function sectionOf(row: InboxRow, now: number): Section | null {
@@ -669,22 +698,45 @@ export function nextAfter(rows: InboxRow[], currentAgentId: string | null, now: 
   return sectionRows(rows, "needs", now).find(r => r.agentId !== currentAgentId && flagFate(r, now, !!r.workspaceId && archived.has(r.workspaceId)) === "show") ?? null;
 }
 
-/** Title for a row: "Workspace › Agent" only when the workspace has more than one root agent. */
+/**
+ * Title for a row: "Workspace › Agent" only when the workspace has more than one root agent, and only when the agent's
+ * name says something the workspace's doesn't ("Retry failed card payments › Retry failed card payments" said it twice).
+ */
 export function rowTitle(row: Pick<InboxRow, "title" | "workspaceTitle" | "multiRoot">): { primary: string; agent: string | null } {
-  if (row.multiRoot && row.workspaceTitle) return { primary: row.workspaceTitle, agent: row.title };
+  const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+  if (row.multiRoot && row.workspaceTitle) return { primary: row.workspaceTitle, agent: same(row.title, row.workspaceTitle) ? null : row.title };
   return { primary: row.workspaceTitle || row.title, agent: null };
 }
 
 /**
  * The inbox event for a registered PR that left OPEN, or null while it is open (or unread). One place for the rule, so
  * the worker (server/inbox.ts followUpEvents) and the status invariants agree: a merge is `merged`, and a merge the
- * agent made itself (register_pr agentMerges, or any merge in a No review repository: `agentMerges`) is `quiet`.
+ * agent made itself (register_pr agentMerges, or any merge in a No review repository: `agentMerges`) or the repository's
+ * maintainers made (the developer can't merge there: `whoMerges`) is `quiet`.
  */
-export function prEndEvent(pr: { key: string; repo: string; number: number; agentMerges?: boolean; snapshot: { state: string; complete: boolean; title?: string } | null }): Extract<InboxEvent, { type: "pr_closed" }> | null {
+export function prEndEvent(pr: { key: string; repo: string; number: number; agentMerges?: boolean; snapshot: { state: string; complete: boolean; title?: string; maintainersMerge?: boolean } | null }): Extract<InboxEvent, { type: "pr_closed" }> | null {
   const s = pr.snapshot;
   if (!s?.complete || (s.state !== "MERGED" && s.state !== "CLOSED")) return null;
   const merged = s.state === "MERGED";
-  return { type: "pr_closed", dedupeKey: `${pr.key}:${s.state}`, detail: `#${pr.number} ${merged ? "merged" : "closed"}`, prKey: pr.key, merged, ...(s.title ? { title: s.title } : {}), ...(merged && agentMerges(pr) ? { quiet: true } : {}) };
+  return { type: "pr_closed", dedupeKey: `${pr.key}:${s.state}`, detail: `#${pr.number} ${merged ? "merged" : "closed"}`, prKey: pr.key, merged, ...(s.title ? { title: s.title } : {}), ...(merged && !developerMerges(pr) ? { quiet: true } : {}) };
+}
+
+/**
+ * The PRs known merged or closed: every tracked copy of the PR read it ended (an unread copy keeps it open). Each maps
+ * to GitHub's newest close time any copy read (`closedAt`), -Infinity when none has one.
+ */
+export function endedPrs(workspaces: readonly { enable_tracking: boolean; archived: boolean; prs: readonly (Parameters<typeof prEndEvent>[0] & { error: string | null; snapshot: { closedAt?: string | null } | null })[] }[]): Map<string, number> {
+  const ended = new Map<string, number>();
+  const unknownOrOpen = new Set<string>();
+  for (const w of workspaces) {
+    if (!w.enable_tracking || w.archived) continue;
+    for (const pr of w.prs) {
+      if (pr.error || !prEndEvent(pr)) { unknownOrOpen.add(pr.key); continue; }
+      ended.set(pr.key, Math.max(ended.get(pr.key) ?? -Infinity, Date.parse(pr.snapshot?.closedAt ?? "") || -Infinity));
+    }
+  }
+  for (const key of unknownOrOpen) ended.delete(key);
+  return ended;
 }
 
 /**
@@ -697,3 +749,9 @@ export function sameAsk(a: string, b: string): boolean {
 }
 /** What needs_you tells an agent whose restated ask the developer had dismissed. */
 export const DISMISSED_ASK_NOTE = "The developer dismissed this ask: it no longer needs them, so it wasn't flagged again and nothing was sent. Don't raise it again; if something really changed, say what changed in a new ask.";
+
+/** The most subagents follow.agent-tree lists for one agent (the rest are counted, not listed). */
+export const AGENT_TREE_MAX = 200;
+/** One subagent under a root agent (follow.agent-tree): its parent, its depth under the root (1 = a child) and its state. */
+export const agentTreeNodeSchema = z.object({ agentId: z.string(), parentAgentId: z.string(), depth: z.number().int().positive(), title: z.string().nullable(), status: z.string(), workspaceId: z.string().nullable(), lastActivityAt: z.string().nullable() });
+export type AgentTreeNode = z.infer<typeof agentTreeNodeSchema>;

@@ -51,7 +51,7 @@ export type RankSources = {
   /** DMs and mentions since `since` (ms). */
   slack(since: number): Promise<RankMessage[]>;
   /** Today's meetings (`days` from the start of today), when a calendar source is on. */
-  calendar?(day: { start: string; end: string; timeZone: string }): Promise<RankEvent[]>;
+  calendar?(day: { start: string; end: string; timeZone: string }): Promise<(RankEvent & { end?: string | null; guests?: number | null })[]>;
   /** What the Ask sources that are on found this morning (stored by the morning's asks; the ranker never asks). */
   asks?(): Promise<RankAsked[]>;
   /** Compass's live notes (server/compass.ts): stored by its reads; the ranker never reads a source for them. */
@@ -238,15 +238,20 @@ export const rankerStateSchema = z.object({
   /** Each failed source's one-line error from the last run (Settings → Morning brief shows it under the source). */
   errors: z.record(z.string(), z.string()).default({}),
   planning: z.object({ url: z.string(), at: z.string(), value: z.object({ title: z.string().nullable(), url: z.string().nullable(), items: z.array(z.object({ level: z.string(), title: z.string(), keys: z.array(z.string()) })) }) }).nullable(),
+  /**
+   * The calendar this run read, kept for the daily brief's day line (the-brief-has-one-timer: the brief never reads a
+   * calendar of its own). `day` is the developer's date it was read on; another day's events aren't today's.
+   */
+  calendar: z.object({ day: z.string(), at: z.string(), events: z.array(z.object({ title: z.string(), start: z.string().nullable(), end: z.string().nullable().optional(), url: z.string().nullable(), guests: z.number().nullable().optional() })) }).nullable().default(null),
 });
 export type RankerState = z.infer<typeof rankerStateSchema>;
-const EMPTY: RankerState = { version: 1, lastHash: null, lastRunAt: null, lastModelAt: null, day: null, runsToday: 0, health: {}, notStarted: [], last: null, slackSince: null, errors: {}, planning: null, prev: {}, model: null };
+const EMPTY: RankerState = { version: 1, lastHash: null, lastRunAt: null, lastModelAt: null, day: null, runsToday: 0, health: {}, notStarted: [], last: null, slackSince: null, errors: {}, planning: null, prev: {}, model: null, calendar: null };
 
 export type RankTrigger = "schedule" | "manual" | "overseer";
 export type RankResult = {
   ok: boolean; trigger: RankTrigger; dryRun: boolean;
   /** Why the model wasn't called: nothing changed, the daily cap, memory, a run already going, off. */
-  skipped: "same" | "cap" | "tight" | "busy" | "off" | "sources" | null;
+  skipped: "same" | "cap" | "tight" | "busy" | "off" | "sources" | "ceiling" | null;
   priorities: (Priority & { title: string })[]; notStarted: NotStarted[]; health: Partial<Record<RankSource, SourceHealth>>; healthLine: string;
   costUsd: number | null; durationMs: number; error: string | null; dropped: string[];
 };
@@ -300,6 +305,11 @@ export class Ranker {
     await mkdir(this.d.directory, { recursive: true, mode: 0o700 });
     await atomic(this.path, { ...s, planning: { url, at: new Date(this.now()).toISOString(), value } });
     return value;
+  }
+  /** Today's meetings as the last run read them (the daily brief's day line); null: no calendar read today. */
+  async calendarToday(now = this.now()): Promise<{ at: string; events: NonNullable<RankerState["calendar"]>["events"] } | null> {
+    const c = (await this.state()).calendar;
+    return c && c.day === zoned(now, (await this.clock()).timeZone).day ? { at: c.at, events: c.events } : null;
   }
   async state(): Promise<RankerState> { try { return rankerStateSchema.parse(JSON.parse(await readFile(this.path, "utf8"))); } catch { return { ...EMPTY }; } }
 
@@ -368,7 +378,7 @@ export class Ranker {
       read("linear", () => this.d.sources.linear(), []),
       read("slack", () => this.d.sources.slack(chatSince), []),
       read("github", () => this.d.sources.github(), []),
-      this.d.sources.calendar ? read("calendar", () => this.d.sources.calendar!(calendarDay), [] as RankEvent[]) : Promise.resolve([] as RankEvent[]),
+      this.d.sources.calendar ? read("calendar", () => this.d.sources.calendar!(calendarDay), [] as RankEvent[]) : Promise.resolve([] as (RankEvent & { end?: string | null })[]),
       this.d.sources.mail ? read("mail", () => this.d.sources.mail!(chatSince, started), [] as RankMessage[]) : Promise.resolve([] as RankMessage[]),
     ]);
     const url = await this.d.planningUrl?.().catch(() => null) ?? null;
@@ -380,11 +390,16 @@ export class Ranker {
       if (planning) planCache = { url, at: new Date(started).toISOString(), value: planning };
       else if (s.planning?.url === url) planning = s.planning.value; // keep yesterday's plan over none
     }
-    const inputs: RankInputs = { workstreams: rows.map(rankWorkstream), linear, slack, github, planning, ...(calendar.length ? { calendar } : {}), ...(mail.length ? { mail } : {}), ...(asks.length ? { asks } : {}), ...(compass.length ? { compass } : {}), ...(windows.chatHours !== 48 ? { chatHours: windows.chatHours } : {}) };
+    // The day line keeps each meeting's end; the ranking reads what it always read, so its input hash doesn't move.
+    const withEnds = calendar as (RankEvent & { end?: string | null })[];
+    const rankCalendar: RankEvent[] = withEnds.map(({ end: _end, ...e }) => e);
+    const todayKey = today.day;
+    const calendarKept: RankerState["calendar"] = health.calendar === "ok" ? { day: todayKey, at: new Date(started).toISOString(), events: withEnds } : s.calendar?.day === todayKey ? s.calendar : null;
+    const inputs: RankInputs = { workstreams: rows.map(rankWorkstream), linear, slack, github, planning, ...(rankCalendar.length ? { calendar: rankCalendar } : {}), ...(mail.length ? { mail } : {}), ...(asks.length ? { asks } : {}), ...(compass.length ? { compass } : {}), ...(windows.chatHours !== 48 ? { chatHours: windows.chatHours } : {}) };
     const hash = rankKey(inputs, role);
     const inputsMs = this.now() - started;
     const last = (l: Partial<NonNullable<RankerState["last"]>> & { ok: boolean }): NonNullable<RankerState["last"]> => ({ trigger, costUsd: null, durationMs: this.now() - started, skipped: null, error: null, provider: role.provider, inputTokens: null, outputTokens: null, top: null, retried: false, timing: null, ...l });
-    const save = async (patch: Partial<RankerState>) => dryRun ? undefined : (await mkdir(this.d.directory, { recursive: true, mode: 0o700 }), atomic(this.path, { ...s, day, runsToday, health, planning: planCache, slackSince, errors, lastRunAt: new Date(started).toISOString(), ...patch }));
+    const save = async (patch: Partial<RankerState>) => dryRun ? undefined : (await mkdir(this.d.directory, { recursive: true, mode: 0o700 }), atomic(this.path, { ...s, day, runsToday, health, planning: planCache, calendar: calendarKept, slackSince, errors, lastRunAt: new Date(started).toISOString(), ...patch }));
 
     // Nothing from outside could be read (no logins, mcpproxy down, an isolated test daemon): a ranking would have
     // nothing to go on, so don't spend a model call. The next tick tries again at the cadence.
@@ -411,7 +426,8 @@ export class Ranker {
     const modelStart = this.now();
     // Claude follows the rules as written; other models get the reason rule restated at the end.
     const system = role.provider === "claude" ? RANK_SYSTEM : RANK_SYSTEM + RANK_STRICT;
-    let r = await this.d.jobs.run({ name: "rank", outside: true, prompt, system, schema: rankReplySchema, provider: role.provider, model: role.model ?? undefined, thinking: role.thinking, maxPromptChars, maxOutputChars: 40_000, timeoutMs: 240_000 });
+    const usageTrigger = trigger === "schedule" ? "schedule" as const : trigger === "manual" ? "developer" as const : "agent" as const;
+    let r = await this.d.jobs.run({ name: "rank", trigger: usageTrigger, outside: true, prompt, system, schema: rankReplySchema, provider: role.provider, model: role.model ?? undefined, thinking: role.thinking, maxPromptChars, maxOutputChars: 40_000, timeoutMs: 240_000 });
     const add = (a: number | null | undefined, b: number | null | undefined) => a == null && b == null ? null : (a ?? 0) + (b ?? 0);
     let cost = r.costUsd, inTok = r.inputTokens ?? null, outTok = r.outputTokens ?? null, retried = false;
     // Reasons missing (Codex at low effort left most empty): one small follow-up for just those workspaces, with only
@@ -420,7 +436,7 @@ export class Ranker {
     const missing = r.ok ? emptyReasons(r.value, inputs) : [];
     if (r.ok && missing.length) {
       retried = true;
-      const again = await this.d.jobs.run({ name: "rank-reasons", outside: true, prompt: rankPrompt(reasonInputs(inputs, missing), day, maxPromptChars, [], clock.timeZone), system: role.provider === "claude" ? REASON_SYSTEM : REASON_SYSTEM + RANK_STRICT.replace('"priorities"', '"reasons"'),
+      const again = await this.d.jobs.run({ name: "rank-reasons", trigger: usageTrigger, outside: true, prompt: rankPrompt(reasonInputs(inputs, missing), day, maxPromptChars, [], clock.timeZone), system: role.provider === "claude" ? REASON_SYSTEM : REASON_SYSTEM + RANK_STRICT.replace('"priorities"', '"reasons"'),
         schema: reasonReplySchema, provider: role.provider, model: role.model ?? undefined, thinking: role.thinking, maxPromptChars, maxOutputChars: 20_000, timeoutMs: 120_000 });
       cost = add(cost, again.costUsd); inTok = add(inTok, again.inputTokens); outTok = add(outTok, again.outputTokens);
       if (again.ok) r = { ...r, value: fillReasons(r.value, again.value) };
@@ -428,6 +444,11 @@ export class Ranker {
     const durationMs = this.now() - started;
     const timing = { inputsMs, modelMs, reasonsMs: retried ? this.now() - reasonsStart : 0 };
     const usage = { provider: role.provider, costUsd: cost, inputTokens: inTok, outputTokens: outTok, durationMs, retried, timing };
+    // Held by the hourly ceiling or an account near its limit (invariant 203): not a run, so it doesn't count today.
+    if (!r.ok && (r.reason === "ceiling" || r.reason === "usage")) {
+      await save({ last: last({ ok: false, skipped: "ceiling", error: r.error }) });
+      return base({ skipped: "ceiling", health, healthLine: healthLine(health), error: r.error });
+    }
     if (!r.ok) {
       await save({ runsToday: runsToday + 1, last: last({ ok: false, error: r.error, ...usage }) });
       return base({ health, healthLine: healthLine(health), costUsd: cost, error: r.error });

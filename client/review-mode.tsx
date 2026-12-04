@@ -53,8 +53,8 @@ export function useSetReviewMode() {
 }
 
 /**
- * The reviewers row's quiet second action: a verb-first link under the detail line, so the row keeps its one button
- * (Add reviewers). 44 px tall on touch. Invariant a-no-review-repo-never-asks-for-review-or-merge.
+ * The reviewers and merge rows' quiet second action: a verb-first link under the detail line, so the row keeps its one
+ * button (Add reviewers, Merge). It sets the PR's repository to No review, with Undo. 44 px tall on touch. Invariant a-no-review-repo-never-asks-for-review-or-merge.
  */
 export function NoReviewLink({ repo, theme, compact }: { repo: string; theme: Theme; compact: boolean }) {
   const c = theme.colors; const t = text(c, compact);

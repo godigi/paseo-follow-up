@@ -1,6 +1,9 @@
+import { doneCheckLine } from "./status";
+import { ASK_TO_CHECK, retryMove } from "./plain-words";
 import type { NeedItem } from "./attention";
 import type { Workstream } from "./home";
 import type { ListWorkspace as Workspace } from "./list";
+import { english, type TextKey, type Tr } from "./i18n";
 
 /**
  * Home's row menu (right-click, long-press, the menu key): the quick moves on one workspace row without opening it.
@@ -8,15 +11,15 @@ import type { ListWorkspace as Workspace } from "./list";
  * the agent tool that does the same thing (agent parity), or why it needs none; `tests/row-menu.test.ts` checks both.
  */
 
-/** Today's Later choices, the same four the detail pane and the pill offer (`snoozeUntil`). */
-export const LATER_CHOICES = [["hour", "In 1 hour"], ["tonight", "Tonight 18:00"], ["tomorrow", "Tomorrow 09:00"], ["next-event", "Next event"]] as const;
+/** Today's Later choices, the same four the detail pane and the pill offer (`snoozeUntil`), each with its text key. */
+export const LATER_CHOICES = [["hour", "laterChoices.hour"], ["tonight", "laterChoices.tonight"], ["tomorrow", "laterChoices.tomorrow"], ["next-event", "laterChoices.nextEvent"]] as const satisfies readonly (readonly [string, TextKey])[];
 export type LaterChoice = typeof LATER_CHOICES[number][0];
 /**
  * The Later choices that make sense right now: from 18:00 "Tonight 18:00" would mean tomorrow evening, after
  * "Tomorrow 09:00", so it's left out. The menu, the detail pane and the pill all list these.
  */
-export function laterChoices(now: Date): typeof LATER_CHOICES[number][] {
-  return LATER_CHOICES.filter(([id]) => id !== "tonight" || now.getHours() < 18);
+export function laterChoices(now: Date, t: Tr = english): [LaterChoice, string][] {
+  return LATER_CHOICES.filter(([id]) => id !== "tonight" || now.getHours() < 18).map(([id, key]) => [id, t(key)]);
 }
 
 export const ROW_ACTIONS = {
@@ -31,6 +34,8 @@ export const ROW_ACTIONS = {
   clear_hold: { tool: "clear_hold" },
   open_chat: { exempt: "Navigation: shows the agent's chat and changes nothing." },
   ask_overseer: { tool: "overseer_ask", note: "Pre-fills the omnibox; the developer's Enter sends it through follow.overseer-ask." },
+  copy_name: { exempt: "Copies text to the clipboard and changes nothing; workspace_status gives agents the title." },
+  copy_id: { exempt: "Copies text to the clipboard and changes nothing; agents already address workspaces by id." },
   copy_branch: { exempt: "Copies text to the clipboard and changes nothing." },
   rewrite_summary: { tool: "workspace_about" },
   rename_ai: { tool: "ai_rename" },
@@ -54,7 +59,7 @@ export type RowMenuItem = {
   action: RowActionId;
   label: string;
   icon: string;
-  /** The action's argument: a Later choice, a question or batch id, a branch. */
+  /** The action's argument: a Later choice, a question or batch id, text to copy (a name, an id, a branch). */
   arg?: string;
   /** Supporting text under the label (a question's title). */
   hint?: string;
@@ -123,6 +128,8 @@ function archiveConfirmItem(title: string, f: ArchiveFacts): Pick<RowMenuItem, "
 }
 
 export type RowMenuInput = {
+  /** The UI text lookup (shared/i18n.ts); English when absent. Converted so far: the moves (Later, its times, Sign off). */
+  t?: Tr;
   s: Pick<Workstream, "key" | "agentId" | "workspaceId" | "title" | "agent"> & Partial<Pick<Workstream, "readyToArchive">>;
   /**
    * The agent's inbox flag (needs), snoozed or not: it gets Later and Sign off. A snoozed row's Later changes the time.
@@ -135,7 +142,7 @@ export type RowMenuInput = {
   /** The clock, for the Later choices (default now). */
   now?: Date;
   /** The tracked workspace, when Follow-up follows it. */
-  w?: Pick<Workspace, "id" | "mainAgentId" | "enable_tracking" | "prs"> | null;
+  w?: Pick<Workspace, "id" | "mainAgentId" | "enable_tracking" | "prs"> & Partial<Pick<Workspace, "doneCheckResult" | "completion" | "declaration" | "archived" | "runtimeBusy" | "hold">> | null;
   /** needsYou(w): what Answer, Send, Retry and Resume read. */
   needs?: readonly NeedItem[];
   /** Paseo's current branch for the workspace. */
@@ -162,13 +169,15 @@ export type RowMenuInput = {
    * lists Follow-up settings.
    */
   settings?: boolean;
+  /** Display `enable_summaries`: false leaves Rewrite summary out (off-means-fully-off). Absent is on. */
+  summaries?: boolean;
 };
 
 const MAX_ANSWERS = 2;
 
 /** The row's menu, in sections: triage, answer, fix, go, copy and tidy. Only what applies to this row is listed. */
 export function rowMenu(input: RowMenuInput): RowMenuSection[] {
-  const { s, flagged, snoozedUntil, w, needs = [], branch, canAsk, workspaceLater, archive, pinnedAt, settings, now = new Date() } = input;
+  const { s, flagged, snoozedUntil, w, needs = [], branch, canAsk, workspaceLater, archive, pinnedAt, settings, summaries, now = new Date(), t = english } = input;
   const sections: RowMenuSection[] = [];
   const add = (key: string, items: (RowMenuItem | null | false | undefined)[]) => {
     const kept = items.filter((x): x is RowMenuItem => !!x);
@@ -182,14 +191,14 @@ export function rowMenu(input: RowMenuInput): RowMenuSection[] {
 
   // 1. Triage, the moves made many times a day. Later first: it's the one Tom named.
   const triage: (RowMenuItem | null | false)[] = s.agentId && flagged ? [
-    { key: "later", action: "later", label: "Later", icon: "AlarmClock", ...(snoozedUntil ? { hint: `Later until ${snoozedUntil}` } : {}),
-      children: laterChoices(now).map(([id, label]) => ({ key: `later:${id}`, action: "later" as const, label, icon: "Clock", arg: id })) },
+    { key: "later", action: "later", label: t("moves.later"), icon: "AlarmClock", ...(snoozedUntil ? { hint: t("moves.laterUntil", { time: snoozedUntil }) } : {}),
+      children: laterChoices(now, t).map(([id, label]) => ({ key: `later:${id}`, action: "later" as const, label, icon: "Clock", arg: id })) },
     !!snoozedUntil && { key: "bring_back", action: "bring_back", label: "Bring back now", icon: "BellRing" },
-    { key: "sign_off", action: "sign_off", label: "Sign off", icon: "Check" },
+    { key: "sign_off", action: "sign_off", label: t("moves.signOff"), icon: "Check" },
   ] : !flagged && workspaceLater && w ? [
     // No agent flag, so nothing to sign off: the workspace's needs themselves are put off.
-    { key: "later_ws", action: "later_ws", label: "Later", icon: "AlarmClock", ...(workspaceLater.snoozedUntil ? { hint: `Later until ${workspaceLater.snoozedUntil}` } : {}),
-      children: laterChoices(now).map(([id, label]) => ({ key: `later_ws:${id}`, action: "later_ws" as const, label, icon: "Clock", arg: id })) },
+    { key: "later_ws", action: "later_ws", label: t("moves.later"), icon: "AlarmClock", ...(workspaceLater.snoozedUntil ? { hint: t("moves.laterUntil", { time: workspaceLater.snoozedUntil }) } : {}),
+      children: laterChoices(now, t).map(([id, label]) => ({ key: `later_ws:${id}`, action: "later_ws" as const, label, icon: "Clock", arg: id })) },
     !!workspaceLater.snoozedUntil && { key: "bring_back_ws", action: "bring_back_ws", label: "Bring back now", icon: "BellRing" },
   ] : [];
   add("triage", [archiveFirst && archiveItem, ...triage]);
@@ -203,10 +212,12 @@ export function rowMenu(input: RowMenuInput): RowMenuSection[] {
   const send = needs.find(i => i.kind === "send" && !i.blocker);
   const retry = needs.find(i => i.kind === "retry" && !i.exhausted);
   const hold = needs.some(i => i.kind === "hold");
+  const askAgain = w && doneCheckLine(w) ? w.doneCheckResult?.batchId : undefined;
   add("fix", w ? [
     hold && { key: "clear_hold", action: "clear_hold", label: "Resume follow-up", icon: "Play" },
-    send?.kind === "send" && { key: `send_repairs:${send.batchId}`, action: "send_repairs", label: `Send ${send.what}`, icon: "Send", arg: send.batchId },
-    retry?.kind === "retry" && { key: `retry_batch:${retry.batchId}`, action: "retry_batch", label: "Retry", icon: "RotateCcw", arg: retry.batchId },
+    send?.kind === "send" && { key: `send_repairs:${send.batchId}`, action: "send_repairs", label: send.finish ? ASK_TO_CHECK : `Send ${send.what}`, icon: "Send", arg: send.batchId },
+    retry?.kind === "retry" && { key: `retry_batch:${retry.batchId}`, action: "retry_batch", label: retryMove(retry).title, icon: "RotateCcw", arg: retry.batchId },
+    !!askAgain && { key: `retry_batch:${askAgain}`, action: "retry_batch", label: "Ask again", icon: "RotateCcw", arg: askAgain },
   ] : []);
 
   // 4. Go somewhere.
@@ -222,9 +233,12 @@ export function rowMenu(input: RowMenuInput): RowMenuSection[] {
   // 5. Copy and tidy.
   const multiRootOther = !!w && !!s.agent && !!s.agentId && s.agentId !== w.mainAgentId;
   add("tidy", [
+    // Invariant 194: every row with a workspace copies its name and id, tracked or not.
+    !!s.workspaceId && { key: "copy_name", action: "copy_name", label: "Copy workspace name", icon: "Copy", arg: s.title },
+    !!s.workspaceId && { key: "copy_id", action: "copy_id", label: "Copy workspace ID", icon: "Hash", arg: s.workspaceId },
     !!branch && { key: "copy_branch", action: "copy_branch", label: "Copy branch name", icon: "GitBranch", arg: branch },
     !!s.workspaceId && { key: "rename_ai", action: "rename_ai", label: "Rename title with AI…", icon: "Sparkles" },
-    !!w && { key: "rewrite_summary", action: "rewrite_summary", label: "Rewrite summary", icon: "RefreshCw" },
+    !!w && summaries !== false && { key: "rewrite_summary", action: "rewrite_summary", label: "Rewrite summary", icon: "RefreshCw" },
     multiRootOther && { key: "make_main", action: "make_main", label: `Make ${s.agent} the main agent…`, icon: "Crown", arg: s.agentId!,
       confirm: `Make ${s.agent} the main agent of ${s.title}? It takes over the goal, tasks, questions and Done.` },
     !!w?.enable_tracking && { key: "stop_following", action: "stop_following", label: "Stop following…", icon: "EyeOff",

@@ -14,6 +14,7 @@ import { promisify } from "node:util";
 import { harness } from "./harness.mjs";
 import { harnessEnv } from "./harness-env.mjs";
 import { assertNoRealNames } from "./real-names.mjs";
+import { launchPersistentContext } from "./harness-browser.mjs";
 
 await harness();
 const shots = process.argv.includes("--shots") ? process.argv[process.argv.indexOf("--shots") + 1] : null;
@@ -31,7 +32,7 @@ const record = (name, ok, detail = "") => { cases.push({ name, ok }); console.lo
 const noRealHost = async page => assertNoRealNames(await page.evaluate(() => `${document.title}\n${document.body.innerText}`), "the page");
 const { chromium } = createRequire(process.env.PLAYWRIGHT_CORE + "/package.json")("playwright-core");
 const profile = await mkdtemp(join(tmpdir(), "follow-view-settings-browser-"));
-const context = await chromium.launchPersistentContext(profile, { executablePath: process.env.CHROMIUM, headless: true, viewport: { width: 1440, height: 1000 }, colorScheme: "light", args: ["--disable-extensions", "--no-first-run"] });
+const context = await launchPersistentContext(chromium, profile, { executablePath: process.env.CHROMIUM, headless: true, viewport: { width: 1440, height: 1000 }, colorScheme: "light", args: ["--disable-extensions", "--no-first-run"] });
 try {
   // Every frame from the first script on: which category tab is selected. A flash of the default shows up here.
   await context.addInitScript(() => {

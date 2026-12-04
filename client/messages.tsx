@@ -1,3 +1,4 @@
+import { plainAgentName, plainText, sendToast } from "../shared/plain-words";
 import { useState } from "react";
 import { View } from "react-native";
 import { Pressable, Text } from "./text";
@@ -8,7 +9,7 @@ import type { Workspace } from "../shared/model";
 import { controlRpc, sendRpc } from "../shared/contracts";
 import { ALREADY_ON_IT, heldStrip, messageStrip, repairRows, shortTitle, type MessageStrip, type RepairRow } from "../shared/task-rows";
 import { SETTLE_REASON } from "../shared/send-decision";
-import { Button, Card, Chip, Switch, text, type Theme } from "./kit";
+import { Button, Card, Chip, Switch, errorText, text, type Theme } from "./kit";
 import { usePagedList } from "./paged-list";
 import { tint } from "./theme";
 import type { Colors } from "./theme";
@@ -37,6 +38,9 @@ export function stripLine(s: MessageStrip): { lead: string; rest: string } {
   return { lead: `Next message to ${s.to}`, rest: ` · ${s.what} · ${s.reason === SETTLE_REASON && s.at ? `sends at ${clock(s.at)} · ` : ""}${s.reason}` };
 }
 
+/** The strip as drawn: who it goes to and why it waits, in plain words (shared/plain-words.ts). */
+const drawnStrip = (s: MessageStrip | null): MessageStrip | null => s && { ...s, to: plainText(s.to), reason: plainText(s.reason) };
+
 /** Always the first row of Tasks while a message is queued or out. Preview and Send now are quiet; the normal case needs no click. */
 function StripRow({ strip, w, theme, compact, onPreview, openAgent }: { strip: MessageStrip; w: Workspace; theme: Theme; compact: boolean; onPreview: () => void; openAgent?: (agentId: string) => void }) {
   const c = theme.colors; const t = text(c, compact);
@@ -47,9 +51,9 @@ function StripRow({ strip, w, theme, compact, onPreview, openAgent }: { strip: M
     setBusy(true);
     try {
       const result = await send({ workspaceId: w.id, batchId: strip.batchId });
-      const b = result.batches.find(x => x.id === strip.batchId);
-      toast.show(!b || ["sent", "sending", "completed"].includes(b.state) ? `Sent to ${strip.to}` : b.state === "pending" ? "Queued. It goes out when the main agent is free." : b.result || "The message couldn't be sent.", { variant: !b || ["sent", "sending", "completed"].includes(b.state) ? "success" : "info" });
-    } catch (error) { toast.error(error instanceof Error ? error.message : "The message couldn't be sent."); }
+      const said = sendToast(result.batches.find(x => x.id === strip.batchId), strip.to);
+      toast.show(said.text, { variant: said.variant });
+    } catch (error) { toast.error(error instanceof Error ? errorText(error) : "The message couldn't be sent."); }
     finally { setBusy(false); void cache.invalidateQueries(); }
   };
   // The why is the point of the row (a-repair-goes-to-a-free-main-agent): it keeps a readable width, and the buttons
@@ -97,7 +101,7 @@ function RepairGlyph({ row, w, colors }: { row: RepairRow; w: Workspace; colors:
 /** A repair Follow-up found on a PR: status glyph, title, PR chip and one state. */
 function RepairTaskRow({ row, w, theme, compact, onOpen }: { row: RepairRow; w: Workspace; theme: Theme; compact: boolean; onOpen: () => void }) {
   const c = theme.colors; const t = text(c);
-  const label = row.state === "done" && row.at ? `${row.text} ${clock(row.at)}` : row.text;
+  const label = row.state === "done" && row.at ? `${plainText(row.text)} ${clock(row.at)}` : row.text;
   return <Pressable accessibilityRole="button" accessibilityLabel={`Repair: ${row.task.title}. ${label}. Open details`} onPress={onOpen}
     style={state => ({ flexDirection: "row", gap: 10, paddingHorizontal: 12, paddingVertical: 9, minHeight: compact ? 52 : 44, borderTopWidth: 1, borderTopColor: c.border, backgroundColor: state.pressed ? c.surface2 : (state as { hovered?: boolean }).hovered ? c.surface1 : "transparent" })}>
     <View style={{ width: 16, paddingTop: 2, alignItems: "center" }}><RepairGlyph row={row} w={w} colors={c} /></View>
@@ -135,12 +139,12 @@ function RepairSheet({ row, w, strip, theme, compact, onClose }: { row: RepairRo
           <RichText selectable style={[t.title, { fontSize: 16, lineHeight: 22 }]}>{repairTitle(row)}</RichText>
           <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
             <Chip theme={theme} label={row.pr} color={chipColor(row, c)} />
-            <Text style={t.meta}>{row.text}{where}</Text>
+            <Text style={t.meta}>{plainText(row.text)}{where}</Text>
           </View>
         </View>
         {row.state !== "done" && row.state !== "sent" && <View style={{ paddingTop: 12, gap: 4, borderTopWidth: 1, borderTopColor: c.border }}>
           <Switch theme={theme} compact={compact} label="Auto-send" value={!manual} disabled={saving} accessibilityLabel={`Auto-send ${row.task.title}`}
-            hint={`Follow-up sends this to ${strip?.to ?? w.mainAgentTitle ?? "the main agent"}. ${AUTO_OFF_HINT}.`} onChange={next => void setAuto(next)} />
+            hint={`Follow-up sends this to ${strip?.to ?? plainAgentName(w)}. ${AUTO_OFF_HINT}.`} onChange={next => void setAuto(next)} />
           <Text style={t.meta}>{AUTO_OFF_HINT}</Text>
         </View>}
         {row.state === "queued" && !!w.nextMessage && <View style={{ gap: 6 }}>
@@ -156,9 +160,9 @@ function RepairSheet({ row, w, strip, theme, compact, onClose }: { row: RepairRo
 export function MessagesCard({ workspace: w, theme, compact, openAgent, now = Date.now() }: { workspace: Workspace; theme: Theme; compact: boolean; openAgent?: (agentId: string) => void; now?: number }) {
   const [repair, setRepair] = useState<string | null>(null);
   const [preview, setPreview] = useState(false);
-  const strip = messageStrip(w, now);
+  const strip = drawnStrip(messageStrip(w, now));
   // Work the agent is already on, while another message is queued or out: its own line, so its rows can say only Sent.
-  const held = strip?.reason === ALREADY_ON_IT ? null : heldStrip(w, now);
+  const held = strip?.reason === ALREADY_ON_IT ? null : drawnStrip(heldStrip(w, now));
   const repairs = repairRows(w, 20, now);
   // A broken stack can hold hundreds of repairs: page them (client/paged-list.tsx), the strip stays on top.
   const page = usePagedList({ items: repairs.open, theme, compact, noun: "repairs" });

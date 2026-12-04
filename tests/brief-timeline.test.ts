@@ -96,3 +96,31 @@ test("a loaded agent's previous card still receives its collapsed update", async
   await f.delivery.sink("main", f.current);
   assert.deepEqual(f.sent.map(b => [b.id, b.state]), [[old.id, "open"], [old.id, "superseded"], ["brief:next", "open"]]);
 });
+
+// off-means-fully-off (invariant 242): Cards in chats off appends nothing to any chat, now or later.
+test("Cards in chats off: no brief card is appended, and none is held to arrive after it's turned on", async () => {
+  let on = false;
+  const sent: Brief[] = [];
+  let current = card("brief:one");
+  const delivery = new BriefTimeline({ loaded: async () => ({ status: "idle", activeTurn: null }), current: async () => current, append: async (_id, b) => { sent.push(b); }, enabled: async () => on });
+  await delivery.sink("main", card("brief:one"));
+  await delivery.changed();
+  assert.deepEqual(sent, [], "nothing while off");
+  on = true;
+  await delivery.changed();
+  assert.deepEqual(sent, [], "a brief dropped while off doesn't arrive late");
+  current = card("brief:two");
+  await delivery.sink("main", current);
+  assert.equal(sent.length, 1, "a new one arrives once it's on");
+});
+
+test("Cards in chats off mid-wait: a card held for an unloaded agent never arrives", async () => {
+  let on = true;
+  let agent: LoadSignals | null = null;
+  const sent: Brief[] = [];
+  const delivery = new BriefTimeline({ loaded: async () => agent, current: async () => card("brief:one"), append: async (_id, b) => { sent.push(b); }, enabled: async () => on });
+  await delivery.sink("main", card("brief:one"));
+  on = false; agent = { status: "idle", activeTurn: null };
+  await delivery.changed();
+  assert.deepEqual(sent, []);
+});

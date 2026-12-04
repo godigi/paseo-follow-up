@@ -18,11 +18,18 @@
   `facts_live` event withdraws the rest, with Follow-up's own PR card of that kind (`briefStep` `fact_ended`). An agent
   with a PR Follow-up couldn't read keeps everything (unknown is not off). One predicate, `asksForReviewers`
   (`shared/attention.ts`), decides "Add reviewers" for both the flag and the Needs-you item: an open, non-draft PR with
-  no reviewers, in a repository someone is set up to review, that the agent doesn't merge itself. Invariants
-  `outside-fact-is-live` (`factFlagViolations`) and `agent-merges-asks-nothing`.
+  no reviewers, in a repository someone is set up to review, that the developer merges (`developerMerges`: not the
+  agent, and not the repository's maintainers). Invariants `outside-fact-is-live` (`factFlagViolations`),
+  `agent-merges-asks-nothing` and `a-pr-you-cant-merge-never-asks-you`.
+- **PR-linked asks expire** (`pr-linked-asks-expire`, invariant 210). An agent's Review or Action whose `needs_you`
+  links PRs (`pr` links) stops asking once every one of them is known merged or closed, one of them after the agent
+  asked (GitHub's close time). Its card reads "No longer needed · the PR moved on" and the finish it flagged leaves
+  Needs you. An ask about PRs that had already ended stays. An unread or open PR keeps the ask. Decisions
+  and asks with questions follow their own lifecycle.
 - **In-flight work reads as waiting.** A PR registered with `agentMerges`, or any PR in a No review repository
   (`agentMerges(pr)`, [review mode](prs.md#review-mode)), is the agent's own merge, so it asks the developer for
-  neither reviewers nor a merge. A working or waiting task puts the workspace in Waiting (never Quiet),
+  neither reviewers nor a merge. A PR in a repository where the developer's GitHub access is below write waits on that
+  repository's maintainers ([who merges](prs.md#who-merges)): no merge or reviewers ask, and its merge is quiet. A working or waiting task puts the workspace in Waiting (never Quiet),
   and a waiting task is the agent's declared wait: its live line is the task's title, with the waiting icon. Invariant
   `in-flight-reads-waiting`; `tests/in-flight-status.test.ts` enumerates every in-flight signal.
 - **Background work is running (Paseo 0.16).** An agent that started a shell or task and ended its turn reports
@@ -97,7 +104,7 @@
   Call sites: the Chat section and the Overseer's digest (`tailSteps`, `transcriptSteps`), Summary inputs (`tailLines`,
   `readTranscript`), discovery's goal (`extractHistory`), linked items (`timelineRefs`), Needs-you clearing (`classify`)
   and the Overseer's new-workspace gate (`lastDeveloperMessage`). Only `developer` shows as "You"; others show as
-  "From <agent>", "<agent> finished", "Follow-up batch" or "You, via Overseer", never with the raw envelope
+  "From <agent>", "<agent> finished", "Follow-up message" or "You, via Overseer", never with the raw envelope
   (`senderViolations` in `shared/status-invariants.ts`, `tests/message-sender.test.ts`). Follow-up's own words never
   read as work: `followUpTextViolations` (`no-follow-up-text-as-work`, `tests/follow-up-text.test.ts`).
 - **Who started a turn** (`server/inbox-classifier.ts`):
@@ -236,6 +243,16 @@ Queued with when it retries, Retrying, Failed with **Retry**, Not sent) and clea
 - **Grouping** (`shared/home.ts`): every workstream in one list, grouped by what it needs (`HOME_GROUPS`: needs,
   sending, running, waiting, later, quiet). A tracked workspace's group comes from `trackedGroup`, which reads the
   status model ([workspaces.md](workspaces.md#status-model)).
+- **One ask reads the same everywhere** (invariant 249, `one-ask-reads-the-same-everywhere`): every Home-level
+  Needs-you number reads `useHomeCounts` (Display's filters applied); a running agent never hides its workspace's ask
+  (an approved PR reads Merge with "· 1 running"); a finish after Ask again reads that the Done check is going
+  out or sent (`finishLine`); a row keeps the "#N" in the agent's own words (`rowLine`); a fresh install's backlog (invariant 203)
+  is one line, "N repairs waiting for your OK", that counts once and opens to its workspaces, each with its own Send.
+- **Running beside an ask** (invariant `running-and-needs-you-are-separate`): the group says what a row needs, never
+  whether its agents run. `runningIn` counts each workspace's running root agents and every row carries the count
+  (`running`); a Needs-you row draws it after its line ("· 2 running", Working's spinner), and the workspace's other
+  root agents' Working rows fold into it, so it shows once. The brief's "Nothing needs you. N running." counts every
+  workspace with a running agent (`HomeModel.running`); group counts stay their own rows.
 - **A row's age** (`one-age-per-ask`): a row headlined by a question is as old as the question (`askedAt`), so Home,
   the sidebar, Catch up's meta line and the card's "Asked 39m ago" agree; `age` and `ago` count the same floored
   minutes. Question titles start with a capital (`questionTitle`), and a narrow card (a phone, under `NARROW_ASK_PX`)
@@ -252,6 +269,24 @@ Queued with when it retries, Retrying, Failed with **Retry**, Not sent) and clea
   width, with the memory % only when the reading is current; while it shows, the memory meter keeps its reading and
   drops "· paused". On phones the status strip has its row to itself (the version is a caption at the end of the list). Agents read the same rows: `sending` on
   `workspace_status`, `inbox_list` (on the main agent's row) and `workstreams`; their Send now is `send_repairs`.
+- **One-click chips on Needs-you rows** (#397, `shared/row-chips.ts`, `client/row-chips.tsx`, invariant 200
+  `needs-you-chips-read-before-you-pick`): one line under a Needs-you row answers its headline ask. A question's
+  lettered options (the recommended one with a stronger disc and border and the card's thumb glyph, never coloured), then **Read**,
+  which always ends the line; an action card's Done; Sign off on a finished, merged or closed row; Open #N on a review
+  row. Read opens the question card itself (`QuestionBody`: the whole text, context, links, task line, every option with
+  its consequence, Something else, Add note, Send), never a copy: on desktop Home in the row's peek (`PeekHost`, the same
+  one an agent row's turn uses; a question row peeks its question after a 350 ms rest or on focus, and Read pins it), on
+  a phone and in the sidebar view as a sheet. One peek at a time, Esc closes it and focus goes back to the row. The card
+  reads the list's own copy of the question (the list carries open questions whole), so opening it reads nothing. Options
+  that don't fit the row (each shown one keeps 24 readable characters; Read's width is reserved first) are counted on
+  Read ("Read all 5"). A pick, Done or Sign off is held on the client for a 6 s Undo window (`runUndoable`) and
+  sent only when it ends, through the card's own path (`follow.answer-question`, `follow.sign-off`); meanwhile the row
+  holds its place and reads "Sending A · CSV [Undo]", then "Sent" for 2 s. That row's Undo is the only one, on every
+  surface: the window runs without a toast over the list (`inPlace`; Ctrl+Z still finds it). In the new workspace view
+  (Display › New workspace view) each index Needs-you question row carries the same line (`needChips` in
+  `shared/view-r.ts`, on `needsEntries`' rows, so the count stays one), and its Read opens the row in the reader. A line
+  draws nothing until it is measured, then its chips once; a line drawn later starts at the last measured width. Cost
+  (Home, 20 question rows): `tests/home-cost.test.ts`.
 - **Search, sort and colour:**
   - `shared/search.ts`: the client-side omnibox index. `rowHit` turns a hit into what the list Row shows (in-place
     highlights, or line 2 as "<Field> · excerpt" for a field the row hides); search results are that Row
@@ -542,8 +577,12 @@ Tests: `tests/inbox.test.ts`, `tests/brief.test.ts`, `tests/decision-card.test.t
 
 Every Needs-you item has one Dismiss: a small muted x in its card's top-right corner, beside its age
 (`client/dismiss.tsx`, invariant `dismissing-anything-in-needs-you-sends-the-agent-nothing`). It means "this no longer
-needs me": the item leaves Needs you and every count at once, and no agent is sent anything (no message, no turn, no
-tokens). The toast says "Removed <what>. The agent wasn't messaged." with Undo for 6 s. On a phone the x is always
+needs me": the item leaves Needs you and every count at once (on the click, before the request: `every-remove-is-instant`,
+invariant 202; the item reads dismissed through `withPendingRemovals` until the server's copy shows it, and a refusal
+brings it back with the reason), and no agent is sent anything (no message, no turn, no
+tokens). The toast says "Removed <what>. The agent wasn't messaged." with Undo for 6 s; Undo puts the item back on the
+click the same way, and a refused Undo removes it again with the reason. Home's "Nobody's on it" rows (no workspace)
+leave and come back on the click too, through the home store's queue (`withPendingIssues`). On a phone the x is always
 there, muted, with a 44 px hit area (a real box: react-native-web ignores hitSlop); on desktop it shows while the pointer is over the card or focus is
 inside it (`RevealScope`), and always on the selected card (Catch up's card, Home's detail pane: `DismissReveal`).
 It takes two clicks in place (`dismiss-takes-two-clicks-in-place`, `armed-dismiss-shows-remove-and-keep`): the first

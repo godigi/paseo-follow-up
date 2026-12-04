@@ -2,9 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { resolveRole, roleSummary, type AgentRole, type CatalogProvider, type RoleConfig, type SavedRole } from "../shared/agent-settings";
-import { SETTINGS_ORDER, SETUP_ORDER, isReset, jobRow, jobsHeader, preselect, recommendedEntry, resetEntry } from "../shared/job-rows";
+import { SETTINGS_ORDER, SETUP_JOBS, isReset, jobRow, jobsHeader, preselect, recommendedEntry, resetEntry } from "../shared/job-rows";
 
-// Setup's Helper agents step and Settings → Agents show the same job rows (Tom, 2026-11-10: "can't the settings page
+// Setup's step and Settings → Agents show the same job rows (Tom, 2026-11-10: "can't the settings page
 // look more like the onboarding?"). One component renders both; these tests fail if either surface grows its own.
 
 const source = (f: string) => readFile(f, "utf8");
@@ -21,7 +21,7 @@ test("both surfaces render the shared JobRows and nothing row-like of their own"
     assert.deepEqual(props, [], `${name} passes no row content of its own`);
     assert.doesNotMatch(s, /label="Provider"|label="Model"|label="Effort"|"Recommended"|ROLE_NEED|function RoleCard|function JobRow\b/, `${name} builds no pickers, chip or need line itself`);
   }
-  assert.match(setup, /order=\{SETUP_ORDER\}/); assert.match(settings, /order=\{SETTINGS_ORDER\}/);
+  assert.match(setup, /order=\{SETUP_JOBS\}/); assert.match(settings, /order=\{SETTINGS_ORDER\}/);
   for (const piece of ['label="Provider"', 'label="Model"', 'label="Effort"', '"Recommended"', "Use recommended", "row.need", "row.notice"]) assert.ok(shared.includes(piece), piece);
 });
 
@@ -30,15 +30,18 @@ const p = (id: string, models: { id: string; label?: string; description?: strin
     models: models.map(m => ({ id: m.id, label: m.label ?? m.id, isDefault: !!m.isDefault, ...(m.description ? { description: m.description } : {}), thinking: (m.thinking ?? []).map(t => ({ id: t, label: t[0].toUpperCase() + t.slice(1), isDefault: false })) })) });
 const CLAUDE = p("claude", [{ id: "haiku", label: "Haiku" }, { id: "sonnet", label: "Sonnet", isDefault: true }]);
 const CODEX = p("codex", [{ id: "gpt-6-luna", label: "GPT-6-Luna", isDefault: true }, { id: "gpt-6-luna-mini", label: "GPT-6-Luna-Mini", thinking: ["minimal", "low"] }, { id: "gpt-6-luna-max", label: "GPT-6-Luna-Max" }]);
+/** The jobs and agents a host can pick models for (every Settings row but New work, which copies the Overseer). */
+const SETUP_ORDER: AgentRole[] = ["about", "ranker", "overseer", "recovery"];
 const catalog = (...providers: CatalogProvider[]) => ({ providers, error: null, fetchedAt: null });
 const view = (role: AgentRole, saved: SavedRole | undefined = undefined) => {
   const r: RoleConfig = resolveRole({ version: 1, roles: saved ? { [role]: saved } : {} }, role);
   return { ...r, summary: roleSummary(r) };
 };
 
-test("the same job reads the same on both surfaces: order is the only difference, and New work is Settings only", () => {
-  // New work copies the Overseer until someone picks one, so setup doesn't ask about it.
-  assert.deepEqual([...SETUP_ORDER].sort(), SETTINGS_ORDER.filter(r => r !== "dispatch").sort());
+test("the same job reads the same on both surfaces; setup shows only the jobs that spend model usage on their own", () => {
+  // setup-asks-only-what-must-be-chosen: the Overseer, Recovery and New work start on a click, so setup doesn't ask.
+  assert.deepEqual([...SETUP_JOBS], ["about", "ranker"]);
+  assert.ok(SETUP_JOBS.every(r => SETTINGS_ORDER.includes(r)));
   const cat = catalog(CODEX);
   for (const role of SETUP_ORDER) assert.deepEqual(jobRow(view(role), cat), jobRow(view(role), cat));
 });

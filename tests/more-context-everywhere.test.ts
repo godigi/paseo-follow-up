@@ -147,7 +147,6 @@ test("replied: the answer lands on the question, live, with Ask more", async () 
   assert.match(c.texts(), /Retrying once catches most soft declines\./);
   assert.match(c.texts(), /you asked: I don't get it\./);
   assert.ok(c.label(/^More context on Q1$/).length > 0, "ask again from the same link");
-  assert.match(c.texts(), /Ask more/);
   c.unmount(); await use(null);
 });
 

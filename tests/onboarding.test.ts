@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { OnboardingStore, ReadinessChecks, nativeAgentCount, type CheckDeps } from "../server/onboarding";
-import { CHOICE_WRITES, autoSendWrites, checksSummary, classifyInstall, followWrites, offerVisible, providerChecks, providersReady, setupSteps, shownStep, initialOnboarding, OFFER_MS, sentenceStart, type Check, type GhResult } from "../shared/onboarding";
-import { reviewerSettingsRpc, saveReviewersRpc, setFollowSettingsRpc, followSettingsRpc, prWorkflowRpc, setPrWorkflowRpc, setUpdatesRpc } from "../shared/contracts";
+import { CHOICE_WRITES, autoSendWrites, checksSummary, classifyInstall, followWrites, offerVisible, providerChecks, initialOnboarding, LEGACY_STEPS, onboardingFileSchema, stepSchema, OFFER_MS, sentenceStart, type Check, type GhResult } from "../shared/onboarding";
+import { setFollowSettingsRpc, followSettingsRpc, setUpdatesRpc } from "../shared/contracts";
 import { displayPreferences } from "../shared/display";
 import { rm, tempDir } from "./support/store-temp-dir";
 
@@ -20,7 +20,7 @@ test("first run: an empty data folder is a fresh install and Home shows the flow
   const store = new OnboardingStore(dir, at("2026-11-09T10:00:00Z"));
   assert.equal((await store.init()).install, "fresh");
   const view = await store.view();
-  assert.deepEqual(view, { install: "fresh", status: "new", step: "intro", show: true, offer: false, holdsAutoSends: true });
+  assert.deepEqual(view, { install: "fresh", status: "new", step: "intro", show: true, offer: false, holdsAutoSends: true, closed: false, reopened: false });
 });
 
 test("first run: any Follow-up data on disk is an existing install, never shown the flow", async t => {
@@ -95,7 +95,7 @@ test("Set up Follow-up again starts from the beginning on any install, and finis
   await store.init();
   let view = await store.act("restart");
   assert.deepEqual([view.show, view.step, view.offer], [true, "intro", false]);
-  view = await store.act("step", "reviewers");
+  view = await store.act("step", "setup");
   view = await store.act("finish");
   assert.deepEqual([view.show, view.status], [false, "done"]);
   view = await store.act("restart");
@@ -111,23 +111,22 @@ test("resume: the step survives a reload (a new store over the same folder) and 
   const first = new OnboardingStore(dir);
   await first.init();
   await first.act("start");
-  await first.act("step", "defaults");
-  await first.act("step", "helpers");
+  await first.act("step", "setup");
   const saved = JSON.parse(await readFile(join(dir, "onboarding.json"), "utf8"));
-  assert.equal(saved.step, "helpers");
+  assert.equal(saved.step, "setup");
   const reloaded = new OnboardingStore(dir);
   const view = await reloaded.view();
-  assert.deepEqual([view.show, view.status, view.step], [true, "active", "helpers"]);
+  assert.deepEqual([view.show, view.status, view.step], [true, "active", "setup"]);
   // Start again on an active flow keeps the place (e.g. Home and the setup screen both open it).
-  assert.equal((await reloaded.act("start")).step, "helpers");
+  assert.equal((await reloaded.act("start")).step, "setup");
 });
 
 test("resume: going to a step on a fresh install marks it in progress", async t => {
   const dir = await tmp(t);
   const store = new OnboardingStore(dir);
   await store.init();
-  const view = await store.act("step", "checks");
-  assert.deepEqual([view.status, view.step, view.show], ["active", "checks", true]);
+  const view = await store.act("step", "setup");
+  assert.deepEqual([view.status, view.step, view.show], ["active", "setup", true]);
 });
 
 // ---------- readiness checks ----------
@@ -255,7 +254,7 @@ test("nativeAgentCount counts native-<agent>.json only", async t => {
 // ---------- choices write what Settings writes ----------
 
 test("choices: every write is a Settings RPC or display-settings field, never a parallel config", () => {
-  const settingsRpcs = new Set([setFollowSettingsRpc.name, saveReviewersRpc.name, setPrWorkflowRpc.name, setUpdatesRpc.name]);
+  const settingsRpcs = new Set([setFollowSettingsRpc.name]);
   const displayFields = new Set(Object.keys(displayPreferences.schema.shape));
   for (const [choice, target] of Object.entries(CHOICE_WRITES)) {
     if ("rpc" in target) assert.ok(settingsRpcs.has(target.rpc), `${choice} → ${target.rpc}`);
@@ -266,32 +265,38 @@ test("choices: every write is a Settings RPC or display-settings field, never a 
   assert.ok(setFollowSettingsRpc.input.safeParse({ enable_auto_sends_default: false }).success);
   assert.ok(setFollowSettingsRpc.input.safeParse({ workspace: { workspaceId: "w1", follow: false } }).success);
   assert.ok(setFollowSettingsRpc.input.safeParse({ workspace: { workspaceId: "w1", enable_auto_sends: false } }).success);
-  assert.ok(saveReviewersRpc.input.safeParse({ repo: null, reviewers: [{ login: "ana-reviews", name: null }] }).success);
-  // shipping writes follow.set-pr-workflow, the RPC Settings' Shipping PRs uses.
-  assert.ok(setPrWorkflowRpc.input.safeParse({ repo: "acme/api", setting: "github" }).success);
-  assert.ok(followSettingsRpc && reviewerSettingsRpc && prWorkflowRpc);
+  assert.ok(followSettingsRpc);
+  // What changes chats or spends model usage is asked; nothing else is (setup-asks-only-what-must-be-chosen).
+  assert.deepEqual(Object.keys(CHOICE_WRITES).sort(), ["autoSendDefault", "autoSendWorkspace", "briefNudge", "chatCards", "composerPill", "followEvery", "ranker", "summaries", "trustBypass"]);
 });
 
-test("shipping sits between defaults and reviewers; the tour is its own last step", async () => {
+test("setup is the welcome page and one step; a step saved by an older version resumes on it", async t => {
   const { ONBOARDING_STEPS } = await import("../shared/onboarding");
-  assert.deepEqual([...ONBOARDING_STEPS], ["intro", "checks", "defaults", "shipping", "reviewers", "updates", "helpers", "tour"]);
+  assert.deepEqual([...ONBOARDING_STEPS], ["intro", "setup"]);
+  for (const old of LEGACY_STEPS) assert.equal(stepSchema.parse(old), "setup", old);
+  assert.equal(stepSchema.safeParse("nowhere").success, false);
+  // An agent's set_onboarding with an old step name, and a file 2.6 saved mid-way, both land on the one step.
+  const { setOnboardingRpc } = await import("../shared/contracts");
+  assert.equal(setOnboardingRpc.input.parse({ action: "step", step: "reviewers" }).step, "setup");
+  const dir = await tmp(t);
+  await writeFile(join(dir, "onboarding.json"), JSON.stringify({ ...initialOnboarding("fresh", new Date("2026-11-09T10:00:00Z")), status: "active", step: "helpers" }));
+  const view = await new OnboardingStore(dir).view();
+  assert.deepEqual([view.show, view.step], [true, "setup"]);
+  assert.equal(onboardingFileSchema.parse({ ...initialOnboarding("fresh", new Date()), step: "tour" }).step, "setup");
 });
 
-test("updates step: writes what Settings → General writes; a fresh install's setup consents to automatic updates", async () => {
+test("a fresh install's setup consents to automatic updates when it finishes or is skipped", async () => {
   const { updatesConsent } = await import("../shared/onboarding");
   assert.ok(setUpdatesRpc.input.safeParse({ mode: "auto" }).success);
-  assert.ok(setUpdatesRpc.input.safeParse({ channel: "beta" }).success);
   const fresh = { install: "fresh" as const, settled: false };
-  assert.equal(updatesConsent({ ...fresh, action: "step", from: "updates", to: "helpers" }), true, "Continue past the step");
-  assert.equal(updatesConsent({ ...fresh, action: "step", from: "updates", to: "reviewers" }), false, "Back");
-  assert.equal(updatesConsent({ ...fresh, action: "step", from: "reviewers", to: "updates" }), false, "arriving");
-  assert.equal(updatesConsent({ ...fresh, action: "skip", from: "intro", to: null }), true, "Skip setup");
-  assert.equal(updatesConsent({ ...fresh, action: "finish", from: "tour", to: null }), true);
-  assert.equal(updatesConsent({ install: "existing", settled: false, action: "skip", from: "updates", to: null }), false, "existing installs never");
-  assert.equal(updatesConsent({ install: "existing", settled: false, action: "step", from: "updates", to: "helpers" }), false);
-  assert.equal(updatesConsent({ install: "fresh", settled: true, action: "skip", from: "intro", to: null }), false, "a restarted setup never");
-  const flow = await readFile(new URL("../client/updates.tsx", import.meta.url), "utf8");
-  assert.match(flow, /export function UpdatesStep[\s\S]*setUpdatesRpc/);
+  assert.equal(updatesConsent({ ...fresh, action: "step" }), false, "moving between pages");
+  assert.equal(updatesConsent({ ...fresh, action: "skip" }), true, "Skip setup");
+  assert.equal(updatesConsent({ ...fresh, action: "finish" }), true);
+  assert.equal(updatesConsent({ install: "existing", settled: false, action: "skip" }), false, "existing installs never");
+  assert.equal(updatesConsent({ install: "fresh", settled: true, action: "skip" }), false, "a restarted setup never");
+  // The step says so, with the way to change it.
+  const flow = await readFile(new URL("../client/onboarding.tsx", import.meta.url), "utf8");
+  assert.match(flow, /Updates install on their own when no agent is busy: " label="Settings → General"/);
 });
 
 test("choices: the setup client calls the same contracts and settings document as the Settings screen", async () => {
@@ -299,7 +304,7 @@ test("choices: the setup client calls the same contracts and settings document a
   const settings = await readFile(new URL("../client/settings.tsx", import.meta.url), "utf8");
   const display = await readFile(new URL("../client/display.tsx", import.meta.url), "utf8");
   for (const name of ["followSettingsRpc", "setFollowSettingsRpc"]) { assert.match(settings, new RegExp(`\\b${name}\\b`)); assert.match(flow, new RegExp(`\\b${name}\\b`), name); }
-  assert.match(flow, /\bReviewerSettings\b/, "reviewers reuse Settings' own editor");
+  assert.match(flow, /\bJobRows\b/, "the jobs reuse Settings → Agents' own rows");
   assert.match(display, /useSettings\(displayPreferences\)/); assert.match(flow, /useSettings\(displayPreferences\)/);
   assert.doesNotMatch(flow, /writeFile|localStorage\.setItem\(["'`]follow-up\.onboarding/, "no parallel config");
 });
@@ -323,7 +328,7 @@ test("choices: picking workspaces only writes the ones that change", () => {
 test("auto-send hold: a fresh install holds until setup is finished or skipped; existing installs never hold", async t => {
   const fresh = new OnboardingStore(await tmp(t), at("2026-11-09T10:00:00Z"));
   await fresh.init(); assert.equal(fresh.holdsAutoSends(), true);
-  await fresh.act("step", "defaults"); assert.equal(fresh.holdsAutoSends(), true, "still mid-setup");
+  await fresh.act("step", "setup"); assert.equal(fresh.holdsAutoSends(), true, "still mid-setup");
   await fresh.act("finish"); assert.equal(fresh.holdsAutoSends(), false);
   await fresh.act("restart"); assert.equal(fresh.holdsAutoSends(), false, "setting up again later doesn't hold");
 
@@ -338,7 +343,7 @@ test("auto-send hold: a fresh install holds until setup is finished or skipped; 
 test("auto-send hold: survives a reload mid-setup and lifts after it", async t => {
   const dir = await tmp(t);
   const first = new OnboardingStore(dir, at("2026-11-09T10:00:00Z"));
-  await first.init(); await first.act("step", "checks");
+  await first.init(); await first.act("step", "setup");
   const reloaded = new OnboardingStore(dir, at("2026-11-09T10:05:00Z"));
   await reloaded.init(); assert.equal(reloaded.holdsAutoSends(), true);
   await reloaded.act("finish");
@@ -355,25 +360,6 @@ test("auto-send hold: unknown or unreadable onboarding state never holds", async
 test("auto-send hold: the worker wires the engine to the onboarding store", async () => {
   const source = await readFile(new URL("../index.server.ts", import.meta.url), "utf8");
   assert.match(source, /engine\.autoSendsHeld = \(\) => onboarding\.holdsAutoSends\(\)/);
-});
-
-test("every setup step has something to do: GitHub-only steps go without the GitHub CLI, Updates without npm", () => {
-  const all = ["intro", "checks", "defaults", "shipping", "reviewers", "updates", "helpers", "tour"];
-  // Not known yet keeps every step (unknown is not off).
-  assert.deepEqual(setupSteps({ github: null, repos: null, npm: null }), all);
-  assert.deepEqual(setupSteps({ github: false, repos: null, npm: true }), ["intro", "checks", "defaults", "updates", "helpers", "tour"]);
-  // Signed in, but no repository seen yet: nothing to pick for shipping; reviewers still have a default to set.
-  assert.deepEqual(setupSteps({ github: true, repos: 0, npm: true }), ["intro", "checks", "defaults", "reviewers", "updates", "helpers", "tour"]);
-  assert.deepEqual(setupSteps({ github: true, repos: 3, npm: false }), ["intro", "checks", "defaults", "shipping", "reviewers", "helpers", "tour"]);
-  // A flow saved on a step this host doesn't show resumes on the next one that is.
-  const steps = setupSteps({ github: false, repos: null, npm: false });
-  assert.equal(shownStep("shipping", steps), "helpers");
-  assert.equal(shownStep("defaults", steps), "defaults");
-  // No provider in Paseo: no helper to pick a model for.
-  assert.deepEqual(setupSteps({ github: false, repos: null, npm: false, providers: false }), ["intro", "checks", "defaults", "tour"]);
-  assert.equal(providersReady([{ id: "providers", label: "Agents", state: "warn", detail: "", fix: null }]), false);
-  assert.equal(providersReady([{ id: "provider-codex", label: "Codex", state: "pending", detail: "", fix: null }]), null);
-  assert.equal(providersReady([{ id: "provider-codex", label: "Codex", state: "ok", detail: "", fix: null }]), true);
 });
 
 test("checks: a provider Paseo is still loading, or lists but can't reach yet, is never \"no provider\"", () => {

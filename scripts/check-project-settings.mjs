@@ -6,12 +6,13 @@ import {createRequire} from 'node:module';
 import {DaemonClient} from '@getpaseo/client/internal/daemon-client';
 import { harness } from "./harness.mjs";
 import { assertNoRealNames } from './real-names.mjs';
+import { launchPersistentContext } from "./harness-browser.mjs";
 await harness();
 const p=JSON.parse(await readFile('.preview-isolated.json','utf8'));
 assert.ok(p.root.startsWith('/tmp/follow-install-'));
 const {chromium}=createRequire(process.env.SEND_TO_PASEO_SOURCE+'/extension/package.json')('playwright-core');
 const profile=await mkdtemp(join(tmpdir(),'follow-settings-browser-'));
-const context=await chromium.launchPersistentContext(profile,{executablePath:process.env.STP_CHROMIUM,headless:true,viewport:{width:1440,height:1050},args:['--disable-extensions','--no-first-run']});
+const context=await launchPersistentContext(chromium, profile,{executablePath:process.env.STP_CHROMIUM,headless:true,viewport:{width:1440,height:1050},args:['--disable-extensions','--no-first-run']});
 const client=new DaemonClient({url:`ws://127.0.0.1:${p.port}/ws`,clientId:'project-settings-ui',clientType:'cli',reconnect:{enabled:false}});await client.connect();
 const call=(method,input={})=>client.invokePluginRpc('follow-up',method,input);
 try{

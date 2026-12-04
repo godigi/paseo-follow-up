@@ -1,0 +1,1 @@
+- Answer a question from its Needs-you row, on Home, in the sidebar and in the new workspace view: pick an option, with a few seconds to Undo. Read shows the whole question, every option explained, first.
