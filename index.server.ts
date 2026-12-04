@@ -25,6 +25,7 @@ import { agentContextPrompt, contextFor, deckCards, type ContextVia } from "./sh
 import { buildHome } from "./shared/home";
 import { workspaceNow } from "./shared/now";
 import { allNeeds, needsYou, seenOf } from "./shared/attention";
+import { anyUnsettled } from "./shared/optimistic-answers";
 import type { SortMode } from "./shared/sort";
 import type { ZodType, output as zOutput } from "zod";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -401,10 +402,7 @@ export default function contribute(server: PluginServerContext) {
         return prStates((await store.snapshot()).workspaces.find(w => w.enable_tracking && !w.archived && (w.mainAgentId === agentId || w.prs.some(p => p.registeredAgentId === agentId))));
       },
       async workspaceId(agentId) { return (await trackedMain(agentId))?.id ?? null; },
-      async openAsk(brief) {
-        const w = (await store.snapshot()).workspaces.find(w => w.id === brief.workspaceId);
-        return brief.questionIds.some(id => { const q = w?.questions.find(q => q.id === id); return !q || !q.answer && !q.closed; });
-      },
+      async openAsk(brief) { return anyUnsettled(brief.questionIds, (await store.snapshot()).workspaces.find(w => w.id === brief.workspaceId)?.questions ?? []); },
       // Decisions stored as questions follow the brief: a picked option is the developer's answer; a brief the agent
       // moved past closes its still-open questions so the panel doesn't keep stale ones.
       async settled(agentId, brief) {

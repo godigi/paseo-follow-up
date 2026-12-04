@@ -52,6 +52,9 @@ export function withPendingAnswers<W extends { id: string; mainAgentId?: string 
 export function settledAnswers(w: { id: string; questions: readonly Q[] }, pending: Readonly<Record<string, InFlightAnswer>>, key: (workspaceId: string, questionId: string) => string): string[] {
   return (w.questions ?? []).filter(q => { const p = pending[key(w.id, q.id)]; return !!p && (!!q.closed || !!q.answer && !((p.action ?? "send") === "send" && waitingToSend(q))); }).map(q => key(w.id, q.id));
 }
+/** Whether any of these questions (a brief's `questionIds`) is still open, or isn't among `questions`. */
+export const anyUnsettled = (ids: readonly string[], questions: readonly Pick<Q, "id" | "answer" | "closed">[]): boolean =>
+  ids.some(id => { const q = questions.find(x => x.id === id); return !q || !q.answer && !q.closed; });
 /** Recorded but not sent: copied, or put in the agent's chat (invariant 20). Send sends it. */
 const waitingToSend = (q: Q) => q.answer?.delivery.state === "copied" || q.answer?.delivery.state === "in-chat";
 
@@ -67,10 +70,11 @@ const ON_ITS_WAY = new Set<string>(["sending", "queued", "retrying", "sent"]);
 export function withSettledBrief<R extends { agentId?: string; brief?: { state: string; questionIds?: string[] } | null; needs?: { since: string } | null; snooze?: unknown }>(row: R, w: { mainAgentId?: string | null; questions: readonly (Q & { askedBy?: string | null })[] } | undefined): R {
   if (!w?.questions) return row;
   const b = row.brief;
-  const asked = b?.state === "open" && b.questionIds?.length ? b.questionIds.map(id => w.questions.find(x => x.id === id)) : null;
+  const linked = b?.state === "open" && b.questionIds?.length ? b.questionIds : null;
   // an-unrelated-answer-keeps-an-open-ask: while a question the open brief points at is still open (or isn't in this
   // copy), no other answer to this agent, queued, sending or delivered, clears its flag or its Later.
-  if (asked && !asked.every(q => !!q && (!!q.answer || !!q.closed))) return row;
+  if (linked && anyUnsettled(linked, w.questions)) return row;
+  const asked = linked?.map(id => w.questions.find(x => x.id === id)) ?? null;
   // An answer on its way to this agent (Send) is the developer's message once delivered: the flag it answers clears.
   const toThisAgent = (q: Q & { askedBy?: string | null }) => (q.askedBy ?? w.mainAgentId) === row.agentId;
   const answering = row.needs && w.questions.some(q => !!q.answer && ON_ITS_WAY.has(q.answer.delivery.state) && toThisAgent(q) && Date.parse(q.answer.delivery.at ?? q.answer.at) >= Date.parse(row.needs!.since));

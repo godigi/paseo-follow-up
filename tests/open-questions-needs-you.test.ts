@@ -10,7 +10,7 @@ import { cardHasLater, groupIn, park, startSession, sync } from "../shared/catch
 import { digestLine, workstreams } from "../shared/overseer";
 import { pillState } from "../shared/headline";
 import { rowMenu, flatItems } from "../shared/row-menu";
-import { withPendingAnswers, withSettledBrief } from "../shared/optimistic-answers";
+import { anyUnsettled, withPendingAnswers, withSettledBrief } from "../shared/optimistic-answers";
 import { withPendingRemovals, settledRemovals } from "../shared/optimistic-removals";
 import { outsideQuestions, withoutOwnerItems } from "../shared/outside-run";
 import { isAnswerDelivery } from "../shared/message-sender";
@@ -201,7 +201,8 @@ async function realInbox(t: TestContext, w: Workspace, prompt: () => string) {
   const directory: Directory = { async agents() { return agents; }, async workspaces() { return [{ id: W, name: "acme ops" }]; }, async agent(id) { return agents.find(a => a.id === id) ?? null; },
     async tail() { return [{ type: "user_message", text: prompt(), messageId: "m-turn" }]; }, async clearAttention() {} };
   const inbox = testStore(Inbox, root, { enabled: async () => ({ enable_inbox: true, enable_inbox_pr_closed: true }), directory, sources: { ledger: async () => [], defer: async () => false, session: async () => false, schedule: async () => false }, guard: async () => null, graceMs: 5, now: () => NOW,
-    briefs: { sink: async () => {}, call: async () => null, pr: async () => null, openAsk: async b => b.questionIds.some(id => { const q = w.questions.find(q => q.id === id); return !q || !q.answer && !q.closed; }) } });
+    // The worker's own rule (index.server.ts openAsk).
+    briefs: { sink: async () => {}, call: async () => null, pr: async () => null, openAsk: async b => anyUnsettled(b.questionIds, w.questions) } });
   const open = briefSchema.parse({ id: "brief:t1", turnId: "t1", state: "open", at: at(120), seq: 1, flagged: true, kind: "decision", source: "agent", ask: "Decide the rollout", questionIds: ["Q3", "Q4"], workspaceId: W, did: null, decisions: [], moves: [], facts: [] });
   await inbox.store.mutate(s => { s.importedAt = at(0); s.lastSeen = at(1); s.primedAt = at(0); s.notifiedAt = at(0); s.entries[MAIN] = { ...newEntry(MAIN), needs: flag(5), snooze: { until: at(900), at: at(6) }, brief: open }; });
   const entry = async () => (await inbox.store.snapshot()).entries[MAIN]!;
