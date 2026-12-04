@@ -11,8 +11,9 @@ import { briefAnswer, briefAnswers, briefAsks, briefStep, reviewersBriefPr, shou
 import { workspaceHeadline, sayNew, repeatsRow, flagHeadline, HEADLINE_WORD, FYI_KEYS, isAsk } from "./headline";
 import { finishOutlived, flagFate, newEntry, prEndEvent, REASONS, reduce, type InboxRow } from "./inbox";
 import { blockedOnDeveloper, completionCheck, liveWorkingTask, summary } from "./model";
-import { liveLine, needsYou, reviewersAskStands, type NeedItem } from "./attention";
-import { HOME_GROUPS, homeCounts, prChip, trackedGroup, type HomeModel } from "./home";
+import { activeNeeds, dismissPrint, isDeveloperAsk, liveLine, needKey, needsYou, reviewersAskStands, type NeedItem } from "./attention";
+import { withSettledBrief } from "./optimistic-answers";
+import { buildHome, HOME_GROUPS, homeCounts, prChip, trackedGroup, type HomeModel } from "./home";
 import { freshPriorities, type Priority } from "./priorities";
 import { agentCard, automaticHold, batchView, holdSuperseded } from "./status";
 import { conditionId, isCapped, mainWait, NO_PROGRESS_CAP, personHeld, personPart, sendDecision, stuckRepair } from "./send-decision";
@@ -745,7 +746,80 @@ export const INVARIANTS: Invariant[] = [
       return null;
     },
   },
+  {
+    id: "every-open-question-keeps-its-workspace-in-needs-you",
+    why: "2026-12-02: open questions, one holding a release, were out of Needs you and its count while any root agent in the workspace ran: Home covered the workspace with that agent's row and never drew them. Every question, and every answer that failed or isn't sent, has exactly one Needs-you row, whatever the agents are doing (askOwnerViolations).",
+    check(w, now) {
+      if (!w.enable_tracking || w.archived || !w.questions?.length && !w.outsideRun) return null;
+      // Without its PRs: whose row a question is doesn't depend on them, and Home's PR chips would walk every stack again
+      // (a-check-costs-linear-in-its-workspace).
+      const bare = { ...w, prs: [] };
+      const asks = needsYou(bare, now).filter(isDeveloperAsk);
+      if (!asks.length) return null;
+      const at = new Date(now).toISOString();
+      const row = (agentId: string, patch: Partial<InboxRow>) => ({ agentId, workspaceId: w.id, title: agentId, workspaceTitle: w.title, multiRoot: true, status: "idle", delegatedFrom: null, resumesAt: null, lastActivityAt: at,
+        needs: null, snooze: null, signedOffAt: null, undoable: false, seq: 1, muteTurn: false, enable_finish_flags: true, brief: null, ...patch }) as InboxRow;
+      const working = row("another-root", { status: "running" });
+      const flagged = row(w.mainAgentId, { needs: { reasons: [{ reason: "finished", at: new Date(0).toISOString(), detail: "", dedupeKey: "finished" }], since: new Date(0).toISOString() } });
+      for (const [name, rows] of [["main and another agent running", [row(w.mainAgentId, { status: "running" }), working]], ["main flagged, another running", [working, flagged]]] as const) {
+        const v = askOwnerViolations(buildHome({ rows: [...rows], tracked: [bare], paseo: [], now }), asks, w.id)[0];
+        if (v) return `${name}: ${v.detail}`;
+      }
+      return null;
+    },
+  },
+  {
+    id: "no-snooze-hides-a-question",
+    why: "2026-12-02: a row snooze, the developer's or an agent's, timed or until the next event, took a workspace's open questions out of Needs you with everything else, and the saved record didn't say whose it was. No workspace snooze hides a question or an unsent or failed answer.",
+    check(w, now) {
+      if (!w.enable_tracking || w.archived || !w.questions?.length && !w.outsideRun) return null;
+      const bare = { ...w, prs: [], snooze: null };
+      const items = needsYou(bare, now);
+      const asks = items.filter(isDeveloperAsk).length;
+      if (!asks) return null;
+      const left = activeNeeds({ ...bare, snooze: { until: "next-event", at: new Date(now).toISOString(), keys: items.map(needKey) } }, now).filter(isDeveloperAsk).length;
+      return left === asks ? null : `a workspace snooze hid ${asks - left} of ${asks} asks`;
+    },
+  },
+  {
+    id: "an-unrelated-answer-keeps-an-open-ask",
+    why: "2026-12-02: an answer to an earlier question, on its way or delivered, cleared the main agent's flag and its snooze while the agent's open brief still named four unanswered questions. While a linked question is open or missing, no other answer clears either.",
+    check(w, now) {
+      const open = w.questions?.find(q => isOpen(q));
+      if (!open || !w.mainAgentId) return null;
+      const at = new Date(now).toISOString();
+      const row = { agentId: w.mainAgentId, needs: { since: new Date(0).toISOString() }, snooze: { until: "next-event" }, brief: { state: "open", questionIds: [open.id] } };
+      const sent = { id: "Q-other", closed: null, askedBy: w.mainAgentId, answer: { choice: "A", at, delivery: { state: "sent", at } } };
+      return withSettledBrief(row, { mainAgentId: w.mainAgentId, questions: [open, sent] as never }) === row ? null : `an answer to another question cleared a flag whose brief asks ${open.id}`;
+    },
+  },
+  {
+    id: "an-old-dismissal-never-hides-a-new-delivery",
+    why: "2026-12-03, in review: a failed answer's dismissal didn't name the delivery attempt, and for another plugin's question read nothing at all, so removing one failure hid every later one under that question. A removed failed answer stays removed, and a later attempt shows.",
+    check(w, now) {
+      if (!w.enable_tracking || w.archived) return null;
+      const q = w.questions?.find(q => q.answer?.delivery.state === "failed");
+      if (!q) return null;
+      const bare = { ...w, prs: [], dismissed: [] };
+      const item = needsYou(bare, now).find(i => i.key === `answer:${q.id}`);
+      if (!item) return null;
+      const dismissed = [{ key: item.key, print: dismissPrint(item, bare), title: item.title, at: new Date(now).toISOString(), by: "developer" }];
+      if (needsYou({ ...bare, dismissed }, now).some(i => i.key === item.key)) return `${q.id}'s removed failure still shows`;
+      const answer = { ...q.answer!, delivery: { ...q.answer!.delivery, at: new Date(now + 1000).toISOString() } };
+      const again = { ...bare, dismissed, questions: w.questions.map(x => x === q ? { ...x, answer } : x) };
+      return needsYou(again, now).some(i => i.key === item.key) ? null : `${q.id}'s new failed delivery stays removed`;
+    },
+  },
 ];
+
+/** Each of these asks is owned by exactly one row of its workspace, in Needs you (every-open-question-keeps-its-workspace-in-needs-you). */
+export function askOwnerViolations(model: Pick<HomeModel, "byKey">, asks: readonly Pick<NeedItem, "key">[], workspaceId: string): { id: string; detail: string }[] {
+  const rows = [...model.byKey.values()].filter(s => s.workspaceId === workspaceId);
+  return asks.flatMap(i => {
+    const owners = rows.filter(s => s.owns?.includes(i.key));
+    return owners.length === 1 && owners[0]!.group === "needs" ? [] : [{ id: "every-open-question-keeps-its-workspace-in-needs-you", detail: `${i.key} is owned by ${owners.map(s => `${s.key} in ${s.group}`).join(", ") || "no row"}` }];
+  });
+}
 
 export function violations(w: Workspace, now: number): { id: string; detail: string }[] {
   // One reading: every invariant asks needsYou and batchView of the same workspace and clock (shared/status.ts perSnapshot).

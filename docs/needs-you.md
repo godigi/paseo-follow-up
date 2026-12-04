@@ -126,16 +126,20 @@
 | --- | --- |
 | `inbox_list` | `{ flagged_only? }` |
 | `sign_off` | `{ agentIds }` |
-| `snooze` | `{ agentIds, until }`: `next-event`, `1h`, `tonight`, `tomorrow`, `pr:<repo#n>` or an ISO time, stored as a time by `resolveUntil` |
+| `snooze` | `{ agentIds, until }`: `next-event`, `1h`, `tonight`, `tomorrow`, `pr:<repo#n>` or an ISO time, stored as a time by `resolveUntil`. Moves the flags only; the preview says what stays |
 | `set_finish_flags` | `{ agentIds, value }`: whether finished turns flag them |
-| `snooze_workspace` | `{ workspace, until }` or `{ workspace, bring_back: true }`: Later on a workspace-only Needs-you row (below) |
+| `snooze_workspace` | `{ workspace, until }` or `{ workspace, bring_back: true }`: Later on a workspace's own Needs-you row (below). The preview and the confirm name what moves and what stays; asks alone: no plan, nothing moves |
 | `inbox_act` | `{ action, agentIds, muteTurn? }`, where `action` is `undo` (the last sign-off or Later), `unsnooze` (Bring back now: ends a Later early), `mute_turn`, `unsorted_flag`, `unsorted_sign_off` or `batch_undo` |
 
-- **Workspace Later.** A workspace-only Needs-you row (a hold, repairs to send, a question with no agent flag) has no
-  inbox flag to snooze. Its Later (row menu, `snooze_workspace`, `follow.control` `snooze`) sets `Workspace.snooze`
-  over the needs it covers (`needKey`). `workspaceSnoozed()` in `shared/attention.ts` keeps the row in Later until the time passes or a new need
-  appears; Bring back now clears it. Every count (the header dot, the pill, Home) goes through `activeNeeds()`, so none
-  counts a workspace in Later; the panel's card stays, reading "Later until …". The Undo bar undoes it like an agent's Later. Invariant `snooze-can-wake`.
+- **Workspace Later.** A workspace's own Needs-you row (a hold, repairs to send) has no inbox flag to snooze. Its Later
+  (row menu, `snooze_workspace`, `follow.control` `snooze`) sets `Workspace.snooze` over every need on the workspace
+  (`needKey`), and moves all of them except the developer's asks ([below](#open-questions-stay-in-needs-you)). It
+  stands until the time passes or a new need of any kind appears (`laterNeeds`, `shared/attention.ts`); Bring back now
+  clears it. With asks beside it the menu reads "Snooze other items", and what was moved waits in a row of its own in
+  Later (`ws:<id>:later`); with nothing but asks there is no Later at all, and a request that finds only asks changes
+  nothing and offers no Undo. Every count (the header dot, the pill, Home) goes through `activeNeeds()`; the panel's
+  card lists what is parked under its own "Later until …" line, uncounted, or reads Later when that is all there is.
+  Invariant `snooze-can-wake`.
 - **A workspace Later under an agent flag.** If the main agent raises a flag while the workspace's own items are in
   Later, the agent's row shows and the workspace Later stays: it covers the workspace's items, which the flag doesn't
   change, and the developer chose its time. The agent's pane lists it under the agent's own Later, one row each
@@ -277,6 +281,34 @@ Queued with when it retries, Retrying, Failed with **Retry**, Not sent) and clea
   ([ai-roles.md](ai-roles.md)).
 - **Priority sort** reads `follow.priorities` ([ai-roles.md](ai-roles.md)).
 
+## Open questions stay in Needs you
+
+`every-open-question-keeps-its-workspace-in-needs-you`. The developer's asks are open questions (an outside run's
+included) and answers that failed or aren't sent yet (`isDeveloperAsk`, `shared/attention.ts`). Whatever the
+workspace's agents are doing, an ask is in Needs you and its count until it is answered, sent or removed.
+
+- **One owner row each** (`Workstream.owns`, `buildHome`): the main agent's Needs-you row, else the workspace's own
+  Needs-you row, else a row added for the asks alone (`purpose: "asks"`). The added row shows nothing else of the
+  workspace and nothing of an agent's: no sign-off, brief, permission, Merge, reviewers or repairs, and its pane's
+  reply goes to the main agent. Running, sending, snoozed and other agents' rows stay as they are and don't repeat the
+  asks.
+- **Everything reads that selection**: Home's list and counts, the added row's pane and More menu, next-item
+  (`nextNeeds`, `nextAgent`), the sidebar badge, the pill, Catch up, the Overseer digest, and `inbox_list`, which adds
+  one entry per workspace with asks (`entry: "workspace_questions"`, no agentId, not flagged, `asks` naming each). The
+  pill still leaves an outside run's asks to that plugin's own pill while it shows.
+- **No snooze hides an ask** (`no-snooze-hides-a-question`): not a workspace Later, an agent's flag snooze, an agent's
+  `snooze` or `snooze_workspace`, or a snooze saved before this rule, whose parked questions show again. Whatever
+  else such a snooze covered stays put off, and a new need still ends it, judged over the whole list. To clear a
+  question without answering, Remove it: it closes unanswered, Undo reopens it, and it doesn't come back by itself.
+  There is no timed Later for a single question.
+- **What each Later says it moves.** On an agent's flag, with questions on the workspace, it reads "Snooze agent flag"
+  (Home, the pill, the row menus, Catch up, the command palette) and moves the flag alone; the questions stay, under
+  the added row if the flag was their owner. A view of asks alone offers no Later.
+- **An unrelated answer keeps an open ask** (`an-unrelated-answer-keeps-an-open-ask`): while the agent's open brief
+  links a question that is open or missing, no other answer to that agent, queued, sending or delivered, clears its
+  flag or the flag's snooze (`withSettledBrief`; the turn a delivered answer starts, `Inbox.turnStarted`). The
+  developer's own words still do.
+
 ## Catch up
 
 Catch up deals Needs you one card at a time: act, next, act, next. Design and Tom's picks:
@@ -286,10 +318,19 @@ Catch up deals Needs you one card at a time: act, next, act, next. Design and To
   `home_sort`). Inside a workstream: a pending permission, each open question, every other Needs-you item, then the
   agent's own brief ask when nothing above speaks for it; a finished turn with nothing to decide is one card. Cards of
   one workstream sit together, so its context is read once. The client deals it from Home's model (no read of its
-  own); `catch_up_deck` deals the same deck for an agent.
+  own); `catch_up_deck` deals the same deck for an agent. A row deals only what it owns, and a question's or an
+  unsent answer's card is keyed by workspace and item (`ws:<id>|Q3`), so it holds when its owning row changes.
 - **The session** (`Session`, `startSession`, `settle`, `park`, `sync`, `nextPos`): pure, so the screen and the tests
   agree. A card that leaves Needs you elsewhere is `gone`, never pulled from under the developer; a new one joins at
-  the end; Skip moves a card behind the rest (a second pass picks it up); done cards stay so Back can show them.
+  the end; Skip moves a card behind the rest (a second pass picks it up); done cards stay so Back can show them. A move
+  is recorded on the card it was made on, by its key. **A returned ask is open again**
+  (`a-returned-ask-is-open-again`): a question's, unsent answer's or undelivered message's card that comes back to
+  Needs you (a refused answer or Remove, Undo, an outside ask made again), or shows another occurrence, opens again and
+  is next; from the finished screen it is the card on screen. Skip and More context stay navigation. While an ask's
+  detail isn't read, its card says loading or unavailable, never a finished turn's Sign off.
+- **Later** moves an agent's flag and nothing else (`a-card-s-later-moves-its-agent-s-flag-only`, `cardHasLater`):
+  "Snooze agent flag" on that flag's cards other than a question or an unsent answer, whose cards survive it. It is off
+  on those, and on a workspace's own cards.
 - **Two skips** (view-only, no server state; `VIEW_PARITY`): the card's Skip names what it skips ("Skip question",
   "Skip permission", "Skip merge", else "Skip card"), and its tooltip and accessible name say it comes back after the
   rest. Skip workspace (`skipWorkspace`) skips every card of the workspace still to act on at once, each counted as one
@@ -305,7 +346,7 @@ Catch up deals Needs you one card at a time: act, next, act, next. Design and To
   has no gesture primitive, so it is React Native's PanResponder and Animated (native driver off the web).
 - **Keys** (desktop web): every move has one, from the one list `CATCH_UP_KEYS` (`shared/catch-up.ts`) that the
   handler (`catchUpKey`), the hint line and the S sheet read. A–H pick, W writes your own answer, ⌘↵ sends, J/→ skip the card,
-  ⇧J skip the workspace, K/← back, M opens More context (1–4 pick an ask, ⌘↵ asks the agent), N adds a note, L Later,
+  ⇧J skip the workspace, K/← back, M opens More context (1–4 pick an ask, ⌘↵ asks the agent), N adds a note, L snoozes the agent's flag (not on a question),
   O Open chat, R goes to the queue (↑/↓ move, Enter opens, R again returns), V dictates (when Paseo has dictation),
   S shows the keys, X leaves. None is a combo
   Paseo binds (`PASEO_BOUND`): Paseo keeps ? (its shortcuts) and Esc (interrupt agent), so the sheet is S and leaving
@@ -568,6 +609,12 @@ second step. One request, `follow.dismiss` (`{ workspaceId, key }` for an
 item, `{ agentId }` for an agent's brief, `undo: true` for Undo); agents use `dismiss_item` (planned, audited, never
 their own brief, question or workspace; `dismiss_question` stays as the question-only alias).
 
+**A stale Remove or Retry is declined** (`a-stale-remove-or-retry-is-declined`). An outside ask's id comes round again,
+and a delivery can fail more than once, so the x and Retry on those send which occurrence they showed (`seen`:
+`seenOf`, `shared/attention.ts`) and the worker compares it: the exact one is removed or resent, a later one is left
+on screen, with a line saying why. The optimistic Remove hides that occurrence only, and an agent's `dismiss_item` or
+`queue_action` retry is confirmed against the occurrence its dry run saw.
+
 A dismissed item is pinned to what it is about (`dismissPrint`, `shared/attention.ts`): it stays hidden while that
 holds and comes back by itself when it changes, so a real new problem is never hidden. The record is
 `Workspace.dismissed` (key, print, title, when, by whom); a question closes as dismissed instead
@@ -586,8 +633,8 @@ Follow-up holds:
 | `decision` (a blocked task not yet a question) | Hides the ask; the task stays blocked (its state is the agent's) | A new revision or ask on the task | `dismissedItems` |
 | `hold` (Follow-up is paused) | Hides the ask; Follow-up stays paused and the panel still says so | A different pause reason | `dismissedItems` |
 | `check` (a PR action Follow-up couldn't confirm) | Hides the ask; the action record stays | Its result changing | `dismissedItems` |
-| `answer` (failed, or copied or in chat and not sent) | Hides the ask; the answer and its delivery stay as they are | Its delivery state changing (sent, failed again) | `dismissedItems` |
-| `message` (an undelivered forward or report) | Hides the ask; the queue item keeps retrying, Retry and Cancel stay in the queue | Its state changing (queued to failed) | `dismissedItems` |
+| `answer` (failed, or copied or in chat and not sent) | Hides the ask; the answer and its delivery stay as they are | Another delivery state or attempt (sent, failed again), or a new answer. A dismissal 2.6.0 saved covers what was there when it was made | `dismissedItems` |
+| `message` (an undelivered forward or report) | Hides the ask; the queue item keeps retrying, Retry and Cancel stay in the queue | Its state changing (queued to failed), or failing again after a Retry | `dismissedItems` |
 | Nobody's on it: a raised Linear issue (decision Q8) or an urgent Compass ask, no workspace | Hides the row (`follow.dismiss` with `issue`; `linear-queue.json` `dismissed` and `compass.json` `removed`) | A later raise, or a later Compass note on the issue | Nothing: no agent owns it ([morning-brief.md](morning-brief.md#in-the-brief)) |
 
 ## Opening the PR a row names

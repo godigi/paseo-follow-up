@@ -2609,6 +2609,32 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    and maintainers can merge. Guarded by `tests/who-merges.test.ts`, `tests/pr-workflow.test.ts` and `INVARIANTS`
    ([docs/prs.md](docs/prs.md#who-merges)).
 
+209. **Every open question keeps its workspace in Needs you** (`every-open-question-keeps-its-workspace-in-needs-you`).
+   The developer's asks (open questions, an outside run's included, and answers that failed or aren't sent:
+   `isDeveloperAsk`, `shared/attention.ts`) are in Needs you and its count whatever the workspace's agents are doing,
+   and each has exactly one owner row (`Workstream.owns`, `buildHome`): the main agent's Needs-you row, else the
+   workspace's own, else a row added for the asks alone (`purpose: "asks"`), which carries nothing else of the
+   workspace and nothing of an agent's (`flagAgentOf`, `paneNeeds`): no Merge, sign-off, brief or permission, and its
+   reply goes to the main agent. Home, next-item, the badge, the pill, Catch up, the Overseer digest and `inbox_list`
+   read that selection. **No snooze hides an ask** (`no-snooze-hides-a-question`, `laterNeeds`): a workspace Later
+   moves everything else and is judged over the whole list, so a new need still ends it; one saved before this rule
+   parks no question. Where asks show, a Later says what it moves ("Snooze agent flag", "Snooze other items"); asks
+   alone offer none, and a request that finds only asks moves nothing and offers no Undo, the agent tools included.
+   Nothing puts a single question off: it leaves by being answered or removed. **An unrelated answer keeps an open
+   ask** (`an-unrelated-answer-keeps-an-open-ask`): while the open brief links a question that is open or missing, no
+   other answer, queued, sending or delivered, clears the flag or its snooze (`withSettledBrief`,
+   `Inbox.turnStarted`). **A returned ask is open again** (`a-returned-ask-is-open-again`): Catch up keys ask cards by
+   workspace and item, records a move on the card by its key, and reopens one that comes back or shows another
+   occurrence; unread detail reads loading or unavailable, never Sign off; its Later moves an agent's flag only.
+   **A stale Remove or Retry is declined** (`a-stale-remove-or-retry-is-declined`): for an outside ask and a delivery
+   failure the request names the occurrence shown (`seenOf`) and the worker compares it; a dismissal 2.6.0 stored still
+   covers exactly what it removed. 2026-12-02: open questions, one holding a release, were out of Needs you while any
+   root agent ran, an answer to an earlier question cleared the flag under a brief naming four unanswered ones, and a
+   retried Remove could dismiss a newer failure. Guarded by `tests/open-questions-needs-you.test.ts`,
+   `tests/open-questions-surfaces.test.ts`, `tests/open-questions-catch-up.test.ts`,
+   `tests/open-questions-worker.test.ts` and `INVARIANTS`
+   ([docs/needs-you.md](docs/needs-you.md#open-questions-stay-in-needs-you)).
+
 ## Bugs
 
 Every bug is fixed for its whole class:

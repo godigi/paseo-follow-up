@@ -25,7 +25,8 @@ The name is **Catch up** (one constant, `MODE` in `shared/catch-up.ts`; code ide
 | Item | every other Needs-you row: Merge, Add reviewers, Send N tasks, an unsent or failed answer (Send, Retry), Resume, Retry, Check state, a blocked task | that row's own button |
 | Finished | a flagged finished turn with nothing above | Sign off |
 
-A workspace with two questions and a merge is three cards. Snoozed items (Later) aren't in the deck.
+A workspace with two questions and a merge is three cards. Snoozed items (Later) aren't in the deck; questions and
+unsent answers can't be snoozed.
 
 **Order.** Home's Needs-you order, so the deck never disagrees with the list the developer already sees: blocking asks
 first (permissions, errors, questions that stopped an agent, decisions), then actions (merge, reviewers, sends), then
@@ -109,7 +110,7 @@ Every action is one tap, and the card leaves the moment it is taken. The work ru
 | **Add context** | The note field under the options: words for the agent with the answer ("The developer added: …"). Without answering: the same field with Send note, a plain message to the agent; the card stays. |
 | **More context** | See below. |
 | **Skip** | Moves on; the card waits at the end ("Go through 2 skipped"). Nothing changes on the server. |
-| **Later** | The row's Later (snooze), the same four choices as Home; the card leaves the deck. |
+| **Snooze agent flag** (Later) | The agent's flag, the same four choices as Home; its cards leave the deck, its questions stay. Off on a question's card and on a workspace's own. |
 | **The item's own button** | Merge, Add reviewers, Send N tasks, Allow, Sign off, Retry: the Needs-you row's own button, the same path. |
 | **Open chat** | The agent's chat (desktop docks the panel beside it), the deck keeps its place. |
 
