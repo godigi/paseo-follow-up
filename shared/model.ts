@@ -208,7 +208,8 @@ export const workspaceSchema = z.object({
   enable_tracking: z.boolean().default(false), enable_auto_sends: z.boolean().default(false), hold: z.string().nullable(), archived: z.boolean(),
   /**
    * Later on a workspace-only Needs-you row (no inbox flag to snooze): `until` an ISO time or "next-event", over the
-   * needs it was set on (`keys`, needKey). A new need or the time ends it (workspaceSnoozed). Null: not snoozed.
+   * needs it was set on (`keys`, needKey). A new need or the time ends it (laterNeeds). Null: not snoozed. It never
+   * hides a question or an unsent or failed answer.
    */
   snooze: z.object({ until: z.string(), at: z.string(), keys: z.array(z.string()) }).nullable().optional(),
   /**
@@ -282,7 +283,7 @@ export const workspaceSchema = z.object({
    * didn't go out: Failed, or Queued past MESSAGE_STUCK_MS. The message queue writes it (server/message-queue.ts) and
    * clears an entry once its item is sent or cancelled; Needs you shows each with Retry and Cancel.
    */
-  undelivered: z.array(z.object({ id: z.string().max(400), agentId: idSchema, agentTitle: z.string().nullable(), state: z.enum(["queued", "failed"]), reason: z.string().nullable(), since: z.string() })).max(20).optional(),
+  undelivered: z.array(z.object({ id: z.string().max(400), agentId: idSchema, agentTitle: z.string().nullable(), state: z.enum(["queued", "failed"]), reason: z.string().nullable(), since: z.string(), /** When it entered this state; absent on entries saved before this field. */ at: z.string().optional() })).max(20).optional(),
   /**
    * Follow-up is holding back its GitHub reads for this workspace's PRs until `until` (GitHub's reset): the account's
    * GraphQL budget is under the reserve Follow-up leaves for agents (shared/poll.ts). Null or absent: reads run.

@@ -27,6 +27,8 @@ import { agentAnswered, autoSentLastHour, autoTurnsPerHour, DEFAULT_MAX_AUTO_SEN
 import { isRepair } from "../shared/task-rows";
 import { outsideQuestions, parseOutsideId, type OutsideRun } from "../shared/outside-run";
 import { dismissItem, undoDismissItem } from "./dismiss";
+import { allNeeds, seenOf } from "../shared/attention";
+import { staleRetry } from "../shared/errors";
 import { applyOutsideRun, comebacks, outsideItemId, projectOutside, recordOutsideAnswer, resolveOutside } from "./outside-answers";
 export { settleUnacknowledged, UNACKNOWLEDGED_MS, NO_PROGRESS_CAP, repairWait, QUIET_WAIT } from "../shared/send-decision";
 
@@ -529,10 +531,11 @@ export class Engine {
     return activated;
   }
   /** Records the developer's answer, then queues it unless they chose to copy it or put it in chat. */
-  async answer(workspaceId: string, questionId: string, choice: string, words: string | undefined, action: AnswerAction, actor: Actor = DEVELOPER, images: ImageRef[] = []): Promise<{ workspace: Workspace; question: Question }> {
-    if (parseOutsideId(questionId)) return this.answerOutside(workspaceId, questionId, choice, words, action, actor, images);
+  async answer(workspaceId: string, questionId: string, choice: string, words: string | undefined, action: AnswerAction, actor: Actor = DEVELOPER, images: ImageRef[] = [], seen?: string): Promise<{ workspace: Workspace; question: Question }> {
+    if (parseOutsideId(questionId)) return this.answerOutside(workspaceId, questionId, choice, words, action, actor, images, seen);
     await this.store.mutateWorkspace(workspaceId, w => {
       if (!w.enable_tracking || w.archived) throw new Error("Follow-up isn't following this workspace. Turn it back on in Follow-up settings, under Workspace exceptions.");
+      if (action === "resend") this.declineStaleRetry(w, questionId, seen);
       developerAnswer(w, questionId, choice, words, action, this.now(), actor);
       if (!w.questions.some(isOpenQuestion)) w.updatedAt = new Date(this.now()).toISOString();
     });
@@ -547,6 +550,12 @@ export class Engine {
     }
     const workspace = findWorkspace(await this.store.snapshot(), workspaceId);
     return { workspace, question: workspace.questions.find(q => q.id === questionId)! };
+  }
+  /** a-stale-remove-or-retry-is-declined: a Retry names the failed delivery it showed; another attempt since declines it. */
+  private declineStaleRetry(w: Workspace, questionId: string, seen: string | undefined): void {
+    if (seen === undefined) return;
+    const item = allNeeds(w, this.now()).find(i => i.key === `answer:${questionId}`);
+    if (!item || seenOf(item) !== seen) throw new Error(staleRetry(`Your ${questionId} answer`));
   }
   /**
    * The developer dismisses a question (or an agent for them), or undoes that. Only the record changes: nothing is
@@ -572,7 +581,7 @@ export class Engine {
    * An outside run's ask ("Progress Q1", server/outside-answers.ts): read the run fresh, record the answer, and queue
    * the owner's own message to the agent that asked. The queue re-checks the owner's answers right before it goes.
    */
-  private async answerOutside(workspaceId: string, questionId: string, choice: string, words: string | undefined, action: AnswerAction, actor: Actor, images: ImageRef[]): Promise<{ workspace: Workspace; question: Question }> {
+  private async answerOutside(workspaceId: string, questionId: string, choice: string, words: string | undefined, action: AnswerAction, actor: Actor, images: ImageRef[], seen?: string): Promise<{ workspace: Workspace; question: Question }> {
     const before = findWorkspace(await this.store.snapshot(), workspaceId);
     if (!before.enable_tracking || before.archived) throw new Error("Follow-up isn't following this workspace. Turn it back on in Follow-up settings, under Workspace exceptions.");
     const fresh = this.gateway.outsideRun ? await this.gateway.outsideRun(before).catch(() => before.outsideRun) : before.outsideRun;
@@ -580,6 +589,7 @@ export class Engine {
     let item: NewQueueItem | null = null;
     await this.store.mutateWorkspace(workspaceId, w => {
       applyOutsideRun(w, run);
+      if (action === "resend") this.declineStaleRetry(w, questionId, seen);
       item = recordOutsideAnswer(w, run, questionId, choice, words, action, actor, this.now());
     });
     if (item && this.queue) this.queue.enqueue({ ...(item as NewQueueItem), ...(images.length ? { images } : {}) });

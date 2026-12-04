@@ -54,7 +54,16 @@ const MOOT = [/^This brief was (replaced by a newer one|already answered or sign
   // Dismiss (server/dismiss.ts, Inbox.dismiss): the item left Needs you by itself, or another surface dismissed it first.
   /^\S+ is already (gone from Needs you|dismissed)\./, /^This agent's ask is already gone from Needs you\./,
   // A shown card's Remove (follow.card-act): its agent or another surface removed it first.
-  /^That card is already gone\./];
+  /^That card is already gone\./,
+  / changed since you saw it, so nothing was removed\.$/];
+
+/**
+ * a-stale-remove-or-retry-is-declined: a Remove or Retry named an occurrence that is no longer there (the ask was made
+ * again, the message failed again), so it did nothing and the newer one stays on screen.
+ */
+export const staleRemoval = (name: string) => `${name} changed since you saw it, so nothing was removed.`;
+export const staleRetry = (name: string) => `${name} changed since you saw it, so nothing was sent.`;
+export const isStaleRemoval = (error: unknown) => / changed since you saw it, so nothing was removed\.$/.test(errorText(error));
 
 /**
  * A refusal that means the action is moot, not failed: what it acts on was already answered, replaced or withdrawn

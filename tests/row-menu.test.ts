@@ -20,7 +20,7 @@ const keys = (input: RowMenuInput) => rowMenu(input).map(sec => [sec.key, sec.it
 const hold: NeedItem = { kind: "hold", key: "hold", title: "Follow-up is paused", detail: "Paused" };
 const send = (blocker: string | null): NeedItem => ({ kind: "send", key: "send:b1", batchId: "b1", title: "Send", tasks: ["Fix lint", "Rebase"], what: "2 repairs", blocker });
 const retry = (exhausted: boolean): NeedItem => ({ kind: "retry", key: "retry:b2", batchId: "b2", title: "Retry", detail: "", exhausted });
-const question = (id: string): NeedItem => ({ kind: "question", key: `question:${id}`, questionId: id, title: `${id} · Pick a rollout`, detail: "Which one?", state: "stopped", big: null });
+const question = (id: string): NeedItem => ({ kind: "question", key: `question:${id}`, questionId: id, occurrence: id, title: `${id} · Pick a rollout`, detail: "Which one?", state: "stopped", big: null });
 
 test("a flagged row leads with Later, today's four choices, then Sign off", () => {
   const menu = rowMenu({ ...base, flagged: true });

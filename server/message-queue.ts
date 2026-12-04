@@ -432,9 +432,13 @@ export class MessageQueue {
  * The Needs-you entry (Workspace.undelivered) for a message with no card of its own (kind `message`): one that is
  * Failed, or still waiting MESSAGE_STUCK_MS (times the harness time scale) after it was queued. Null: it shows nothing (sent, cancelled, or not stuck yet).
  */
-export function undeliveredEntry(item: QueueItem, now: number, agentTitle: string | null, since: string | null, scale = 1): NonNullable<Workspace["undelivered"]>[number] | null {
+export function undeliveredEntry(item: QueueItem, now: number, agentTitle: string | null, since: string | null, scale = 1, prior?: NonNullable<Workspace["undelivered"]>[number]): NonNullable<Workspace["undelivered"]>[number] | null {
   const waiting = item.state === "queued" || item.state === "uncertain" || item.state === "sending";
   const stuck = item.state === "failed" || waiting && Date.parse(item.createdAt) + MESSAGE_STUCK_MS * scale <= now;
   if (!stuck || !item.ref.agentId) return null;
-  return { id: item.id, agentId: item.ref.agentId, agentTitle, state: item.state === "failed" ? "failed" : "queued", reason: item.reason, since: since ?? new Date(now).toISOString() };
+  const state = item.state === "failed" ? "failed" : "queued";
+  // When it entered this state, kept while it stays in it (an entry from before keeps having none): a message that
+  // fails again after a Retry is a new occurrence (a-stale-remove-or-retry-is-declined).
+  const at = prior?.state === state ? prior.at : new Date(now).toISOString();
+  return { id: item.id, agentId: item.ref.agentId, agentTitle, state, reason: item.reason, since: since ?? new Date(now).toISOString(), ...(at ? { at } : {}) };
 }

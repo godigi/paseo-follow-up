@@ -1,6 +1,7 @@
 import { parseOutsideId } from "../shared/outside-run";
 import { actorBy, type Actor } from "../shared/actor";
-import { allNeeds, dismissPrint, isDismissedNeed, type NeedItem } from "../shared/attention";
+import { allNeeds, dismissalCovers, dismissPrint, isDismissedItem, seenOf, type NeedItem } from "../shared/attention";
+import { staleRemoval } from "../shared/errors";
 import type { Workspace } from "../shared/model";
 import { dismissQuestion, undoDismiss } from "./questions";
 
@@ -28,18 +29,23 @@ function refuseOwn(w: Workspace, actor: Actor): void {
     throw new Error("This is your own workspace's Needs you: what it asks is the developer's to dismiss. dismiss_item dismisses another workspace's items for the developer.");
 }
 
-export function dismissItem(w: Workspace, key: string, actor: Actor, now: number): { name: string; owner?: string } {
+/**
+ * `seen`: which occurrence of an outside ask or a delivery failure the caller showed (seenOf). The key comes round
+ * again for these, so a Remove that names an occurrence no longer there is declined (a-stale-remove-or-retry-is-declined).
+ */
+export function dismissItem(w: Workspace, key: string, actor: Actor, now: number, seen?: string): { name: string; owner?: string } {
   const question = /^question:(Q\d+)$/.exec(key)?.[1];
   if (question) { dismissQuestion(w, question, actor, now); return { name: question }; }
   const item = allNeeds(w, now).find(i => i.key === key);
   // Moot, not failed: the item left Needs you by itself (merged, sent, resumed) before the click landed.
   if (!item) throw new Error(`${key} is already gone from Needs you.`);
+  if (isDismissedItem(w, item)) throw new Error(`${key} is already dismissed.`);
+  if (seen !== undefined && seenOf(item) !== seen) throw new Error(staleRemoval(dismissName(item)));
   const print = dismissPrint(item, w);
-  if (isDismissedNeed(w, key, print)) throw new Error(`${key} is already dismissed.`);
   refuseOwn(w, actor);
   // Keep only dismissals that still hold: a changed item's old print would never match again.
-  const live = new Map(allNeeds(w, now).map(i => [i.key, dismissPrint(i, w)]));
-  w.dismissed = [...(w.dismissed ?? []).filter(d => d.key !== key && live.get(d.key) === d.print),
+  const live = allNeeds(w, now);
+  w.dismissed = [...(w.dismissed ?? []).filter(d => d.key !== key && live.some(i => dismissalCovers(d, i, w))),
     { key, print, title: item.title.slice(0, 400), at: new Date(now).toISOString(), by: actorBy(actor) }].slice(-100);
   // An outside run's ask or stuck item is hidden here only: its owner still shows it open (the toast says so).
   const owner = item.kind === "stuck" ? item.plugin : item.kind === "question" ? parseOutsideId(item.questionId)?.plugin : undefined;
@@ -61,5 +67,5 @@ export function undoDismissItem(w: Workspace, key: string, actor: Actor): { name
 export function dismissedNeeds(w: Workspace, now: number): NonNullable<Workspace["dismissed"]> {
   if (!w.dismissed?.length) return [];
   const all = allNeeds(w, now);
-  return w.dismissed.filter(d => all.some(i => i.key === d.key && dismissPrint(i, w) === d.print));
+  return w.dismissed.filter(d => all.some(i => dismissalCovers(d, i, w)));
 }

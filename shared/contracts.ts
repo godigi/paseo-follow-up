@@ -212,14 +212,18 @@ export const dismissRpc = defineRpc({ name: "follow.dismiss", input: z.strictObj
   /** A "Nobody's on it" row (it has no workspace), by its issue key: the queue's raise and Compass's asks on it alike. */
   issue: z.string().regex(/^[A-Za-z][A-Za-z0-9]*-\d+$/).max(30).optional(),
   /** One Compass suggestion, by its note id (New's Remove, or a row Compass alone put in Needs you). */
-  compass: z.string().min(1).max(80).optional(), undo: z.boolean().optional() })
+  compass: z.string().min(1).max(80).optional(), undo: z.boolean().optional(),
+  /** Which occurrence of a workspace item the Remove showed (shared/attention.ts seenOf): another one declines it. */
+  seen: z.string().max(2000).optional() })
   .refine(i => [!!i.agentId, !!(i.workspaceId && i.key), !!i.issue, !!i.compass].filter(Boolean).length === 1, "Give workspaceId and key for a Needs-you item, agentId for an agent's brief, issue for a Nobody's-on-it row, or compass for a Compass suggestion."),
   /** `owner`: an outside run's item was hidden in Follow-up only and its owner still shows it open ("Progress"). */
   output: z.object({ name: z.string(), owner: z.string().optional() }) });
 /** `questionId`: Follow-up's "Q1", or an outside run's ask, "Progress Q1" (server/outside-answers.ts). */
 export const answerQuestionRpc = defineRpc({ name: "follow.answer-question", input: z.object({ workspaceId: idSchema, questionId: z.string().regex(QUESTION_REF), choice: z.string().trim().min(1).max(200), words: z.string().trim().max(2000).optional(), action: z.enum(["send", "copy", "chat", "resend"]),
   /** Pasted images (shared/images.ts): they ride the answer's message, on Send only. */
-  images: imageUploadsSchema.optional() }), output: z.object({ workspace: workspaceSchema, question: questionSchema }) });
+  images: imageUploadsSchema.optional(),
+  /** On a Retry (resend) of a failed delivery: the occurrence it showed; another attempt since declines it. */
+  seen: z.string().max(2000).optional() }), output: z.object({ workspace: workspaceSchema, question: questionSchema }) });
 // Cards an agent shows the developer (shared/cards.ts, docs/cards.md). show is the agent's; the rest the view's, with agent parity.
 const cardOut = cardSchema.extend({ freshness: z.object({ kind: z.enum(["live", "updated", "stale", "old"]), label: z.string() }), summary: z.string(), contents: z.string(), question: z.string().nullable() });
 export const showRpc = defineRpc({ name: "follow.show", input: z.object({ agentId: idSchema }).passthrough(), output: z.object({ workspaceId: idSchema, id: z.string(), shown: z.boolean(), removed: z.boolean().optional(), blocks: z.number(), bytes: z.number(), notes: z.array(z.string()) }) });
@@ -287,7 +291,9 @@ export const needsYouRpc = defineRpc({ name: "follow.needs-you", input: z.strict
 /** Home's detail pane: the full stored brief for one agent (the list carries only its one-liner). */
 // The message queue (server/message-queue.ts): what waits to go to agents, and Retry or Cancel on one item.
 export const queueListRpc = defineRpc({ name: "follow.queue-list", input: z.strictObject({ workspaceId: idSchema.optional(), agentId: idSchema.optional() }), output: z.object({ items: z.array(queueViewSchema), recent: z.array(queueViewSchema) }) });
-export const queueActionRpc = defineRpc({ name: "follow.queue-action", input: z.strictObject({ itemId: z.string().min(1).max(400), action: z.enum(["retry", "cancel"]) }), output: z.object({ item: queueViewSchema }) });
+export const queueActionRpc = defineRpc({ name: "follow.queue-action", input: z.strictObject({ itemId: z.string().min(1).max(400), action: z.enum(["retry", "cancel"]),
+  /** On a Retry of a Needs-you message: the occurrence it showed (shared/attention.ts seenOf); another declines it. */
+  seen: z.string().max(2000).optional() }), output: z.object({ item: queueViewSchema }) });
 export const inboxBriefRpc = defineRpc({ name: "follow.inbox-brief", input: z.strictObject({ agentId: idSchema }), output: z.object({ brief: briefSchema.nullable() }) });
 /** An option letter, or "other" (Something else, which needs words). */
 export const briefChoiceSchema = z.string().regex(/^(?:[A-Z]|other)$/);

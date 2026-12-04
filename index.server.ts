@@ -1,5 +1,5 @@
 import { pathToFileURL } from "node:url";
-import { plainError } from "./shared/errors";
+import { plainError, staleRetry } from "./shared/errors";
 import { TranscriptTitleLookup, TranscriptTitleStore, trackedTitleTranscripts } from "./server/transcript-titles";
 import { fillLinkedTitles, fillWorkspaceTitles, localTitles, workspaceNeedsTitles, type TitleIndex } from "./shared/local-titles";
 import { stopWorker } from "./server/teardown";
@@ -24,7 +24,7 @@ import { agentQuestionPrompt, noteQuestionNext, questionHistory, questionsByWork
 import { agentContextPrompt, contextFor, deckCards, type ContextVia } from "./shared/catch-up";
 import { buildHome } from "./shared/home";
 import { workspaceNow } from "./shared/now";
-import { needsYou } from "./shared/attention";
+import { allNeeds, needsYou, seenOf } from "./shared/attention";
 import type { SortMode } from "./shared/sort";
 import type { ZodType, output as zOutput } from "zod";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -464,7 +464,7 @@ export default function contribute(server: PluginServerContext) {
       const w = (await store.snapshot()).workspaces.find(w => w.id === item.key && w.enable_tracking && !w.archived);
       if (!w) return;
       const has = w.undelivered?.find(m => m.id === item.id);
-      const entry = undeliveredEntry(item, Date.now(), gateway.directory.cached(item.ref.agentId!)?.title ?? null, has?.since ?? null, queue.scale);
+      const entry = undeliveredEntry(item, Date.now(), gateway.directory.cached(item.ref.agentId!)?.title ?? null, has?.since ?? null, queue.scale, has);
       if (!entry && !has || entry && has && JSON.stringify(entry) === JSON.stringify(has)) return;
       await store.mutateWorkspace(w.id, x => {
         const rest = (x.undelivered ?? []).filter(m => m.id !== item.id);
@@ -1148,7 +1148,7 @@ export default function contribute(server: PluginServerContext) {
   });
   handle(rpc.dismissQuestionRpc, async ({ workspaceId, questionId, undo }, context) => { await requireReady(); return engine.dismiss(workspaceId, questionId, !!undo, actorOf(context)); });
   // dismissing-anything-in-needs-you-sends-the-agent-nothing: one path for every kind; only records change.
-  handle(rpc.dismissRpc, async ({ workspaceId, key, agentId, issue, compass: note, undo }, context) => {
+  handle(rpc.dismissRpc, async ({ workspaceId, key, agentId, issue, compass: note, undo, seen }, context) => {
     await requireReady();
     const actor = actorOf(context);
     if (agentId) return inbox.dismiss(agentId, !!undo, actor);
@@ -1160,15 +1160,15 @@ export default function contribute(server: PluginServerContext) {
       catch (error) { if (asks) return { name: issue.toUpperCase() }; throw error; }
     }
     return store.mutateWorkspace(workspaceId!, w => {
-      const r = undo ? undoDismissItem(w, key!, actor) : dismissItem(w, key!, actor, Date.now());
+      const r = undo ? undoDismissItem(w, key!, actor) : dismissItem(w, key!, actor, Date.now(), seen);
       w.updatedAt = new Date().toISOString();
       return r;
     });
   });
-  handle(rpc.answerQuestionRpc, async ({ workspaceId, questionId, choice, words, action, images }, context) => {
+  handle(rpc.answerQuestionRpc, async ({ workspaceId, questionId, choice, words, action, images, seen }, context) => {
     await requireReady();
     // Images go only with a send (Copy and Put in chat send nothing).
-    return withImages(action === "send" || action === "resend" ? images : undefined, refs => engine.answer(workspaceId, questionId, choice, words, action, actorOf(context), refs));
+    return withImages(action === "send" || action === "resend" ? images : undefined, refs => engine.answer(workspaceId, questionId, choice, words, action, actorOf(context), refs, seen));
   });
   handle(rpc.declareDoneRpc, async ({ agentId, summary }, { paseo }) => { await requireReady(); return engine.declareDone(agentId, summary, await callerWorkspaceId(agentId, paseo, false)); });
   handle(rpc.acknowledgeRpc, async ({ agentId, batchId, outcome, result, humanOnly, waitingOn }, { paseo }) => {
@@ -2192,8 +2192,14 @@ export default function contribute(server: PluginServerContext) {
     return { items: items.map(queueView), recent: recent.map(queueView) };
   });
   // Retry or Cancel one item: the card's buttons, Needs you's message row and follow_queue_action run this.
-  handle(rpc.queueActionRpc, async ({ itemId, action }) => {
+  handle(rpc.queueActionRpc, async ({ itemId, action, seen }) => {
     await requireReady();
+    // a-stale-remove-or-retry-is-declined: the message failed again (or went) since the card that was clicked.
+    if (action === "retry" && seen !== undefined) {
+      const w = (await store.snapshot()).workspaces.find(w => w.undelivered?.some(m => m.id === itemId));
+      const item = w ? allNeeds(w, Date.now()).find(i => i.key === `message:${itemId}`) : undefined;
+      if (!item || seenOf(item) !== seen) throw new Error(staleRetry("That message"));
+    }
     const item = action === "retry" ? await queue.retry(itemId) : await queue.cancel(itemId, "Cancelled; it won't be sent.");
     return { item: queueView(item) };
   });

@@ -18,7 +18,7 @@ import { downstackScan, githubApproved, graphiteReady, isGithubFlow, mergeBlocke
 import { configuredReviewers, noReviewers, reviewersAsk, suggestedReviewers } from "./reviewers";
 import { developerMerges, maintainersWait, whoMerges } from "./pr-workflow";
 import { awaitingSend, isOpen as questionOpen, questionState, type QuestionState } from "./questions";
-import { isOutsideId, outsideQuestions, runOpen } from "./outside-run";
+import { allQuestions, isOutsideId, outsideQuestions, runOpen } from "./outside-run";
 
 /** One colour language for the stack bar, rail nodes and overview bars. */
 export type PrTone = "merged" | "approved" | "danger" | "warning" | "pending" | "draft" | "closed" | "unknown";
@@ -182,16 +182,16 @@ type NeedItemBase =
   /** `finish`: the Done check. It never auto-sends, so it always waits on you. */
   | { kind: "send"; key: string; batchId: string; title: string; tasks: string[]; /** "2 repairs": what the message holds, in the developer's words (send-words). */ what: string; blocker: string | null; finish?: true }
   | { kind: "decision"; key: string; obligationId: string; title: string; detail: string }
-  | { kind: "question"; key: string; questionId: string; title: string; detail: string; state: QuestionState; big: string | null }
+  | { kind: "question"; key: string; questionId: string; /** Which ask under this key (occurrenceOf). */ occurrence: string; title: string; detail: string; state: QuestionState; big: string | null }
   /**
    * An outside run's stuck item (shared/outside-run.ts): a ticket blocked on something that isn't another ticket, or one
    * the agent set stuck; never overdue. Open chat, never a question. `plugin` names the owner ("From Progress · …").
    */
   | { kind: "stuck"; key: string; plugin: string; title: string; detail: string }
-  | { kind: "answer"; key: string; questionId: string; title: string; detail: string; waiting?: "copied" | "in-chat" }
+  | { kind: "answer"; key: string; questionId: string; /** Which answer and delivery attempt (occurrenceOf). */ occurrence: string; title: string; detail: string; waiting?: "copied" | "in-chat" }
   | { kind: "check"; key: string; actionId: string; title: string; detail: string }
   /** A forward or report to an agent that didn't go out (Workspace.undelivered): Retry or Cancel its queue item. */
-  | { kind: "message"; key: string; itemId: string; title: string; detail: string }
+  | { kind: "message"; key: string; itemId: string; /** Which failure or wait of this message (occurrenceOf). */ occurrence: string; title: string; detail: string }
   | { kind: "merge"; key: string; prKey: string; number: number; title: string; detail: string }
   | { kind: "reviewers"; key: string; prKey: string; number: number; /** Whom Follow-up suggests (reviewerLabel). */ suggested: string[]; title: string; detail: string };
 /**
@@ -229,23 +229,63 @@ export function cappedTitle(t: Pick<Task, "kind" | "target" | "title">): string 
   }
 }
 
+/**
+ * The developer's own asks (every-open-question-keeps-its-workspace-in-needs-you): open questions, an outside run's
+ * included, and answers that failed or aren't sent yet. Whatever its agents are doing, a workspace with one is in
+ * Needs you, and no snooze hides it: it leaves by being answered, sent or removed.
+ */
+export const isDeveloperAsk = (i: Pick<NeedItem, "kind">) => i.kind === "question" || i.kind === "answer";
+/** The same, from an item's key (a row's `owns`). */
+export const isDeveloperAskKey = (key: string) => key.startsWith("question:") || key.startsWith("answer:");
+/**
+ * Which instance of a question, an unsent or failed answer or an undelivered message an item is (null for anything
+ * else, which has no second instance under one key that a Remove or Retry could confuse): what the client's Remove and
+ * Retry say they saw, for the worker to compare (a-stale-remove-or-retry-is-declined).
+ */
+export const occurrenceOf = (i: NeedItem): string | null => i.kind === "question" || i.kind === "answer" || i.kind === "message" ? i.occurrence : null;
+/**
+ * The occurrence a Remove carries: an outside run's ask (its id comes round again) or a delivery failure. Follow-up's
+ * own question has none: its id is used once, and Remove closes it.
+ */
+export const seenOf = (i: NeedItem): string | undefined => i.kind === "question" && !isOutsideId(i.questionId) ? undefined : occurrenceOf(i) ?? undefined;
+type Asked = { id: string; askedAt: string };
+type Answered = Asked & { answer?: { at: string; delivery: { state: string; at: string; messageId: string | null } } | null };
+/** The ask, the answer and its delivery attempt: a re-ask, a new answer or another attempt is another occurrence. */
+const answerOccurrence = (q: Answered) => `${q.id}|v2|${q.answer!.delivery.state}|${q.answer!.at}|${q.answer!.delivery.at}|${q.answer!.delivery.messageId ?? ""}|${q.askedAt}`;
+const questionOccurrence = (q: Asked) => isOutsideId(q.id) ? `${q.id}|${q.askedAt}` : q.id;
+
 /** Everything waiting on the developer, most urgent first. Each item has exactly one action. */
 /** One need as a workspace snooze remembers it: its key plus what it says, so a different hold or blocker is news. */
 export const needKey = (i: NeedItem) => `${i.key}|${"detail" in i ? i.detail : i.title}`;
 
-/** A workspace's Later still stands: its time hasn't come and every need it covers was already there when it was set. */
-export function workspaceSnoozed(w: Pick<Workspace, "snooze">, items: readonly NeedItem[], now: number): boolean {
+/**
+ * The workspace's own Later stands: its time hasn't come and every need it covers was already there when it was set.
+ * `all` is the whole needsYou list, asks included, so a new need of any kind ends it for everything.
+ */
+function snoozeStands(w: Pick<Workspace, "snooze">, all: readonly NeedItem[], now: number): boolean {
   const z = w.snooze;
-  if (!z || !items.length) return false;
+  if (!z || !all.length) return false;
   if (z.until !== "next-event" && !(Date.parse(z.until) > now)) return false;
   const known = new Set(z.keys);
-  return items.every(i => known.has(needKey(i)));
+  return all.every(i => known.has(needKey(i)));
+}
+/**
+ * The needs the workspace's Later hides: everything but the developer's asks (no-snooze-hides-a-question), whoever set
+ * it and whenever. A snooze saved before this rule covered questions too: they show, the rest stays put off.
+ */
+export function laterNeeds(w: Pick<Workspace, "snooze">, all: readonly NeedItem[], now: number): NeedItem[] {
+  return snoozeStands(w, all, now) ? all.filter(i => !isDeveloperAsk(i)) : [];
 }
 
-/** The needs that count right now: none while the workspace is in Later. Every count (dot, pill, Home) uses this. */
+/** All of the workspace's needs (`all`: the whole needsYou list) are in Later: never true while it holds an ask. */
+export function workspaceSnoozed(w: Pick<Workspace, "snooze">, all: readonly NeedItem[], now: number): boolean {
+  return snoozeStands(w, all, now) && !all.some(isDeveloperAsk);
+}
+
+/** The needs that count right now: those not in Later. Every count (dot, pill, Home) uses this. */
 export function activeNeeds(w: Workspace, now = Date.now()): NeedItem[] {
   const items = needsYou(w, now);
-  return workspaceSnoozed(w, items, now) ? [] : items;
+  return snoozeStands(w, items, now) ? items.filter(isDeveloperAsk) : items;
 }
 
 /**
@@ -267,9 +307,10 @@ export function asksForReviewers(pr: Pr, w: Pick<Workspace, "prActions">): boole
  * - capped, person: the task's fingerprint (what GitHub shows for it) and why it is held.
  * - send: the batch and its tasks' fingerprints (a new batch, or a task added or changed).
  * - decision: the task's revision and ask. hold: the pause's reason. check: the action and its result.
- * - answer: the delivery state and the answer (failed again after a Retry, copied then put in chat).
- * - message: the queue item and its state (queued past the stuck mark, then failed).
- * A question never needs a print: its dismissal closes it (server/questions.ts dismissQuestion).
+ * - answer: the occurrence (the ask, the answer and its delivery attempt: failed again after a Retry, copied then put
+ *   in chat).
+ * - message: the queue item, its state and when it entered it (queued past the stuck mark, then failed; failed again).
+ * Follow-up's own question never needs a print: its dismissal closes it (server/questions.ts dismissQuestion).
  */
 export function dismissPrint(i: NeedItem, w: Workspace): string {
   switch (i.kind) {
@@ -279,15 +320,31 @@ export function dismissPrint(i: NeedItem, w: Workspace): string {
     case "send": { const b = w.batches.find(b => b.id === i.batchId); return `${i.batchId}|${(b?.tasks ?? []).map(t => `${t.key}:${t.fingerprint}`).sort().join(",")}`; }
     case "decision": { const o = w.obligations.find(o => o.id === i.obligationId); return `${i.obligationId}|${o?.revision ?? ""}|${i.detail}`; }
     // An outside ask is keyed by when it was asked too: Remove hides that ask, and a re-ask (new askedAt) comes back.
-    case "question": { const q = isOutsideId(i.questionId) ? outsideQuestions(w).find(q => q.id === i.questionId) : undefined; return q ? `${i.questionId}|${q.askedAt}` : i.questionId; }
+    case "question": return i.occurrence;
     case "stuck": return `${i.key}|${i.detail}`;
-    case "answer": { const a = (w.questions ?? []).find(q => q.id === i.questionId)?.answer; return `${i.questionId}|${a?.delivery.state ?? ""}|${a?.at ?? ""}|${a?.choice ?? ""}|${a?.words ?? ""}`; }
+    case "answer": return i.occurrence;
     case "check": return `${i.actionId}|${i.detail}`;
-    case "message": { const m = (w.undelivered ?? []).find(m => m.id === i.itemId); return `${i.itemId}|${m?.state ?? ""}`; }
+    case "message": return i.occurrence;
     case "merge": case "reviewers": return `${i.prKey}|${w.prs.find(p => p.key === i.prKey)?.snapshot?.head ?? ""}`;
   }
 }
-/** The developer dismissed this item and it hasn't changed since (dismissPrint). */
+/**
+ * Whether a stored dismissal covers this item as it is now: its print is the item's, or it is an answer's print as 2.6.0
+ * stored it, which didn't name the delivery attempt and, reading only Follow-up's own questions, was blank for another
+ * plugin's. That one covers what was there when it was made, never an answer or an attempt that changed since.
+ */
+export function dismissalCovers(d: NonNullable<Workspace["dismissed"]>[number], i: NeedItem, w: Workspace): boolean {
+  if (d.key !== i.key) return false;
+  if (d.print === dismissPrint(i, w)) return true;
+  if (i.kind !== "answer") return false;
+  const own = (w.questions ?? []).find(q => q.id === i.questionId)?.answer;
+  if (d.print !== `${i.questionId}|${own?.delivery.state ?? ""}|${own?.at ?? ""}|${own?.choice ?? ""}|${own?.words ?? ""}`) return false;
+  const a = allQuestions(w).find(q => q.id === i.questionId)?.answer;
+  return !!a && [a.at, a.delivery.at].every(t => Date.parse(t) <= Date.parse(d.at));
+}
+/** The developer dismissed this item and it hasn't changed since. */
+export const isDismissedItem = (w: Workspace, i: NeedItem) => !!w.dismissed?.some(d => dismissalCovers(d, i, w));
+/** The same by a key and print alone, for an ask that has no item (reviewersAskStands). */
 export const isDismissedNeed = (w: Pick<Workspace, "dismissed">, key: string, print: string) => !!w.dismissed?.some(d => d.key === key && d.print === print);
 /**
  * Whether the reviewers ask for this PR stands: it asks (asksForReviewers) and the developer hasn't dismissed it since
@@ -307,7 +364,7 @@ export const allNeeds = (w: Workspace, now = Date.now()): NeedItem[] => [...allN
 /** What needs the developer, most urgent first, without what they dismissed. Answered once per store snapshot and clock reading (perSnapshot); each caller gets its own array. */
 const needsYouOnce = perSnapshot((w: Workspace, now: number) => {
   const all = allNeedsOnce(w, now);
-  return w.dismissed?.length ? all.filter(i => !isDismissedNeed(w, i.key, dismissPrint(i, w))) : all;
+  return w.dismissed?.length ? all.filter(i => !isDismissedItem(w, i)) : all;
 });
 export const needsYou = (w: Workspace, now = Date.now()): NeedItem[] => [...needsYouOnce(w, now)];
 function computeAllNeeds(w: Workspace, now: number): NeedItem[] {
@@ -321,7 +378,7 @@ function computeAllNeeds(w: Workspace, now: number): NeedItem[] {
   const linkFor = (key: string) => { const pr = w.prs.find(p => p.key === key); return pr ? { pr: prLink(pr) } : {}; };
   // A question that stopped the agent outranks everything: nothing moves until it's answered.
   const open = questions.filter(questionOpen);
-  for (const q of open.filter(q => questionState(q) === "stopped")) items.push({ kind: "question", key: `question:${q.id}`, questionId: q.id, title: `${q.id} · ${q.title}`, detail: q.question, state: "stopped", big: q.big });
+  for (const q of open.filter(q => questionState(q) === "stopped")) items.push({ kind: "question", key: `question:${q.id}`, questionId: q.id, occurrence: questionOccurrence(q), title: `${q.id} · ${q.title}`, detail: q.question, state: "stopped", big: q.big });
   if (w.hold) items.push({ kind: "hold", key: "hold", title: "Follow-up is paused", detail: w.hold });
   // A batch whose review changed, went away or was sent again (Batch.movedOn) isn't stuck: it never shows as failing.
   for (const b of w.batches.filter(b => !recoveryBatch(b) && stuckBatch(b) && !(w.completion && completionCheck(b)))) {
@@ -356,23 +413,23 @@ function computeAllNeeds(w: Workspace, now: number): NeedItem[] {
   // it is the developer's to check and Retry. Everything else, an unknown arrival included, retries on its own
   // (a-queued-message-never-stops-short).
   for (const q of questions.filter(q => q.answer?.delivery.state === "failed"))
-    items.push({ kind: "answer", key: `answer:${q.id}`, questionId: q.id, title: `Your ${q.id} answer: Failed`, detail: deliveryStatus({ state: "failed", reason: q.answer!.delivery.reason }).detail });
+    items.push({ kind: "answer", key: `answer:${q.id}`, questionId: q.id, occurrence: answerOccurrence(q), title: `Your ${q.id} answer: Failed`, detail: deliveryStatus({ state: "failed", reason: q.answer!.delivery.reason }).detail });
   // A message with no card of its own that didn't go out (a-message-is-saved-before-sent-and-arrives-once).
   for (const m of w.undelivered ?? [])
-    items.push({ kind: "message", key: `message:${m.id}`, itemId: m.id, title: `A message to ${m.agentTitle?.trim() || "an agent"} didn't go out`,
+    items.push({ kind: "message", key: `message:${m.id}`, itemId: m.id, occurrence: `${m.id}|${m.state}${m.at ? `|${m.at}` : ""}`, title: `A message to ${m.agentTitle?.trim() || "an agent"} didn't go out`,
       detail: m.state === "failed" ? deliveryStatus({ state: "failed", reason: m.reason }).detail : `${m.reason ? `${sentence(m.reason)} ` : ""}Follow-up keeps retrying; Retry tries now, Cancel drops it.` });
   // Copied or put in the agent's chat: the developer's to send, so it stays here until it is
   // (an-answer-leaves-needs-you-only-when-delivered, shared/questions.ts awaitingSend).
   for (const q of questions.filter(awaitingSend)) {
     const inChat = q.answer!.delivery.state === "in-chat";
-    items.push({ kind: "answer", key: `answer:${q.id}`, questionId: q.id, waiting: inChat ? "in-chat" : "copied", title: `Your ${q.id} answer isn't sent yet`,
+    items.push({ kind: "answer", key: `answer:${q.id}`, questionId: q.id, occurrence: answerOccurrence(q), waiting: inChat ? "in-chat" : "copied", title: `Your ${q.id} answer isn't sent yet`,
       detail: inChat ? "It's in the agent's chat. Send it there, or from here." : "You copied it. Paste it into the agent's chat, or send it from here." });
   }
   // An answer delivered to the agent that its owner's file still shows open after the agent's next turn: back once for
   // that delivery, with Send again (server/outside-answers.ts comebacks).
   for (const q of outside.filter(q => q.outside.comeback && q.answer?.delivery.state === "sent" && !q.outside.answeredThere))
-    items.push({ kind: "answer", key: `answer:${q.id}`, questionId: q.id, title: `Your ${q.id} answer was sent; ${q.outside.plugin} still shows it open`, detail: "Send it again, or check the agent's chat." });
-  for (const q of open.filter(q => questionState(q) !== "stopped")) items.push({ kind: "question", key: `question:${q.id}`, questionId: q.id, title: `${q.id} · ${q.title}`, detail: q.question, state: questionState(q), big: q.big });
+    items.push({ kind: "answer", key: `answer:${q.id}`, questionId: q.id, occurrence: answerOccurrence(q), title: `Your ${q.id} answer was sent; ${q.outside.plugin} still shows it open`, detail: "Send it again, or check the agent's chat." });
+  for (const q of open.filter(q => questionState(q) !== "stopped")) items.push({ kind: "question", key: `question:${q.id}`, questionId: q.id, occurrence: questionOccurrence(q), title: `${q.id} · ${q.title}`, detail: q.question, state: questionState(q), big: q.big });
   // The open run's stuck items (blocked, or set stuck by the agent; overdue stays off Needs you).
   if (runOpen(w.outsideRun)) for (const st of w.outsideRun.stuck)
     items.push({ kind: "stuck", key: `stuck:${st.id}`, plugin: w.outsideRun.plugin, title: st.ticket ? `Stuck · ${st.ticket}` : "Stuck", detail: `From ${w.outsideRun.plugin} · ${st.text}` });
@@ -494,7 +551,7 @@ export function headline(w: Workspace, now = Date.now()): HeadlinePart[] {
       : [{ text: done("shipped"), tone: "success" }];
   }
   parts.push({ text: bar.total ? prCountText(bar) : "No PRs registered yet" });
-  const need = needsYou(w, now).length;
+  const need = activeNeeds(w, now).length;
   if (need) parts.push({ text: `${need} need${need === 1 ? "s" : ""} you`, tone: "warning" });
   // A PR whose only open condition waits on a person (a-human-only-outcome-is-a-human-item) isn't the agent's to fix.
   const personOnly = (p: Pr) => !p.snapshot?.conflict && !p.snapshot?.failedChecks?.length && !!w.heldTasks?.some(h => h.held === "person" && h.task.target === p.key);

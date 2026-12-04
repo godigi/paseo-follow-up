@@ -24,7 +24,9 @@ test("the deck deals Home's Needs-you order, one card per ask, a workstream's ca
   ] as never;
   const items = (id: string): NeedItem[] => id === "w-a" ? [q("Q1")] : id === "w-b" ? [q("Q2"), merge] : [];
   const deck = deckCards({ model, rows, items });
-  assert.deepEqual(deck.map(c => c.key), ["agent:a|permission", "agent:a|Q1", "agent:b|Q2", "agent:b|merge:example/app#1", "agent:c|brief", "agent:d|finished"]);
+  // A question's card is keyed by its workspace, so it holds when its owning row changes; its group is that row.
+  assert.deepEqual(deck.map(c => c.key), ["agent:a|permission", "ws:w-a|Q1", "ws:w-b|Q2", "agent:b|merge:example/app#1", "agent:c|brief", "agent:d|finished"]);
+  assert.deepEqual(deck.map(c => c.group ?? null), [null, "agent:a", "agent:b", null, null, null]);
   assert.deepEqual(deck.map(c => c.kind), ["permission", "question", "question", "item", "brief", "finished"]);
   assert.ok(!deck.some(c => c.s.key === "agent:e"), "only Needs you is dealt");
 });
