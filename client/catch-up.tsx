@@ -23,7 +23,9 @@ import { liveBrief } from "../shared/brief";
 import { age, snoozeUntil } from "../shared/inbox";
 import { laterChoices } from "../shared/row-menu";
 import { CATCH_UP_RAIL_DEFAULT, CATCH_UP_RAIL_MAX, CATCH_UP_RAIL_MIN } from "../shared/display";
-import { CATCH_UP_KEYS, MODE, catchUpKey, contextFor, keyLabel, deckCards, groupIn, openInWorkspace, park, prevPos, applySwipe, skipWorkspace, cardHasLater, swipeLock, swipeOutcome, settle as settleCard, startSession, statsOf, sync, type ContextRequest, type DeckCard, type Outcome, type Session } from "../shared/catch-up";
+import { CATCH_UP_KEYS, MODE, catchUpKey, contextFor, keyLabel, deckCards, groupIn, openInWorkspace, park, prevPos, applySwipe, skipWorkspace, cardHasLater, swipeLock, swipeOutcome, settle as settleCard, startSession, statsOf, sync, type ContextRequest, type DeckCard, type How, type Outcome, type Session } from "../shared/catch-up";
+import { pendingAnswers, pendingKey, subscribePendingAnswers } from "./pending-answers";
+import { pendingRemovals, removalStoreKey, subscribePendingRemovals } from "./pending-removals";
 import type { Workspace } from "../shared/model";
 import type { ListWorkspace } from "../shared/list";
 import { bottomInset, Button, errorText, focusSoon, IconButton, SubmitScope, text, type Theme } from "./kit";
@@ -100,6 +102,18 @@ export function skipNoun(card: Pick<DeckCard, "kind" | "item">): string {
 /** The card Skip's tooltip and accessible name: what it does and that the card comes back. */
 export const skipCardHint = (noun: string) => `Skip this ${noun}. It comes back after the rest`;
 export const skipWorkspaceHint = (n: number) => `Skip this workspace's ${n} cards. They come back after the rest`;
+/**
+ * Whether anything still carries the click that was reported on this card: a question's answer on its way (or accepted,
+ * until this app's copy shows it), or the Remove of the card's item. The stores as they are now.
+ */
+function carrying(card: DeckCard): boolean {
+  const ws = card.s.workspaceId; if (!ws) return false;
+  // A question card's mark is its question's occurrence, which is what its answer is kept under (answerKeyId).
+  const answer = card.kind === "question" && card.mark ? pendingAnswers()[pendingKey(ws, card.mark)] : undefined;
+  if (answer && !answer.error) return true;
+  const remove = card.item ? pendingRemovals()[removalStoreKey(ws, card.item.key)] : undefined;
+  return !!remove && !remove.restore && (remove.seen === undefined || remove.seen === card.mark);
+}
 /** The newest ask about this card, if any, from whichever surface asked it (sameCard). */
 const askFor = (context: readonly ContextRequest[], card: DeckCard) => contextFor(context, { workspaceId: card.s.workspaceId, cardKey: card.key });
 
@@ -124,8 +138,12 @@ export function CatchUp({ theme, compact, deps, navigation, onExit }: { theme: T
 
   const [session, setSession] = useState<Session>(() => startSession(liveCards));
   const settled = (id: string) => { const r = context.find(x => x.id === id); return !r || r.state !== "asking"; };
-  useEffect(() => { setSession(s => s.order.length || !liveCards.length ? sync(s, liveCards, settled) : startSession(liveCards)); },
-    [liveCards, context]); // eslint-disable-line react-hooks/exhaustive-deps
+  // What is on its way, and each click recorded, run the sync too: a refusal may change no card, as when it lands
+  // before anything renders, or for an outside ask, which nothing overlays.
+  const inFlight = useSyncExternalStore(subscribePendingAnswers, pendingAnswers, pendingAnswers);
+  const removing = useSyncExternalStore(subscribePendingRemovals, pendingRemovals, pendingRemovals);
+  useEffect(() => { setSession(s => s.order.length || !liveCards.length ? sync(s, liveCards, settled, carrying) : startSession(liveCards)); },
+    [liveCards, context, inFlight, removing, session.acted]); // eslint-disable-line react-hooks/exhaustive-deps
   // Opening and each move read the asks once: a 0.15 host (no feed) is never stale for long, and nothing polls.
   useEffect(() => { void extras.refreshContext(); }, [session.pos]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -136,7 +154,7 @@ export function CatchUp({ theme, compact, deps, navigation, onExit }: { theme: T
   const finished = session.pos >= session.order.length;
   // A move is recorded on the card it was made on, by its key, whatever is on screen when the report comes; `mark`: the
   // occurrence it acted on (a-returned-ask-is-open-again).
-  const settle = (outcome: Outcome, of?: string, mark?: string) => { setMore(false); setSession(s => settleCard(s, outcome, of ?? s.order[s.pos], mark)); };
+  const settle = (outcome: Outcome, of?: string, mark?: string, how?: How) => { setMore(false); setSession(s => settleCard(s, outcome, of ?? s.order[s.pos], mark, how)); };
   const skip = () => settle("skipped");
   const skipWs = () => { setMore(false); setSession(skipWorkspace); };
   const wsLeft = openInWorkspace(session).length;
@@ -324,7 +342,7 @@ export function CatchUp({ theme, compact, deps, navigation, onExit }: { theme: T
     : <DismissReveal.Provider value="always"><CardView key={card.key} card={card} w={w} theme={theme} compact={compact} deps={deps} navigation={navigation} gone={gone} more={more} setMore={setMore}
       request={askFor(context, card)} answer={card.requestId ? context.find(r => r.id === card.requestId) ?? null : null} waiting={!!session.parked[groupIn(session, card.key)]} onAsk={ask}
       sameWorkspace={session.order.filter(k => cardOf(k)?.s.key === card.s.key)}
-      onDone={mark => settle("done", card.key, mark)} onSkip={skip} onSkipWorkspace={wsLeft > 1 ? skipWs : undefined} wsLeft={wsLeft} onBack={session.pos > 0 ? back : undefined} onLater={() => settle("later", card.key)} /></DismissReveal.Provider>;
+      onDone={(mark, how) => settle("done", card.key, mark, how)} onSkip={skip} onSkipWorkspace={wsLeft > 1 ? skipWs : undefined} wsLeft={wsLeft} onBack={session.pos > 0 ? back : undefined} onLater={() => settle("later", card.key)} /></DismissReveal.Provider>;
 
   const rail = <ScrollView {...({ dataSet: { catchUpRail: "1" } } as object)} contentContainerStyle={{ paddingVertical: 8 }}>
     {railPage.shown.map((k, at) => {
@@ -388,7 +406,7 @@ function CardView(props: Parameters<typeof CardViewBody>[0]) {
 function CardViewBody({ card, w, theme, compact, deps, navigation, gone, more, setMore, request, answer, waiting, onAsk, sameWorkspace, onDone, onSkip, onSkipWorkspace, wsLeft, onBack, onLater }: {
   card: DeckCard; w: ListWorkspace | undefined; theme: Theme; compact: boolean; deps: CatchUpDeps; navigation: Nav; gone: boolean; more: boolean; setMore: (v: boolean | ((v: boolean) => boolean)) => void;
   request: ContextRequest | null; /** An `answer` card's question (Your questions). */ answer: ContextRequest | null; waiting: boolean; onAsk: (words: string, images?: ImageUpload[]) => Promise<void>;
-  sameWorkspace: string[]; onDone: (occurrence?: string) => void; onSkip: () => void; onSkipWorkspace?: () => void; wsLeft: number; onBack?: () => void; onLater: () => void;
+  sameWorkspace: string[]; onDone: (occurrence?: string, how?: How) => void; onSkip: () => void; onSkipWorkspace?: () => void; wsLeft: number; onBack?: () => void; onLater: () => void;
 }) {
   const tr = useText();
   const c = theme.colors; const t = text(c, compact);
@@ -397,6 +415,8 @@ function CardViewBody({ card, w, theme, compact, deps, navigation, gone, more, s
   const ws = openRowCopy<ListWorkspace>(w, full);
   // The move this card's controls report: this card, by whatever it did.
   const done = () => onDone();
+  // A question's answer or Remove is reported at the click, its pending store holding it until the worker replies.
+  const doneAtClick = () => onDone(undefined, "store");
   const [laterOpen, setLaterOpen] = useKept(`catch-up:${s.key}:later`, false);
   const [ready, setReady] = useState<SendReady | null>(null);
   const dismiss = useDismiss();
@@ -469,10 +489,10 @@ function CardViewBody({ card, w, theme, compact, deps, navigation, gone, more, s
     ? <View style={{ gap: 8 }}>
       <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
         <RichText plain style={[compact ? t.ask : [t.body, { fontSize: 15, lineHeight: 21, fontWeight: "600" }], { flex: 1, minWidth: 0 }]}>{`${q.id} · ${q.title}`}</RichText>
-        <View style={{ marginTop: compact ? -4 : -1, marginRight: -5 }}><QuestionDismissX workspaceId={ws.id} question={q} theme={theme} compact={compact} onDismissed={() => onDone()} dismiss={dismiss} /></View>
+        <View style={{ marginTop: compact ? -4 : -1, marginRight: -5 }}><QuestionDismissX workspaceId={ws.id} question={q} theme={theme} compact={compact} onDismissed={doneAtClick} dismiss={dismiss} /></View>
       </View>
       <QuestionBody key={q.id} workspace={ws} question={q} theme={theme} compact={compact} inline={false} dismissAt="host"
-        openAgent={id => navigation?.openAgent({ agentId: id })} onAnswered={done} onSendReady={setReady} dictate moreContext={false} />
+        openAgent={id => navigation?.openAgent({ agentId: id })} onAnswered={doneAtClick} onSendReady={setReady} dictate moreContext={false} />
     </View>
     : card.kind === "item" && card.item && full
     ? <View style={{ borderRadius: 10, borderWidth: 1, borderColor: withAlpha(c.statusWarning, 0.45), overflow: "hidden" }}>

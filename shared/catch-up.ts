@@ -99,10 +99,21 @@ export type Session = { order: string[]; pos: number; outcomes: Record<string, O
   marks?: Record<string, string>;
   /** Cards with a mark that left Needs you since they were last open. */
   left?: Record<string, true>;
+  /** How each done card was acted on (Move): what its ask card waits on before it is believed over (sync). */
+  acted?: Record<string, Move>;
   /** Skip workspace jumped from `to` and landed on `from` (undefined: the finished screen): Back from there returns to `to`. */
   back?: { to: string; from: string | undefined } };
 
-type LiveCard = Pick<DeckCard, "key" | "group" | "mark">;
+/**
+ * `store`: the click put its answer or Remove in a store of what is on its way (client/pending-answers.ts,
+ * pending-removals.ts) before any reply. `reply`: the report came with the worker's acceptance.
+ */
+export type How = "store" | "reply";
+export type Move = { mark?: string; how: How };
+
+type LiveCard = Pick<DeckCard, "key" | "group" | "mark"> & Partial<Pick<DeckCard, "kind" | "item">>;
+/** A question's card, or an unsent or failed answer's: one of the developer's asks. */
+const asksDeveloper = (c: LiveCard) => c.kind === "question" || !!c.item && isDeveloperAsk(c.item);
 const named = (cards: readonly LiveCard[], field: "group" | "mark") => Object.fromEntries(cards.flatMap(c => c[field] ? [[c.key, c[field]!]] : []));
 export const startSession = (cards: readonly LiveCard[]): Session => {
   const groups = named(cards, "group"), marks = named(cards, "mark");
@@ -188,12 +199,13 @@ export function applySwipe(s: Session, out: SwipeOutcome): Session {
 
 /**
  * Records what happened to a card, by its key, and moves on where it is the one on screen. `mark`: the occurrence the
- * developer acted on, when the report comes later; a card that shows another one by now is left open.
+ * developer acted on, when the report comes later; a card that shows another one by now is left open. `how`: whether
+ * a done card was reported at the click or on the worker's acceptance (How).
  */
-export function settle(s: Session, outcome: Outcome, key = s.order[s.pos], mark?: string): Session {
+export function settle(s: Session, outcome: Outcome, key = s.order[s.pos], mark?: string, how: How = "reply"): Session {
   if (key === undefined) return s;
   if (mark !== undefined && s.marks?.[key] !== undefined && s.marks[key] !== mark) return s;
-  const next = { ...s, outcomes: { ...s.outcomes, [key]: outcome } };
+  const next = { ...s, outcomes: { ...s.outcomes, [key]: outcome }, ...(outcome === "done" ? { acted: { ...s.acted, [key]: { how, ...(mark === undefined ? {} : { mark }) } } } : {}) };
   return s.order[s.pos] === key ? { ...next, ...advance(next, s.pos) } : next;
 }
 
@@ -217,9 +229,11 @@ export function park(s: Session, requestId: string, key = s.order[s.pos]): Sessi
  * a-returned-ask-is-open-again: a question's, unsent or failed answer's or undelivered message's card is over only
  * while it stays away. Back in Needs you (an answer or Remove the worker refused, Undo, an ask made again), or showing
  * another occurrence, it opens again whatever was done to it; behind the developer, it returns as the very next card,
- * and from the finished screen it is the card on screen.
+ * and from the finished screen it is the card on screen. One whose workstream still waits for context comes back with
+ * it. An ask's card reported done at the click (`store`) is over only while something still carries that click
+ * (`carrying`: its answer or Remove is on its way): a refusal that changes nothing in Needs you opens it again.
  */
-export function sync(s: Session, live: readonly LiveCard[], settled: (requestId: string) => boolean): Session {
+export function sync<C extends LiveCard>(s: Session, live: readonly C[], settled: (requestId: string) => boolean, carrying: (card: C) => boolean = () => false): Session {
   const now = new Map(live.map(c => [c.key, c]));
   const known = new Set(s.order);
   // A card whose owning row changed keeps its place and moves to that workstream, and stays waiting if it was.
@@ -253,7 +267,8 @@ export function sync(s: Session, live: readonly LiveCard[], settled: (requestId:
       continue;
     }
     if (card.mark === undefined) continue;
-    if (!open({ ...s, outcomes }, k) && (left[k] || marks[k] !== card.mark)) { delete outcomes[k]; reopened.push(k); }
+    const dropped = () => outcomes[k] === "done" && s.acted?.[k]?.how === "store" && asksDeveloper(card) && !carrying(card);
+    if (!open({ ...s, outcomes }, k) && (left[k] || marks[k] !== card.mark || dropped())) { delete outcomes[k]; reopened.push(k); }
     if (open({ ...s, outcomes }, k)) marks[k] = card.mark;
     delete left[k];
   }
@@ -266,9 +281,9 @@ export function sync(s: Session, live: readonly LiveCard[], settled: (requestId:
     order = [...rest.slice(0, next), ...back, ...rest.slice(next)];
     pos = current === undefined ? next : order.indexOf(current);
   };
-  const behind = reopened.filter(k => order.indexOf(k) < pos);
-  if (behind.length) bringNext(behind);
   const parked = { ...s.parked, ...waits };
+  const behind = reopened.filter(k => order.indexOf(k) < pos && !parked[groupIn(at, k)]);
+  if (behind.length) bringNext(behind);
   for (const [group, requestId] of Object.entries({ ...s.parked, ...waits })) {
     if (!settled(requestId)) continue;
     delete parked[group];
