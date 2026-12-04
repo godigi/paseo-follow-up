@@ -2626,13 +2626,20 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    `Inbox.turnStarted`). **A returned ask is open again** (`a-returned-ask-is-open-again`): Catch up keys ask cards by
    workspace and item, records a move on the card by its key, and reopens one that comes back or shows another
    occurrence; unread detail reads loading or unavailable, never Sign off; its Later moves an agent's flag only.
-   **A stale Remove or Retry is declined** (`a-stale-remove-or-retry-is-declined`): for an outside ask and a delivery
-   failure the request names the occurrence shown (`seenOf`) and the worker compares it; a dismissal 2.6.0 stored still
-   covers exactly what it removed. 2026-12-02: open questions, one holding a release, were out of Needs you while any
+   **A stale Remove or Retry is declined** (`a-stale-remove-or-retry-is-declined`): for an outside ask, an answer or an
+   undelivered message the request names the occurrence shown (`seenOf`) and the worker compares it; a Remove of those
+   that names none is declined with a reload line, writing nothing; a dismissal 2.6.0 stored still covers exactly what
+   it removed. **An outside answer names the ask it saw** (`an-outside-answer-names-the-ask-it-saw`): every answer to
+   an outside ask goes through `follow.answer-outside` with the ask and any recorded answer on screen, built at the
+   click (a row's Send and Retry from the occurrence it shows), and the worker declines a mismatch with no write; its
+   draft, answer in flight, images and "Not sent" are kept per ask (`answerKeyId`); `follow.answer-question` declines
+   an outside id; an agent's plan acts on what its dry run saw. An ask's Catch up card reported done at the click is
+   over only while its answer or Remove is still on its way. 2026-12-02: open questions, one holding a release, were out of Needs you while any
    root agent ran, an answer to an earlier question cleared the flag under a brief naming four unanswered ones, and a
    retried Remove could dismiss a newer failure. Guarded by `tests/open-questions-needs-you.test.ts`,
    `tests/open-questions-surfaces.test.ts`, `tests/open-questions-catch-up.test.ts`,
-   `tests/open-questions-worker.test.ts` and `INVARIANTS`
+   `tests/open-questions-worker.test.ts`, `tests/open-questions-occurrence.test.ts`, `tests/open-questions-wire.test.ts`,
+   `tests/open-questions-answer-ui.test.ts` and `INVARIANTS`
    ([docs/needs-you.md](docs/needs-you.md#open-questions-stay-in-needs-you)).
 
 ## Bugs

@@ -1,3 +1,3 @@
 - Open questions now stay in Needs you while agents run, and so do answers that failed or aren't sent. Catch up brings one back if sending or removing it didn't go through.
 - Later no longer hides a question: where one needs you it says what it moves, like Snooze agent flag. Questions parked by an earlier snooze are back.
-- To clear a question without answering, remove it. It won't return by itself. An old Remove or Retry never touches a newer failure.
+- To clear a question without answering, remove it. It won't return by itself. An old Send, Remove or Retry never touches a newer question or failure; a screen from before this update asks you to reload.

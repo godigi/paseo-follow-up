@@ -307,7 +307,8 @@ workspace's agents are doing, an ask is in Needs you and its count until it is a
 - **An unrelated answer keeps an open ask** (`an-unrelated-answer-keeps-an-open-ask`): while the agent's open brief
   links a question that is open or missing, no other answer to that agent, queued, sending or delivered, clears its
   flag or the flag's snooze (`withSettledBrief`; the turn a delivered answer starts, `Inbox.turnStarted`). The
-  developer's own words still do.
+  developer's own words still do. A flag that was only a failure or a pause stays as that brief's ask, with its
+  snooze; the failure itself gives way to the new turn.
 
 ## Catch up
 
@@ -326,8 +327,11 @@ Catch up deals Needs you one card at a time: act, next, act, next. Design and To
   is recorded on the card it was made on, by its key. **A returned ask is open again**
   (`a-returned-ask-is-open-again`): a question's, unsent answer's or undelivered message's card that comes back to
   Needs you (a refused answer or Remove, Undo, an outside ask made again), or shows another occurrence, opens again and
-  is next; from the finished screen it is the card on screen. Skip and More context stay navigation. While an ask's
-  detail isn't read, its card says loading or unavailable, never a finished turn's Sign off.
+  is next; from the finished screen it is the card on screen. One whose workstream still waits for More context comes
+  back with it. An answer or Remove is reported at the click, so its ask's card is over only while something still
+  carries it (the answer or Remove on its way, `client/pending-answers.ts`, `pending-removals.ts`): a refusal that
+  changes nothing in Needs you opens it again too (`sync`'s `carrying`). Skip and More context stay navigation. While
+  an ask's detail isn't read, its card says loading or unavailable, never a finished turn's Sign off.
 - **Later** moves an agent's flag and nothing else (`a-card-s-later-moves-its-agent-s-flag-only`, `cardHasLater`):
   "Snooze agent flag" on that flag's cards other than a question or an unsent answer, whose cards survive it. It is off
   on those, and on a workspace's own cards.
@@ -610,10 +614,23 @@ item, `{ agentId }` for an agent's brief, `undo: true` for Undo); agents use `di
 their own brief, question or workspace; `dismiss_question` stays as the question-only alias).
 
 **A stale Remove or Retry is declined** (`a-stale-remove-or-retry-is-declined`). An outside ask's id comes round again,
-and a delivery can fail more than once, so the x and Retry on those send which occurrence they showed (`seen`:
-`seenOf`, `shared/attention.ts`) and the worker compares it: the exact one is removed or resent, a later one is left
-on screen, with a line saying why. The optimistic Remove hides that occurrence only, and an agent's `dismiss_item` or
-`queue_action` retry is confirmed against the occurrence its dry run saw.
+and an answer or a message can fail more than once, so the x on an outside ask, an answer or an undelivered message,
+and Retry on a failed one, send which occurrence they showed (`seen`: `seenOf`, `shared/attention.ts`) and the worker
+compares it: the exact one is removed or resent, a later one is left on screen, with a line saying why. A Remove of
+those that names none is an earlier Follow-up's screen: nothing is written, and the line asks for a reload. The
+optimistic Remove hides that occurrence only. An agent's `dismiss_item` or `dismiss_question` on those needs the item
+in Needs you at the dry run and confirms against that occurrence, as a `queue_action` retry of a message with a
+Needs-you row does; Undo, and Retry or Cancel of a queued message, go as before.
+
+**An outside answer names the ask it saw** (`an-outside-answer-names-the-ask-it-saw`). Every answer to an outside ask
+goes through `follow.answer-outside`, an RPC of its own (an earlier worker rejects it instead of answering whatever is
+there now), with `ask` (the id and when it was asked) and, for Send on a copied or in-chat answer and for every Retry or
+Try now, `delivery` (the record on screen, whose own pick is what goes). A mismatch records and sends nothing, and the
+newer ask or record is read and drawn. The request is built at the click, so a toast's Retry replays it, and a Needs-you
+row's Send and Retry use the occurrence the row shows. The draft, the answer in flight, its images and "Not sent" are
+kept per ask (`answerKeyId`), so nothing from an earlier ask fills the next one's card. `follow.answer-question` declines
+an outside id with a line asking for a reload. `answer_question` fills both from its dry run and refuses one whose ask
+isn't open.
 
 A dismissed item is pinned to what it is about (`dismissPrint`, `shared/attention.ts`): it stays hidden while that
 holds and comes back by itself when it changes, so a real new problem is never hidden. The record is

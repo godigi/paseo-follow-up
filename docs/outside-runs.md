@@ -88,8 +88,10 @@ says "Progress's file format changed, so Follow-up stopped reading it." It never
 - **Remove** hides it in Follow-up only and sends nothing (invariant 59); it is keyed by `askedAt`, so a re-ask comes back.
 - **Refusals.** Not open in Progress, answered there, already answered, or (for an agent) its own ask or its own
   workspace's main role's ask.
-- `answer_question`, `dismiss_item`, `dismiss_question` and `follow.answer-question` take "Progress Q1"
-  (`QUESTION_REF`).
+- **Which ask.** Progress's ids come round again, so an answer names the ask and any recorded answer on screen
+  (`follow.answer-outside`) and a Remove the occurrence; neither acts on a later one
+  ([needs-you.md](needs-you.md#dismiss)). `follow.answer-question` declines an outside id.
+- `answer_question`, `dismiss_item` and `dismiss_question` take "Progress Q1" (`QUESTION_REF`).
 
 ## What agents hear
 
