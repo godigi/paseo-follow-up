@@ -6,7 +6,7 @@
 // synthetic git workspace (fictional names). Four items:
 //   1. ask       the agent starts a Progress run and asks Q1 with progress_question_ask: its turn ends with no Stop
 //                block (the open ask counts as asked, `one-decision-one-card`), and Follow-up shows "Progress Q1".
-//   2. answer    the developer answers Progress Q1 from Follow-up (follow.answer-question, Send): the agent gets
+//   2. answer    the developer answers Progress Q1 from Follow-up (follow.answer-outside, Send): the agent gets
 //                Progress's own "Q1 A", records it with progress_question_answer, the run file shows it answered, the
 //                delivery is sent, the ask leaves Follow-up, and that turn ends with no Stop block.
 //   3. ticket    a turn that only moves a ticket (a bookkeeping turn, `a-bookkeeping-turn-asks-nothing`): no Stop block.
@@ -148,7 +148,8 @@ async function prove() {
 
   // 2. Answer from Follow-up; the agent records it in Progress.
   const answerAt = Date.now(); const from = items(agent.id).length;
-  await rpc("follow.answer-question", { workspaceId, questionId: "Progress Q1", choice: "A", action: "send" });
+  const askedAt = shown.outsideRun.asks.find(a => a.id === "Q1").askedAt;
+  await rpc("follow.answer-outside", { workspaceId, questionId: "Progress Q1", choice: "A", action: "send", ask: `Progress Q1|${askedAt}` });
   // The delivery while it's in flight: once the agent records the answer, the ask leaves the run and Follow-up drops the
   // record (server/outside-answers.ts), so it's watched from the Send on.
   const states = []; let watching = true;

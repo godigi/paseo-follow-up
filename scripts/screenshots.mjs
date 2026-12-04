@@ -881,7 +881,8 @@ async function progressShots({ shoot: shootAll, call, seeded, progress, cli }) {
   });
   await call("follow.dismiss", { workspaceId: wsOf("pg-coupons").workspaceId, key: "stuck:blocked:T04", undo: true }).catch(() => null);
   // An answer sent from Follow-up that Progress still shows open after the agent's next turn comes back once.
-  await call("follow.answer-question", { workspaceId: wsOf("pg-returns").workspaceId, questionId: "Progress Q1", choice: "A", action: "send" });
+  const returnsAsk = (await call("follow.get", { workspaceId: wsOf("pg-returns").workspaceId })).workspace.outsideRun.asks.find(a => a.id === "Q1");
+  await call("follow.answer-outside", { workspaceId: wsOf("pg-returns").workspaceId, questionId: "Progress Q1", choice: "A", action: "send", ask: `Progress Q1|${returnsAsk.askedAt}` });
   let back = null;
   for (let i = 0; i < 30 && !back?.comeback; i++) { await stepClock(5_000); await refresh(); back = (await call("follow.get", { workspaceId: wsOf("pg-returns").workspaceId }))?.workspace?.outsideAnswers?.[0] ?? null; }
   if (back?.comeback) await each("comeback", async (page, phone) => { await view(page, phone, "pg-returns", /Progress still shows it open/); }, { tall: true });
