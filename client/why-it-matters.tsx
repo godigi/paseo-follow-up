@@ -61,8 +61,8 @@ export function WhyItMatters({ workspace, theme, compact, openAgent }: { workspa
       <Text style={{ fontWeight: "600", fontVariant: ["tabular-nums"] }}>{v.priority.of > 1 ? `${ordinal(v.priority.rank)} of ${v.priority.of}` : "Top"}</Text>
       {/* A Compass reason restates the notes right below it, so the line keeps only the rank; another source's reason
           is news here and stays. */}
-      <Text style={{ color: c.foregroundMuted }}>{echo ? " in AI priority" : " in AI priority · "}</Text>
-      {!echo && <Text style={{ fontStyle: "italic" }}>{v.priority.reason}</Text>}
+      <Text style={{ color: c.foregroundMuted }}>{echo || !v.priority.reason ? " in AI priority" : " in AI priority · "}</Text>
+      {!echo && !!v.priority.reason && <Text style={{ fontStyle: "italic" }}>{v.priority.reason}</Text>}
       {v.priority.source && v.priority.source.kind !== "compass" ? <Text style={{ color: c.foregroundMuted }}>{` · ${PRIORITY_SOURCE_LABEL[v.priority.source.kind]}`}</Text> : null}
     </Text>}
     {shown.map(n => <NoteCard key={n.id} note={n} view={v} workspace={workspace} theme={theme} compact={compact} openAgent={openAgent} />)}

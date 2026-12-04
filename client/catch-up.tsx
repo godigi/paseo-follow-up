@@ -82,7 +82,7 @@ function cardWord(card: DeckCard): string {
   if (card.kind === "answer") return "Your question";
   if (card.kind === "brief") return card.s.word ?? "Ask";
   switch (card.item?.kind) {
-    case "merge": return "Merge"; case "reviewers": return "Add reviewers"; case "send": return "Send"; case "answer": return "Your answer";
+    case "merge": return "Merge"; case "reviewers": return "Add reviewers"; case "send": return card.item.finish ? "Ask again" : "Send"; case "answer": return "Your answer";
     case "hold": return "Paused"; case "retry": case "capped": case "message": return "Retry"; case "check": return "Check"; case "decision": return "Blocked"; case "stuck": return "Stuck";
     case "person": return card.item.review ? "Re-review" : "Someone else";
     default: return card.s.word ?? "Needs you";

@@ -16,8 +16,8 @@ import { blockedOnDeveloper, completionCheck, liveWorkingTask, summary } from ".
 import { liveLine, needsYou, reviewersAskStands, type NeedItem } from "./attention";
 import { HOME_GROUPS, homeCounts, prChip, trackedGroup, type HomeModel } from "./home";
 import { freshPriorities, type Priority } from "./priorities";
-import { agentCard, automaticHold, batchView, holdSuperseded } from "./status";
-import { conditionId, isCapped, mainWait, NO_PROGRESS_CAP, personHeld, personPart, sendDecision, stuckRepair } from "./send-decision";
+import { agentCard, automaticHold, batchView, holdSuperseded, NOT_YET_CONFIRMED } from "./status";
+import { conditionId, isCapped, mainWait, NO_PROGRESS_CAP, personHeld, personPart, refusedAsk, sendDecision, stuckRepair } from "./send-decision";
 import { messageStrip, obligationDelivery, repairRows } from "./task-rows";
 import { followUpObligations } from "./follow-up";
 import { PRESENCE, claimsWorking, taskStatus, waitedAgent } from "./task-status";
@@ -363,7 +363,8 @@ export const INVARIANTS: Invariant[] = [
       for (const [i, b] of w.batches.entries()) {
         if (recoveryBatch(b) || !b.sentAt) continue;
         if (b.state === "cancelled" && b.result.startsWith("No longer needed") && b.tasks.some(t => keys(i).has(t.key))) return `${b.id} says "No longer needed" though a later message carries the same task`;
-        if (b.movedOn && b.state !== "blocked" && b.state !== "cancelled") return `${b.id} moved on but is ${b.state}`;
+        // A settled Done check the developer asked about again moves on too (a-settled-done-check-is-not-queued-again).
+        if (b.movedOn && b.state !== "blocked" && b.state !== "cancelled" && !(completionCheck(b) && b.movedOn.why === "retried")) return `${b.id} moved on but is ${b.state}`;
       }
       const conditions = (b: Workspace["batches"][number]) => b.tasks.map(conditionId).sort().join("|");
       const standing = w.batches.filter(b => !recoveryBatch(b) && b.state === "blocked" && !b.movedOn && !!b.sentAt);
@@ -420,12 +421,16 @@ export const INVARIANTS: Invariant[] = [
     },
   },
   {
-    id: "done-check-waits-on-you", why: "the Done check never auto-sends, so it must show as yours to send, never as Sending",
+    id: "a-done-check-is-never-asked-of-the-developer",
+    why: "2026-12-04: a Done check nobody sent sat in Needs you as the developer's chore (\"Ready to finish\"), including for work already declared Done. A pending check asks nothing; only a request someone made that was refused for good shows a card, so a click never disappears silently.",
     check: (w, now) => {
-      const check = w.batches.find(b => b.state === "pending" && completionCheck(b));
-      if (!check || w.completion) return null;
-      if (!needsYou(w, now).some(i => i.kind === "send" && i.batchId === check.id)) return "the Done check is not in Needs you";
-      return trackedGroup(w, now) === "needs" ? null : `Done check shown in ${trackedGroup(w, now)}`;
+      const asked = needsYou(w, now).flatMap(i => i.kind === "send" ? [i.batchId] : []);
+      for (const b of w.batches.filter(b => b.state === "pending" && completionCheck(b))) {
+        const refused = !!refusedAsk(w, b);
+        if (refused && !asked.includes(b.id)) return "a refused request for the Done check is not in Needs you";
+        if (!refused && asked.includes(b.id)) return "a Done check nobody asked about is in Needs you";
+      }
+      return batchView(w, now)?.kind === "finish" && batchView(w, now)?.phase === "queued" ? "a pending Done check reads as queued work" : null;
     },
   },
   {
@@ -514,15 +519,12 @@ export const INVARIANTS: Invariant[] = [
   },
   {
     id: "in-flight-reads-waiting",
-    why: "2026-11-11 wks_5dfd3a65: work the main agent tracks (a working or waiting task) reads as waiting on that work, never Quiet or \"declare Done\".",
+    why: "2026-11-11 wks_5dfd3a65: work the main agent tracks (a working or waiting task) reads as waiting on that work, never Quiet or asking to be confirmed finished.",
     check(w, now) {
       if (!followUpObligations(w).some(o => o.status === "working" || o.status === "waiting") || ["done", "needs-you"].includes(summary(w, now).status)) return null;
-      // A Done check queued before a task reopened is cancelled on the engine's next refresh (server/tasks.ts only
-      // queues it once every task is done), so it isn't a reading of in-flight work.
-      if (batchView(w, now)?.kind === "finish") return null;
       const group = trackedGroup(w, now);
       const live = liveLine(w, now).text;
-      return group === "quiet" ? `reads Quiet: ${live}` : /declare Done/.test(live) ? live : null;
+      return group === "quiet" ? `reads Quiet: ${live}` : live === NOT_YET_CONFIRMED ? live : null;
     },
   },
   {

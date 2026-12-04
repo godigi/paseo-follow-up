@@ -214,7 +214,8 @@ export function rowMenu(input: RowMenuInput): RowMenuSection[] {
   const askAgain = w && doneCheckLine(w) ? w.doneCheckResult?.batchId : undefined;
   add("fix", w ? [
     hold && { key: "clear_hold", action: "clear_hold", label: "Resume follow-up", icon: "Play" },
-    send?.kind === "send" && { key: `send_repairs:${send.batchId}`, action: "send_repairs", label: `Send ${send.what}`, icon: "Send", arg: send.batchId },
+    send?.kind === "send" && (send.finish ? { key: `retry_batch:${send.batchId}`, action: "retry_batch", label: "Ask again", icon: "RotateCcw", arg: send.batchId }
+      : { key: `send_repairs:${send.batchId}`, action: "send_repairs", label: `Send ${send.what}`, icon: "Send", arg: send.batchId }),
     retry?.kind === "retry" && { key: `retry_batch:${retry.batchId}`, action: "retry_batch", label: "Retry", icon: "RotateCcw", arg: retry.batchId },
     !!askAgain && { key: `retry_batch:${askAgain}`, action: "retry_batch", label: "Ask to finish again", icon: "RotateCcw", arg: askAgain },
   ] : []);

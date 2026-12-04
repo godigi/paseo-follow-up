@@ -7,7 +7,7 @@ import { questionSchema } from "../shared/questions";
 import type { Batch, Obligation, Workspace } from "../shared/model";
 import { liveLine, needsYou } from "../shared/attention";
 import { buildHome, trackedGroup } from "../shared/home";
-import { agentCard, FINISH_LINE } from "../shared/status";
+import { agentCard } from "../shared/status";
 import { clock, pr, snapshot, workspace } from "./fixtures";
 import { GONE_REASON } from "../shared/queue";
 
@@ -95,6 +95,7 @@ const AGENTS: Record<string, Partial<Workspace>> = {
 const BATCHES: Record<string, Batch[]> = {
   none: [], "repairs-queued": [batch("repairs", "pending")], "repairs-settling": [batch("repairs", "pending", { createdAt: at(5_000) })], "repairs-sent": [batch("repairs", "sent")],
   "repairs-stuck": [batch("repairs", "blocked")], "repairs-uncertain": [batch("repairs", "uncertain")], "finish-queued": [batch("finish", "pending")], "finish-sent": [batch("finish", "sent")],
+  "finish-refused": [batch("finish", "pending", { refusal: { reason: "The workspace changed before it went out.", at: at(5_000) } })], "finish-not-asked": [batch("finish", "pending", { refusal: { reason: "The Done check waits for Ask to finish.", at: at(5_000) } })],
   "recovery-sent": [batch("recovery", "sent")], "finish-and-repairs": [batch("repairs", "pending"), batch("finish", "pending")],
   "repairs-refused": [batch("repairs", "pending", { refusal: { reason: "Task dependencies changed", at: at(5_000) } })], "repairs-refused-long-ago": [batch("repairs", "pending", { refusal: { reason: "Task dependencies changed", at: at(5 * 60_000) } })],
 };
@@ -136,15 +137,21 @@ test("regression wks_4b27f268: an idle agent with a queued Done check is not 'on
   assert.deepEqual(violations(w, clock), []);
   assert.doesNotMatch(liveLine(w, clock).text, /sends when the agent is idle/);
   assert.equal(agentCard(w, clock), null, "no 'Main agent is on it' card");
-  assert.notEqual(trackedGroup(w, clock), "sending");
+  // Nobody asked about it, so it asks the developer nothing (a-done-check-is-never-asked-of-the-developer).
+  assert.equal(trackedGroup(w, clock), "quiet");
+  assert.equal(liveLine(w, clock).text, "Not yet confirmed finished");
   const home = buildHome({ rows: [], tracked: [w], paseo: [], now: clock });
-  assert.ok(!home.groups.some(g => g.id === "sending" && g.items.length), "Home doesn't put it under Sending");
-  const row = home.groups.find(g => g.id === "needs")?.items[0];
-  assert.ok(row, "it waits on you: Ready to finish");
-  assert.equal(row.word, "Ready to finish", "the Done check isn't labelled as a fix");
-  assert.notEqual(row.icon, "Wrench");
-  const finish = needsYou(w, clock).find(i => i.kind === "send");
-  assert.equal(finish?.title, FINISH_LINE);
+  assert.ok(!home.groups.some(g => (g.id === "sending" || g.id === "needs") && g.items.length), "Home doesn't put it under Sending or Needs you");
+  assert.deepEqual(needsYou(w, clock), []);
+});
+
+test("fixture (2026-12-04, chore cards): a request for the Done check refused for good keeps a card; a waiting one stores nothing", () => {
+  const w = screenshot();
+  const refused = { ...w, batches: w.batches.map(b => ({ ...b, refusal: { reason: "The workspace changed before it went out.", at: at(60_000) } })) };
+  assert.deepEqual(violations(refused, clock), []);
+  const card = needsYou(refused, clock).find(i => i.kind === "send");
+  assert.ok(card?.kind === "send" && card.finish);
+  assert.equal(card.title, "Not yet confirmed finished: the request didn't go out");
 });
 
 test("regression wks_4b27f268: the same workspace once Done reads Done everywhere", () => {

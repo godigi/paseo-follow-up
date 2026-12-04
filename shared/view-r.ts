@@ -56,7 +56,7 @@ export function sectionSummary(s: IndexSection, w: Pick<Workspace, "prs" | "main
       if (!count) return { count: 0, state: null, tone: "plain" };
       const first = ctx.permissions ? "permission" : ctx.brief ? "brief" : ctx.needs[0]!.kind;
       const stopped = ctx.needs.some(n => n.kind === "question" && n.state === "stopped");
-      const state = stopped ? "an agent stopped for your answer" : first === "permission" ? "a tool waits for your OK" : first === "question" || first === "brief" ? "a question waits" : first === "merge" ? "a merge waits" : first === "send" ? "repairs to send" : first === "reviewers" ? "reviewers to add" : "waits on you";
+      const state = stopped ? "an agent stopped for your answer" : first === "permission" ? "a tool waits for your OK" : first === "question" || first === "brief" ? "a question waits" : first === "merge" ? "a merge waits" : first === "send" ? ctx.needs.some(n => n.kind === "send" && !n.finish) ? "repairs to send" : "waits on you" : first === "reviewers" ? "reviewers to add" : "waits on you";
       return { count, state, tone: "warning" };
     }
     case "prs": {

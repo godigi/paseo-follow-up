@@ -2,12 +2,12 @@ import { MERGE_QUEUED_STATUSES as QUEUED, checksState, mergeQueued } from "./pr-
 export { mergeQueued } from "./pr-status";
 import { sendItems } from "./send-words";
 import { githubOffLine } from "./github-setup";
-import { batchView, doneCheckLine, FINISH_LINE, perSnapshot, stuckLine, unconfirmedRefs } from "./status";
+import { batchView, doneCheckLine, NOT_YET_CONFIRMED, perSnapshot, REFUSED_ASK_TITLE, refusalWords, stuckLine, unconfirmedRefs } from "./status";
 import { deliveryStatus } from "./queue";
 import { sentence } from "./errors";
 import { blockedOnDeveloper, completionCheck, liveWorkingTask, statusKnown, summary, type Task, type Status } from "./model";
 import type { ListBatch as Batch, ListPr as Pr, ListWorkspace as Workspace } from "./list";
-import { BASELINE_REASON, backlogOnly, STALE_REASON, MAIN_WAIT, NO_PROGRESS_CAP, QUIET_WAIT, holdsQueue, mainWait, personPart, stuckBatch } from "./send-decision";
+import { askBlocker, BASELINE_REASON, backlogOnly, STALE_REASON, MAIN_WAIT, NO_PROGRESS_CAP, holdsQueue, mainWait, personPart, refusedAsk, stuckBatch } from "./send-decision";
 import { waitingOn, workingLine } from "./task-status";
 import { owedTask } from "./task-view";
 import { taskDue } from "./task-due";
@@ -158,9 +158,7 @@ export const workflowReady = (pr: Pr) => isGithubFlow(pr.snapshot) ? mergeBlocke
 /** Why a pending batch cannot be sent right now, or null when Send is available. Mirrors the server's guards. */
 export function sendBlocker(w: Workspace, batch: Batch): string | null {
   if (w.hold) return "Resume follow-up first";
-  // The Done check waits for the whole workspace; a repair only for the main agent's own wait (Q96 = A), said in the
-  // send decision's words.
-  if (completionCheck(batch) && (w.runtimeBusy || w.backgroundBusy)) return capitalize(QUIET_WAIT);
+  // A repair waits only for the main agent's own wait (Q96 = A), said in the send decision's words.
   const main = mainWait(w);
   if (main) return capitalize(MAIN_WAIT[main]);
   if (w.runtimeReason) return w.runtimeReason;
@@ -179,8 +177,8 @@ type NeedItemBase =
    * re-review (the PR sheet's reviewers). Send to agent hands it back (retryTask, the retry_batch tool).
    */
   | { kind: "person"; key: string; taskKey: string; prKey: string | null; review: boolean; /** Only part of the task (Batch.waitingOn): the agent goes on with the rest. */ part: boolean; title: string; detail: string }
-  /** `finish`: the Done check. It never auto-sends, so it always waits on you. */
-  | { kind: "send"; key: string; batchId: string; title: string; tasks: string[]; /** "2 repairs": what the message holds, in the developer's words (send-words). */ what: string; blocker: string | null; finish?: true }
+  /** `finish`: a requested Done check the sender refused for good (refusedAsk), with why in `detail`; its button asks again. */
+  | { kind: "send"; key: string; batchId: string; title: string; detail?: string; tasks: string[]; /** "2 repairs": what the message holds, in the developer's words (send-words). */ what: string; blocker: string | null; finish?: true }
   | { kind: "decision"; key: string; obligationId: string; title: string; detail: string }
   | { kind: "question"; key: string; questionId: string; title: string; detail: string; state: QuestionState; big: string | null }
   /**
@@ -276,7 +274,8 @@ export function dismissPrint(i: NeedItem, w: Workspace): string {
     case "hold": return `${w.hold ?? ""}`;
     case "retry": { const b = w.batches.find(b => b.id === i.batchId); return `${i.batchId}|${b?.state ?? ""}|${b?.attempts ?? 0}|${b?.result ?? ""}`; }
     case "capped": case "person": { const h = (w.heldTasks ?? []).find(h => h.task.key === i.taskKey); return `${i.taskKey}|${h?.task.fingerprint ?? ""}|${i.detail}`; }
-    case "send": { const b = w.batches.find(b => b.id === i.batchId); return `${i.batchId}|${(b?.tasks ?? []).map(t => `${t.key}:${t.fingerprint}`).sort().join(",")}`; }
+    // A refused request is news each time it is refused.
+    case "send": { const b = w.batches.find(b => b.id === i.batchId); return `${i.batchId}|${(b?.tasks ?? []).map(t => `${t.key}:${t.fingerprint}`).sort().join(",")}${i.finish ? `|${b?.refusal?.at ?? ""}` : ""}`; }
     case "decision": { const o = w.obligations.find(o => o.id === i.obligationId); return `${i.obligationId}|${o?.revision ?? ""}|${i.detail}`; }
     // An outside ask is keyed by when it was asked too: Remove hides that ask, and a re-ask (new askedAt) comes back.
     case "question": { const q = isOutsideId(i.questionId) ? outsideQuestions(w).find(q => q.id === i.questionId) : undefined; return q ? `${i.questionId}|${q.askedAt}` : i.questionId; }
@@ -383,9 +382,12 @@ function computeAllNeeds(w: Workspace, now: number): NeedItem[] {
   // Repairs Auto won't send (an agent the developer hasn't messaged within the active window) wait on you just like hand-sent ones (shared/status.ts).
   const view = batchView(w, now);
   const idleWait = (b: Batch) => view?.batch.id === b.id && view.phase === "queued" && view.waitingOn === "you" && !w.hold && !w.goneAgent && !w.dormant;
-  for (const b of pendingSends(w).filter(b => completionCheck(b) ? !w.completion : !w.enable_auto_sends || idleWait(b))) {
-    items.push(completionCheck(b)
-      ? { kind: "send", key: `send:${b.id}`, batchId: b.id, tasks: b.tasks.map(t => t.title), what: sendItems(b.tasks), blocker: sendBlocker(w, b), title: FINISH_LINE, finish: true }
+  // A pending Done check is never asked of the developer, except a request for it that was refused for good
+  // (a-done-check-is-never-asked-of-the-developer).
+  for (const b of pendingSends(w).filter(b => completionCheck(b) ? !!refusedAsk(w, b) : !w.enable_auto_sends || idleWait(b))) {
+    const refused = refusedAsk(w, b);
+    items.push(refused
+      ? { kind: "send", key: `send:${b.id}`, batchId: b.id, tasks: b.tasks.map(t => t.title), what: sendItems(b.tasks), blocker: askBlocker(w, b), title: REFUSED_ASK_TITLE, detail: refusalWords(w, refused.reason), finish: true }
       : { kind: "send", key: `send:${b.id}`, batchId: b.id, tasks: b.tasks.map(t => t.title), what: sendItems(b.tasks), blocker: sendBlocker(w, b),
       // Say it once: the tasks are rows in Tasks; the send item says only why it waits on you, and its button how many.
       title: w.enable_auto_sends ? capitalize(w.sendWait !== "stale" && w.sendWait !== "unloaded" && backlogOnly(w, b) ? BASELINE_REASON : STALE_REASON) : autoOffLine(b.tasks) });
@@ -570,7 +572,7 @@ export function liveLine(w: Workspace, now = Date.now()): { icon: LiveIcon; text
   // Every open PR is one only its repository's maintainers can merge: say who it waits on (a-pr-you-cant-merge-never-asks-you).
   if (open.length && open.every(p => whoMerges(p) === "maintainers")) return { icon: "waiting", text: maintainersWait(open.map(p => p.repo)), since: null };
   if (open.length) return { icon: "waiting", text: "Waiting on review and merges", since: null };
-  return { icon: "idle", text: doneCheckLine(w) ?? "Waiting for the main agent to declare Done", since: null };
+  return { icon: "idle", text: doneCheckLine(w) ?? NOT_YET_CONFIRMED, since: null };
 }
 
 /**

@@ -1,7 +1,6 @@
 import { answeredThereText, isOutsideId, runOpen, runWork, type OutsideRun } from "./outside-run";
 import { sendButton } from "./send-words";
 import type { NeedItem } from "./attention";
-import { FINISH_ASK, FINISH_WORD } from "./status";
 import { briefAsks, briefCardShown, reviewersBriefPr, type BriefKind } from "./brief";
 import { age, displayReason, reasonRank, type InboxRow, type Reason, type ReasonEntry } from "./inbox";
 
@@ -21,7 +20,7 @@ export type HeadlineTone = "danger" | "warning" | "accent" | "merged" | "muted";
 /** The decisive word each key leads with. The pill, the card header and the row all read it from here. */
 export const HEADLINE_WORD: Record<HeadlineKey, string> = {
   permission: "Permission", error: "Error", paused: "Paused", blocked: "Blocked", decision: "Decision", question: "Question", action: "Action",
-  repairs: "Send", finish: FINISH_WORD, merge: "Merge", reviewers: "Add reviewers", review: "Review", finished: "Finished", flagged: "Flagged", pr_closed: "PR closed", pr_merged: "Merged",
+  repairs: "Send", finish: "Ask again", merge: "Merge", reviewers: "Add reviewers", review: "Review", finished: "Finished", flagged: "Flagged", pr_closed: "PR closed", pr_merged: "Merged",
 };
 export const HEADLINE_ICON: Record<HeadlineKey, string> = {
   permission: "ShieldQuestion", error: "CircleX", paused: "CirclePause", blocked: "OctagonAlert", decision: "MessageCircleQuestion", question: "MessageCircleQuestion",
@@ -235,7 +234,8 @@ export function workspaceHeadline(items: NeedItem[]): Headline | null {
     case "stuck": return { key: "blocked", label: "Stuck", line: top.title.replace(/^Stuck · /, "") || top.detail, source: "workspace" };
     case "answer": return top.waiting ? { key: "decision", label: "Send answer", line: top.title, source: "workspace" } : { key: "blocked", label: "Check answer", line: top.title, source: "workspace" };
     case "decision": return { key: "decision", label: "Decision", line: top.title, source: "workspace" };
-    case "send": return top.finish ? { key: "finish", label: FINISH_WORD, line: FINISH_ASK[0].toUpperCase() + FINISH_ASK.slice(1), source: "workspace" } : { key: "repairs", label: sendButton(top.what), line: top.title, source: "workspace" };
+    // Only a refused request for the Done check gets here as `finish` (a-done-check-is-never-asked-of-the-developer).
+    case "send": return top.finish ? { key: "finish", label: HEADLINE_WORD.finish, line: top.detail ?? top.title, source: "workspace" } : { key: "repairs", label: sendButton(top.what), line: top.title, source: "workspace" };
     // a-headline-says-only-what-is-new: the label names the PR, so the line is the PR's title or whom to ask.
     case "merge": return { key: "merge", label: `Merge #${top.number}`, line: top.detail || top.title, source: "workspace" };
     case "reviewers": return { key: "reviewers", label: `Add reviewers #${top.number}`, line: reviewersLine(top), source: "workspace" };

@@ -148,7 +148,7 @@ const keyOf = (word: string | null): HeadlineKey | null =>
 /** The tool an agent uses for what this row's click leads to. Paseo's own respond_to_permission for a permission. */
 const TOOL: Partial<Record<HeadlineKey, string>> = {
   question: "answer_question", decision: "answer_question", merge: "merge", reviewers: "add_reviewers", repairs: "send_repairs",
-  permission: "respond_to_permission", finished: "sign_off", flagged: "sign_off", finish: "declare_done", paused: "clear_hold", blocked: "clear_hold",
+  permission: "respond_to_permission", finished: "sign_off", flagged: "sign_off", finish: "retry_batch", paused: "clear_hold", blocked: "clear_hold",
 };
 
 function needsItem(w: Workstream): TodayItem {

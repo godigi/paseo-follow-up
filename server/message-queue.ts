@@ -204,6 +204,13 @@ export class MessageQueue {
     this.drainSoon(item.key);
     return item;
   }
+  /** A click changes what a waiting message is for (its ref); one being sent right now keeps its own. */
+  repurpose(id: string, ref: QueueItem["ref"]): void {
+    const item = this.items.get(id);
+    if (!item || item.state === "sending") return;
+    item.ref = { ...ref };
+    this.save();
+  }
   async cancel(id: string, reason: string): Promise<QueueItem> {
     const item = this.items.get(id);
     if (!item) throw new Error("That message is no longer queued: it was sent or cancelled.");

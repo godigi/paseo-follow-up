@@ -41,6 +41,35 @@ export type PrioritiesFile = z.infer<typeof prioritiesFileSchema>;
 /** Priorities older than this don't steer the list. */
 export const PRIORITY_FRESH_MS = 6 * 3_600_000;
 
+/**
+ * Follow-up's own old reminders to get a finished workspace confirmed, as a ranking stored them (the ranker's fallback
+ * copies a row's word and line, clipped). Nobody is asked that any more, so a stored reason loses them when it's read.
+ */
+const REMINDERS = ["ready to finish", "ask the main agent to check and declare done", "waiting for the main agent to declare done"];
+const LEAD = "its work is in";
+/** The punctuation that ends one fact of a reason and starts the next. */
+const BETWEEN = /(\s*[·;]\s*|\s+[—–|-]\s+|[:,.]\s+)/;
+/** Whether a fact is a reminder, whole or visibly cut off. `follows`: the fact before it was one, so any cut-off rest is too. */
+function isReminder(fact: string, follows: boolean): boolean {
+  const said = fact.trim().toLowerCase().replace(/\.$/, "");
+  if (REMINDERS.includes(said)) return true;
+  const cut = /^(.*?)\s*(?:…|\.\.\.)$/.exec(fact.trim().toLowerCase())?.[1];
+  return !!cut && REMINDERS.some(r => r.startsWith(cut) && cut.length >= (follows ? 3 : 10));
+}
+/** `reason` without Follow-up's own reminder phrases; every other fact stays. Only whole facts go, never a sentence that mentions finishing. */
+export function withoutFinishReminder(reason: string): string {
+  // Facts at even places, the punctuation between them at odd ones.
+  const parts = reason.split(BETWEEN);
+  const drop = new Set<number>();
+  for (let i = 0; i < parts.length; i += 2) if (isReminder(parts[i]!, drop.has(i - 2))) drop.add(i);
+  if (!drop.size) return reason;
+  for (const i of [...drop]) if (i >= 2 && parts[i - 2]!.trim().toLowerCase() === LEAD) drop.add(i - 2);
+  let out = "";
+  for (let i = 0; i < parts.length; i += 2) if (!drop.has(i) && parts[i]!.trim()) out += out ? `${parts[i - 1]}${parts[i]}` : parts[i];
+  out = out.trim();
+  return out ? out[0]!.toUpperCase() + out.slice(1) : "";
+}
+
 /** The fresh priorities by workspace, and when the newest was ranked. */
 export function freshPriorities(items: readonly Priority[], now: number): { byWorkspace: Map<string, Priority>; rankedAt: string | null } {
   const byWorkspace = new Map<string, Priority>();
@@ -49,7 +78,7 @@ export function freshPriorities(items: readonly Priority[], now: number): { byWo
     const t = Date.parse(p.at);
     if (!Number.isFinite(t) || now - t >= PRIORITY_FRESH_MS || t - now > 5 * 60_000) continue;
     const prior = byWorkspace.get(p.workspaceId);
-    if (!prior || prior.at < p.at) byWorkspace.set(p.workspaceId, p);
+    if (!prior || prior.at < p.at) { const reason = withoutFinishReminder(p.reason); byWorkspace.set(p.workspaceId, reason === p.reason ? p : { ...p, reason }); }
     if (!rankedAt || p.at > rankedAt) rankedAt = p.at;
   }
   return { byWorkspace, rankedAt };

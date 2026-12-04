@@ -23,7 +23,7 @@ import { recordSnapshot } from "./deployment-anchor";
 import { askRefusal } from "../shared/reopen";
 import { pruneUnsent } from "./batch-archive";
 import { holdSuperseded, liftHold } from "../shared/status";
-import { agentAnswered, autoSentLastHour, autoTurnsPerHour, DEFAULT_MAX_AUTO_SENDS, runningAutoTurns, changedNotGone, conditionId, holdsQueue, inProgressHolds, IN_PROGRESS_MAX_MS, isCapped, MAIN_WAIT, movedOnReason, personHeld, personPart, QUIET_WAIT, readSince, repairWait, sendDecision, settleUnacknowledged, stillApplies, stuckRepair, UNACKNOWLEDGED_MS, type MainWait } from "../shared/send-decision";
+import { agentAnswered, autoSentLastHour, autoTurnsPerHour, DEFAULT_MAX_AUTO_SENDS, runningAutoTurns, changedNotGone, conditionId, holdsQueue, inProgressHolds, IN_PROGRESS_MAX_MS, isCapped, MAIN_WAIT, movedOnReason, personHeld, personPart, QUIET_WAIT, readSince, repairWait, sendDecision, settleUnacknowledged, stillApplies, stuckRepair, UNACKNOWLEDGED_MS, askBlocker, AUTO_SEND_OFF, CHANGED_BEFORE_SENT, DONE_CHECK_NOT_ASKED, MAIN_GONE_REASON, type MainWait } from "../shared/send-decision";
 import { isRepair } from "../shared/task-rows";
 import { outsideQuestions, parseOutsideId, type OutsideRun } from "../shared/outside-run";
 import { dismissItem, undoDismissItem } from "./dismiss";
@@ -52,7 +52,6 @@ export interface Runtime {
   /** The main agent's provider conversation no longer exists. */
   gone?: string | null;
 }
-const GONE_REASON = "The main agent's conversation no longer exists, so Follow-up stopped sending to it. Start a new agent in this workspace to continue.";
 /** A batch that asks the agent to verify it's finished and declare Done. These never go out on their own. */
 export { interruptionHold };
 export interface Gateway {
@@ -326,7 +325,7 @@ export class Engine {
         if ((w.githubOff ?? null) !== githubOff) w.githubOff = githubOff;
         if (runtime.mainTitle !== undefined && (w.mainAgentTitle ?? null) !== runtime.mainTitle) w.mainAgentTitle = runtime.mainTitle;
         if (runtime.gone && w.goneAgent?.agentId !== w.mainAgentId) w.goneAgent = { agentId: w.mainAgentId, at: new Date(this.now()).toISOString(), reason: runtime.gone };
-        if (w.goneAgent?.agentId === w.mainAgentId) w.runtimeReason = GONE_REASON;
+        if (w.goneAgent?.agentId === w.mainAgentId) w.runtimeReason = MAIN_GONE_REASON;
         if (runtime.guardedInterruptionId && w.interruption && w.hold === interruptionHold(w.interruption.kind)) {
           w.hold = null; w.interruption.guardPauseId = runtime.guardedInterruptionId;
         }
@@ -691,17 +690,22 @@ export class Engine {
   /**
    * The developer's Send on a queued message. Replies once the message is on the queue (no Paseo call): what needs
    * fresh state (the agent still idle, its tasks still due) is checked by the sender, and a refusal lands on the batch.
+   * `only: "finish"` (Ask again): it sends the Done check or nothing, never the repairs that may have replaced it.
    */
-  async sendPending(workspaceId: string, batchId: string): Promise<Workspace> {
+  async sendPending(workspaceId: string, batchId: string, only?: "finish"): Promise<Workspace> {
     const before = findWorkspace(await this.store.snapshot(), workspaceId).batches.find(b => b.id === batchId);
     if (before && isRecovery(before)) return this.sendRecoveryPending(workspaceId, batchId);
     const current = findWorkspace(await this.store.snapshot(), workspaceId);
+    const batch = current.batches.find(b => b.id === batchId && b.state === "pending");
+    if (only === "finish" && (!batch || !completionCheck(batch))) return current;
     if (!current.enable_tracking || current.archived || this.stopped) throw new Error("Follow-up isn't following this workspace. Turn it back on in Follow-up settings, under Workspace exceptions.");
+    // A Done check is refused in its own words (askBlocker), the ones its card shows.
+    const blocker = batch && completionCheck(batch) ? askBlocker(current, batch) : null;
+    if (blocker) throw new Error(blocker);
     if (current.hold) throw new Error(current.hold);
     if (current.batches.some(b => !isRecovery(b) && holdsQueue(b))) throw new Error("Resolve the outstanding batch before sending another");
-    const batch = current.batches.find(b => b.id === batchId && b.state === "pending");
     if (!batch) throw new Error("This batch has changed or resolved; refresh the queue");
-    if (current.goneAgent?.agentId === current.mainAgentId) throw new Error(GONE_REASON);
+    if (current.goneAgent?.agentId === current.mainAgentId) throw new Error(MAIN_GONE_REASON);
     return this.dispatch(workspaceId, batchId, false);
   }
   /** Puts a pending repair batch on the queue (once). The sender sends it when its agent is idle. */
@@ -712,21 +716,30 @@ export class Engine {
     if (!batch || !current.enable_tracking || current.archived || current.hold || this.stopped || (automatic && (!current.enable_auto_sends || this.autoSendsHeld()))) throw new Error("Workspace or queue is no longer ready to send");
     if (!this.queue) throw new Error("Follow-up's message queue isn't running.");
     const id = repairItemId(workspaceId, batchId);
+    const check = completionCheck(batch);
+    // Asking again clears an earlier refusal before anything can refuse it anew.
+    if (check && batch.refusal) await this.store.mutateWorkspace(workspaceId, w => { const b = w.batches.find(b => b.id === batchId); if (b) delete b.refusal; });
     const queued = this.queue.get(id);
     // Already queued: a Send (or a due auto-send) tries it now instead of waiting out its retry time.
-    if (queued && !["sent", "cancelled"].includes(queued.state)) { if (!automatic || queued.nextAt) await this.queue.retry(id); }
-    else this.queue.enqueue({ ...this.repairItem(current, batch, automatic), ...(automatic ? {} : { nextAt: new Date(this.now()).toISOString() }) });
+    if (queued && !["sent", "cancelled"].includes(queued.state)) {
+      // A click replaces what the queued message was for: asking about a check, or sending the repairs that replaced it.
+      if (!automatic && (check || queued.ref.finish)) this.queue.repurpose(id, this.repairItem(current, batch, false).ref);
+      if (!automatic || queued.nextAt) await this.queue.retry(id);
+    } else this.queue.enqueue({ ...this.repairItem(current, batch, automatic), ...(automatic ? {} : { nextAt: new Date(this.now()).toISOString() }) });
     // Invariant 133: an Auto-send takes a turn until its turn ends; the developer's Send takes none.
-    if (batch.refusal || !!batch.automatic !== automatic) await this.store.mutateWorkspace(workspaceId, w => {
+    const refusal = !check && !!batch.refusal;
+    if (refusal || !!batch.automatic !== automatic) await this.store.mutateWorkspace(workspaceId, w => {
       const b = w.batches.find(b => b.id === batchId);
       if (!b) return;
-      if (b.refusal) delete b.refusal;
+      if (refusal) delete b.refusal;
       if (automatic) b.automatic = true; else if (b.automatic) delete b.automatic;
     });
     return findWorkspace(await this.store.snapshot(), workspaceId);
   }
   private repairItem(w: Workspace, b: Batch, automatic: boolean): NewQueueItem {
-    return { id: repairItemId(w.id, b.id), kind: isRecovery(b) ? "recovery" : "repair", key: w.id, ref: { workspaceId: w.id, batchId: b.id, ...(automatic ? { automatic: "1" } : {}) },
+    // `finish`: someone asked about the Done check. The message is for that only (resolveRepair).
+    const ref: Record<string, string> = { workspaceId: w.id, batchId: b.id, ...(automatic ? { automatic: "1" } : completionCheck(b) ? { finish: "1" } : {}) };
+    return { id: repairItemId(w.id, b.id), kind: isRecovery(b) ? "recovery" : "repair", key: w.id, ref,
       messageId: b.messageId, text: isRecovery(b) ? "" : batchPrompt(w, b), priority: isRecovery(b) ? "now" : "idle", state: "queued" };
   }
   /**
@@ -741,9 +754,10 @@ export class Engine {
     if (w.archived) return { cancel: "The workspace was archived." };
     if (!w.enable_tracking || this.stopped) return { cancel: "Follow-up stopped following this workspace." };
     if (item.state !== "queued") return { target: { workspaceId: w.id, recipients: [b.recipientAgentId ?? w.mainAgentId] } };
+    if (replacedByRepairs(item, b)) return REPLACED;
     if (w.hold) return { cancel: w.hold };
-    if (item.ref.automatic && (!w.enable_auto_sends || this.autoSendsHeld())) return { cancel: "Auto-send was turned off." };
-    if (w.goneAgent?.agentId === w.mainAgentId) return { cancel: GONE_REASON };
+    if (item.ref.automatic && (!w.enable_auto_sends || this.autoSendsHeld())) return { cancel: AUTO_SEND_OFF };
+    if (w.goneAgent?.agentId === w.mainAgentId) return { cancel: MAIN_GONE_REASON };
     if (w.batches.some(o => o.id !== b.id && !isRecovery(o) && holdsQueue(o))) return { defer: "waits for the last message to finish" };
     if (needsPrObservations(w, b) && w.prs.some(p => p.error || !p.snapshot?.complete)) return { defer: "waits until GitHub answers, so the message isn't based on stale PRs" };
     const eligible = tasksFor(w, this.now(), this.wording);
@@ -760,11 +774,12 @@ export class Engine {
     // The runtime read awaited Paseo: what the developer changed meanwhile (Auto off, a hold) still wins.
     const fresh = (await this.store.snapshot()).workspaces.find(x => x.id === w.id);
     const freshBatch = fresh?.batches.find(x => x.id === b.id);
-    if (!fresh || !freshBatch || freshBatch.state !== "pending" || fresh.archived || !fresh.enable_tracking) return { cancel: "The workspace changed before it went out." };
+    if (!fresh || !freshBatch || freshBatch.state !== "pending" || fresh.archived || !fresh.enable_tracking) return { cancel: CHANGED_BEFORE_SENT };
+    if (replacedByRepairs(item, freshBatch)) return REPLACED;
     if (fresh.hold) return { cancel: fresh.hold };
-    if (item.ref.automatic && (!fresh.enable_auto_sends || this.autoSendsHeld())) return { cancel: "Auto-send was turned off." };
-    // An Auto-sent repair whose conditions cleared down to the Done check never goes out as one (done-check-waits-on-you).
-    if (item.ref.automatic && completionCheck(freshBatch)) return { cancel: "The Done check waits for Ask to finish." };
+    if (item.ref.automatic && (!fresh.enable_auto_sends || this.autoSendsHeld())) return { cancel: AUTO_SEND_OFF };
+    // An Auto-sent repair whose conditions cleared down to the Done check never goes out as one.
+    if (item.ref.automatic && completionCheck(freshBatch)) return { cancel: DONE_CHECK_NOT_ASKED };
     item.text = batchPrompt(fresh, freshBatch);
     return { target: { workspaceId: w.id, recipients: [w.mainAgentId] } };
   }
@@ -788,7 +803,9 @@ export class Engine {
     const at = new Date(this.now()).toISOString();
     const snapshot = (await this.store.snapshot()).workspaces.find(w => w.id === item.ref.workspaceId)?.batches.find(b => b.id === item.ref.batchId);
     if (!snapshot || ["sent", "completed", "cancelled"].includes(snapshot.state) && item.state !== "sent") return;
-    if (item.state === "queued" && snapshot.state === "pending" && (!item.reason || snapshot.refusal?.reason === item.reason)) return;
+    // A Done check stores a refusal only once a request for it is refused for good (refusedAsk), never while it waits.
+    const check = completionCheck(snapshot);
+    if (item.state === "queued" && snapshot.state === "pending" && (check ? !snapshot.refusal : !item.reason || snapshot.refusal?.reason === item.reason)) return;
     await this.store.mutateWorkspace(item.ref.workspaceId, w => {
       const b = w.batches.find(b => b.id === item.ref.batchId);
       if (!b) return;
@@ -796,19 +813,25 @@ export class Engine {
         case "queued":
           if (b.state !== "pending") { b.state = "pending"; b.result = ""; }
           // Why it waits is the batch line's reason ("didn't send: … · tries again shortly"), as a refused send was.
-          if (item.reason && b.refusal?.reason !== item.reason) b.refusal = { reason: item.reason, at };
+          if (completionCheck(b)) delete b.refusal;
+          else if (item.reason && !replacedByRepairs(item, b) && b.refusal?.reason !== item.reason) b.refusal = { reason: item.reason, at };
           break;
         case "sending": b.state = "sending"; b.recipientAgentId = b.recipientAgentId ?? w.mainAgentId; delete b.refusal; break;
         case "sent": if (["sending", "uncertain", "pending"].includes(b.state)) { b.state = "sent"; b.sentAt ??= at; b.activityAt = at; b.result = ""; if (item.to) b.recipientAgentId = item.to; if (item.receipt) b.receipt = item.receipt; } break;
         case "uncertain": b.state = "uncertain"; b.result = "Delivery wasn't confirmed. Follow-up reads the agent's chat before sending it again, so it never arrives twice."; break;
         case "failed":
-          if (item.gone) { b.state = "pending"; b.result = ""; b.recipientAgentId = null; w.goneAgent = { agentId: item.gone, at, reason: item.reason ?? "" }; w.runtimeReason = GONE_REASON; }
+          if (item.gone) { b.state = "pending"; b.result = ""; b.recipientAgentId = null; w.goneAgent = { agentId: item.gone, at, reason: item.reason ?? "" }; w.runtimeReason = MAIN_GONE_REASON; if (completionCheck(b) && !item.ref.automatic) b.refusal = { reason: MAIN_GONE_REASON, at }; }
           // It waits on the developer now, so it no longer holds an Auto-send turn (invariant 133).
           else { b.state = "uncertain"; b.result = "Follow-up couldn't confirm the agent got it. Check the agent's chat, then retry."; delete b.automatic; }
           break;
         case "cancelled":
           if (isRecovery(b) && b.state !== "cancelled") { b.state = "blocked"; b.result = item.reason ?? "Recovery couldn't start."; }
-          else if (["pending", "sending"].includes(b.state)) { b.state = "pending"; b.refusal = { reason: item.reason ?? "it couldn't go out", at }; delete b.automatic; }
+          else if (["pending", "sending"].includes(b.state)) {
+            b.state = "pending"; delete b.automatic;
+            // A request dropped because repairs replaced the check leaves them to the repair rules; a check nobody asked for stores nothing.
+            if (replacedByRepairs(item, b) || completionCheck(b) && item.ref.automatic) delete b.refusal;
+            else b.refusal = { reason: item.reason ?? "it couldn't go out", at };
+          }
           break;
       }
     });
@@ -1177,5 +1200,8 @@ export const answerItemId = (workspaceId: string, q: Pick<Question, "id" | "answ
 /** A repair's hold that only the agent's runtime can clear, so a tick that sees the agent free retries it. */
 /** The main agent's own waits: a repair held by one goes on the tick that sees the main agent free. */
 const MAIN_WAITS = new Set<string>(Object.values(MAIN_WAIT));
+/** A message queued to ask about the Done check whose batch now carries repairs: it is dropped, never sent as them. */
+const replacedByRepairs = (item: Pick<QueueItem, "ref">, b: Pick<Batch, "tasks">) => !!item.ref.finish && !completionCheck(b);
+const REPLACED = { settled: "cancelled", reason: "Repairs replaced the request; they follow their own rules." } as const;
 export const heldAgentSide = (reason: string) => reason !== PASEO_UNREACHABLE && !reason.startsWith("waits for the last message") && !reason.startsWith("waits until GitHub answers");
 export const repairItemId = (workspaceId: string, batchId: string) => `repair:${workspaceId}:${batchId}`;

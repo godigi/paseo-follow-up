@@ -17,7 +17,8 @@ import { prLink, type PrLink } from "../shared/presentation";
 import { flagHeadline } from "../shared/headline";
 import { resolveUntil, sectionOf, type InboxRow } from "../shared/inbox";
 import { needKey, needsYou } from "../shared/attention";
-import { completionCheck, type Pr, type State, type Workspace } from "../shared/model";
+import { completionCheck, type Batch, type Pr, type State, type Workspace } from "../shared/model";
+import { askBlocker, refusedAsk } from "../shared/send-decision";
 import { configuredReviewers, reviewerLoginSchema, noReviewers, resolveReviewers, reviewerConfig, reviewerLabel, withoutAuthor, type ReviewerEntry } from "../shared/reviewers";
 import { findWorkspace } from "./engine";
 import { checkMainClaim, lastMainChange, setMainAgent, type MainAgentInfo } from "./discovery";
@@ -133,31 +134,13 @@ export function controlWorkspace(state: State, input: { workspaceId: string; rep
   }
   if (input.retryBatchId) {
     const b = w.batches.find(b => b.id === input.retryBatchId);
-    const askAgain = b?.state === "completed" && completionCheck(b) && w.doneCheckResult?.batchId === b.id && !w.completion && !w.declaration;
-    if (!b || !askAgain && (!["blocked", "uncertain"].includes(b.state) || b.movedOn)) throw new Error("This batch cannot be retried.");
-    if (!askAgain && b.attempts >= 3) throw new Error("Three delivery attempts were made. Resolve this batch with the main agent.");
-    if (askAgain) {
-      if (w.hold) throw new Error(w.hold);
-      if (w.batches.some(previous => previous.id !== b.id && !recoveryBatch(previous) && ["pending", "sending", "sent"].includes(previous.state)))
-        throw new Error("A message is already queued or with the main agent.");
-      b.movedOn = { at: new Date(now).toISOString(), why: "retried", reason: "Asked again." };
-      w.doneCheckResult = null;
-    } else {
-      // The agent's answer stays its record (invariant a-changed-review-updates-never-cancels): a blocked batch is marked
-      // sent again, never rewritten as cancelled. An unconfirmed one never reached an answer, so it is cancelled.
-      if (b.state === "blocked" && b.sentAt) b.movedOn = { at: new Date(now).toISOString(), why: "retried", reason: "Sent again on Retry." };
-      else b.state = "cancelled";
+    if (b && completionCheck(b)) askToConfirm(w, b, now);
+    else {
+      if (!b || !["blocked", "uncertain"].includes(b.state) || b.movedOn) throw new Error("This batch cannot be retried.");
+      if (b.attempts >= 3) throw new Error("Three delivery attempts were made. Resolve this batch with the main agent.");
+      retire(b, now);
+      w.batches.push(copyOf(b, b.attempts + 1, now));
     }
-    // The copy is a new message: it carries none of the old one's outcome marks.
-    const { movedOn: _movedOn, inProgress: _inProgress, ...copy } = b;
-    const next = { ...copy, ...(recoveryBatch(b) ? { enable_manual_recovery: true } : {}), id: randomUUID(), messageId: randomUUID(), state: "pending" as const, attempts: askAgain ? 1 : b.attempts + 1, createdAt: new Date(now).toISOString(), sentAt: null, settledAt: null, result: "", activityAt: null, acknowledgmentError: null };
-    if (askAgain) {
-      delete next.unacknowledged;
-      delete next.automatic;
-      delete next.receipt;
-      delete next.doneCheckOutcome;
-    }
-    w.batches.push(next);
   }
   const at = new Date(now).toISOString();
   if (input.clearHold || input.retryBatchId && !recoveryBatch(w.batches.find(b => b.id === input.retryBatchId)!)) { w.completion = null; w.declaration = null; w.updatedAt = at; }
@@ -166,21 +149,67 @@ export function controlWorkspace(state: State, input: { workspaceId: string; rep
 }
 
 /**
- * The control panel's switches with their sends: Ask again (a Retry on a settled Done check) sends the new check at once,
- * the same click as Ask to finish. The Retry button, the row menu and the retry_batch tool all come here.
+ * The agent's answer stays its record (invariant a-changed-review-updates-never-cancels): a blocked batch is marked
+ * sent again, never rewritten as cancelled. An unconfirmed one never reached an answer, so it is cancelled.
+ */
+function retire(b: Batch, now: number): void {
+  if (b.state === "blocked" && b.sentAt) b.movedOn = { at: new Date(now).toISOString(), why: "retried", reason: "Sent again on Retry." };
+  else b.state = "cancelled";
+}
+
+/** The copy a Retry sends: a new message, carrying none of the old one's outcome marks. */
+function copyOf(b: Batch, attempts: number, now: number): Batch {
+  const { movedOn: _movedOn, inProgress: _inProgress, ...copy } = b;
+  return { ...copy, ...(recoveryBatch(b) ? { enable_manual_recovery: true } : {}), id: randomUUID(), messageId: randomUUID(), state: "pending", attempts, createdAt: new Date(now).toISOString(), sentAt: null, settledAt: null, result: "", activityAt: null, acknowledgmentError: null };
+}
+
+/**
+ * Ask again about the Done check: on one that was blocked, unconfirmed, settled without a declaration, or refused
+ * before it went out. It leaves one pending check for controlAndSend to send in the same click: a newer one when there
+ * is one, never a second copy. Every refusal comes before any write, so the card and its button stay.
+ */
+function askToConfirm(w: Workspace, b: Batch, now: number): void {
+  const settled = b.state === "completed" && w.doneCheckResult?.batchId === b.id && !w.completion && !w.declaration;
+  const refused = !!refusedAsk(w, b);
+  const stuck = ["blocked", "uncertain"].includes(b.state) && !b.movedOn;
+  if (!settled && !refused && !stuck) throw new Error("This request cannot be retried. Refresh to see where it stands.");
+  if (stuck && b.attempts >= 3) throw new Error("Three delivery attempts were made. Settle it in the agent's chat.");
+  const blocker = askBlocker(w, b);
+  if (blocker) throw new Error(blocker);
+  // A refused one is still pending: it goes as it is.
+  if (refused) return;
+  const newer = w.batches.some(o => o.id !== b.id && o.state === "pending" && !recoveryBatch(o) && completionCheck(o));
+  if (settled) {
+    b.movedOn = { at: new Date(now).toISOString(), why: "retried", reason: "Asked again." };
+    w.doneCheckResult = null;
+  } else retire(b, now);
+  if (newer) return;
+  const next = copyOf(b, settled ? 1 : b.attempts + 1, now);
+  delete next.unacknowledged;
+  delete next.automatic;
+  delete next.receipt;
+  delete next.doneCheckOutcome;
+  delete next.refusal;
+  w.batches.push(next);
+}
+
+/**
+ * The control panel's switches with their sends: Ask again (a Retry on a Done check) sends the check in the same click.
+ * The Retry button, the row menu and the retry_batch tool all come here.
  */
 export async function controlAndSend(store: { mutate<T>(fn: (state: State) => T): Promise<T> }, engine: Pick<AgentActionDeps["engine"], "sendPending" | "settleTasks">,
   input: Parameters<typeof controlWorkspace>[1], now = Date.now(), timeZone?: string | null): Promise<Workspace> {
-  let askAgain: string | undefined;
+  let ask: string | undefined;
   const w = await store.mutate(state => {
     const asked = input.retryBatchId ? findWorkspace(state, input.workspaceId).batches.find(b => b.id === input.retryBatchId) : undefined;
+    const checking = !!asked && completionCheck(asked);
     const w = controlWorkspace(state, input, now, timeZone);
     // An added check joins the queued message in this write (invariant 222), never on a tick the governor may hold.
     if (input.repairCheck) engine.settleTasks?.(w);
-    if (asked?.state === "completed" && completionCheck(asked)) askAgain = w.batches.at(-1)?.id;
+    if (checking) ask = w.batches.findLast(b => b.state === "pending" && !recoveryBatch(b) && completionCheck(b))?.id;
     return w;
   });
-  return askAgain ? engine.sendPending(w.id, askAgain) : w;
+  return ask ? engine.sendPending(w.id, ask, "finish") : w;
 }
 
 type Result = { state: "submitted" | "failed" | "uncertain"; result: string };
@@ -195,7 +224,7 @@ export type AgentActionDeps = {
     confirm(planId: string, scope: "target" | "downstack"): Promise<Result>;
     requestReviewers(workspaceId: string, key: string, logins?: string[]): Promise<Result>;
   };
-  engine: { sendPending(workspaceId: string, batchId: string): Promise<Workspace>; activate(workspaceId: string): Promise<Workspace>; /** Re-derives the queued message inside a store write (Engine.settleTasks). */ settleTasks?(w: Workspace): void };
+  engine: { sendPending(workspaceId: string, batchId: string, only?: "finish"): Promise<Workspace>; activate(workspaceId: string): Promise<Workspace>; /** Re-derives the queued message inside a store write (Engine.settleTasks). */ settleTasks?(w: Workspace): void };
   inbox: {
     list(): Promise<{ enabled: boolean; rows: InboxRow[] }>;
     act(input: InboxAction): Promise<{ results: { agentId: string; ok: boolean; cameBack: boolean }[] }>;

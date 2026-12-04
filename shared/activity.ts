@@ -7,6 +7,7 @@ import { shortRefs } from "./attention";
 import { isGithubFlow, prRefs } from "./pr-actions";
 import { answerLabel, answerStatus, closedLine } from "./questions";
 import { runActivity } from "./outside-run";
+import { completionCheck } from "./model";
 
 export type ActivityTone = "merged" | "success" | "warning" | "danger" | "muted";
 export type Activity = { key: string; at: string; icon: string; tone: ActivityTone; text: string; detail: string | null; took: string | null };
@@ -31,6 +32,22 @@ export function duration(from: string | null | undefined, to: string | null | un
 export const activityQuestions = <Q extends { need?: string }>(questions: readonly Q[]): Q[] => questions.filter(q => q.need !== "action");
 
 /**
+ * A sent Done check's rows, in its own words: it isn't a task, and its title is an instruction to the agent. The only
+ * detail is the agent's own reason when it didn't confirm; silence has none.
+ */
+function askedToConfirm(b: Workspace["batches"][number], sentAt: string): Activity[] {
+  const rows: Activity[] = [{ key: `sent:${b.id}`, at: sentAt, icon: "Send", tone: "muted", text: "Asked an agent to confirm it's finished", detail: null, took: null }];
+  if (!b.settledAt && !b.movedOn) return rows;
+  const at = b.settledAt ?? b.movedOn!.at;
+  const took = b.settledAt ? duration(sentAt, b.settledAt) : null;
+  if (b.movedOn) rows.push({ key: `stopped:${b.id}`, at, icon: "RefreshCw", tone: "muted", text: "Asked again", detail: null, took });
+  else if (b.state === "completed" && b.doneCheckOutcome === "declared") rows.push({ key: `done:${b.id}`, at, icon: "Check", tone: "success", text: "An agent confirmed it's finished", detail: null, took });
+  else if (b.state === "completed") rows.push({ key: `done:${b.id}`, at, icon: "CircleSlash", tone: "muted", text: "Not confirmed finished", detail: b.unacknowledged ? null : b.result || null, took });
+  else if (["blocked", "cancelled"].includes(b.state)) rows.push({ key: `stopped:${b.id}`, at, icon: "OctagonAlert", tone: b.state === "blocked" ? "danger" : "muted", text: "Not confirmed finished", detail: b.state === "blocked" ? b.result || null : null, took });
+  return rows;
+}
+
+/**
  * What happened in this workspace, newest first, from what Follow-up already stores: repairs sent
  * and finished (with how long they took), PR merges, merge and reviewer actions, questions, finished tasks and Done.
  */
@@ -42,6 +59,7 @@ export function activity(w: Workspace): Activity[] {
       continue;
     }
     if (!b.sentAt) continue;
+    if (completionCheck(b)) { rows.push(...askedToConfirm(b, b.sentAt)); continue; }
     const n = sendItems(b.tasks);
     rows.push({ key: `sent:${b.id}`, at: b.sentAt, icon: "Send", tone: "muted", text: `Sent ${n} to the main agent`, detail: b.tasks.map(t => shortRefs(t.title, w)).join(" · "), took: null });
     // A human-only outcome (Batch.humanOnly) isn't finished work: it waits on a person.

@@ -29,7 +29,7 @@ import type { RowChip, RowChips } from "../shared/row-chips";
 import { indexSections, needChips, needsCount, needsEntries, sectionSummary, stackRows, keyIntent, queuedWords, readerFor, rowSelect, viewAtRow, type IndexSection } from "../shared/view-r";
 import { takeViewAt, useViewAt } from "./view-at";
 import type { AgentTreeNode, InboxRow } from "../shared/inbox";
-import type { Pr, Workspace } from "../shared/model";
+import { completionCheck, type Pr, type Workspace } from "../shared/model";
 import type { ViewPlace } from "./agent-card";
 
 /**
@@ -252,17 +252,17 @@ function useIndexRows(w: Workspace, theme: Theme, now: number, inboxRows: readon
   // One row per needsEntries entry (invariant 224, one-needs-you-count): every Needs-you number counts these rows.
   const entries = needsEntries(needsYou(w, now), { permissions: parts.permissionCount, brief: !!parts.brief });
   const glyph = (n: NeedItem): [string, string] => n.kind === "question" ? ["MessageCircleQuestion", c.statusWarning] : n.kind === "merge" ? ["GitMerge", readable(c.statusSuccess, c)]
-    : n.kind === "send" ? ["Wrench", c.statusDanger] : n.kind === "reviewers" ? ["Users", c.statusWarning] : ["CircleAlert", c.statusWarning];
+    : n.kind === "send" && !n.finish ? ["Wrench", c.statusDanger] : n.kind === "reviewers" ? ["Users", c.statusWarning] : ["CircleAlert", c.statusWarning];
   for (const e of entries) {
     if (e.kind === "permissions") { out.push({ key: "permissions", section: "needs", icon: "ShieldQuestion", color: c.statusWarning, title: e.count === 1 ? "An agent asks to run a tool" : `${e.count} agents ask to run a tool`, meta: "allow or deny", open: { kind: "permissions" } }); continue; }
     if (e.kind === "brief") { out.push({ key: "brief", section: "needs", icon: "MessageCircleQuestion", color: c.statusWarning, title: parts.brief!.title, open: { kind: "brief" } }); continue; }
     const n = e.item;
     const [icon, color] = glyph(n);
     // A send names the PRs its repairs are about, so "1 to fix" and "2 repairs" can be told apart.
-    const batch = n.kind === "send" ? w.batches.find(b => b.id === n.batchId) : null;
+    const batch = n.kind === "send" && !n.finish ? w.batches.find(b => b.id === n.batchId) : null;
     const about = batch ? [...new Set(batch.tasks.map(t => t.target.includes("#") ? `#${t.target.split("#").pop()}` : null).filter(Boolean))].join(", ") : "";
-    const title = n.kind === "send" ? `Send ${n.what}${about ? ` · ${about}` : ""}` : n.title;
-    const meta = n.kind === "question" ? (n.state === "stopped" ? "stopped" : null) : n.kind === "merge" ? (title.includes(`#${n.number}`) ? null : `#${n.number}`) : n.kind === "send" ? (w.enable_auto_sends ? "auto" : null) : null;
+    const title = n.kind === "send" && !n.finish ? `Send ${n.what}${about ? ` · ${about}` : ""}` : n.title;
+    const meta = n.kind === "question" ? (n.state === "stopped" ? "stopped" : null) : n.kind === "merge" ? (title.includes(`#${n.number}`) ? null : `#${n.number}`) : n.kind === "send" && !n.finish ? (w.enable_auto_sends ? "auto" : null) : null;
     out.push({ key: `need:${n.key}`, section: "needs", icon, color, title, meta, metaColor: n.kind === "question" && n.state === "stopped" ? readable(c.statusWarning, c) : undefined, open: { kind: "need", item: n }, chips: needChips(e, w) });
   }
   // Agents: one row each, main first, with what it is doing now; its subagents fold under it as a tree.
@@ -448,14 +448,14 @@ function Reader({ open, workspace: w, theme, compact, now, place, wide, rows, ca
         body = <>{head(n.kind === "merge" ? "GitMerge" : "Users", n.kind === "merge" ? readable(c.statusSuccess, c) : c.statusWarning, n.title, n.detail)}
           <PrDetail workspace={w} prKey={n.prKey} intent={n.kind === "merge" ? "merge" : "reviewers"} theme={theme} compact={compact} browserReady={browserReady} />
           {reply(w.mainAgentId, `#${n.number}`)}</>;
-      } else if (n.kind === "send") {
+      } else if (n.kind === "send" && !n.finish) {
         body = <>{head("Wrench", c.statusDanger, `Send ${n.what}`, n.blocker ?? (w.enable_auto_sends ? "Auto-send is on: it goes when the main agent is idle." : "Auto-send is off: it waits for your Send."))}
           <View style={{ marginHorizontal: compact ? -16 : -12 }}>{parts.messages}</View>
           {failingPrs(w).map(p => <View key={p.key} style={{ marginTop: 18, paddingTop: 16, borderTopWidth: 1, borderTopColor: c.border }}>
             <PrDetail workspace={w} prKey={p.key} intent={null} theme={theme} compact={compact} browserReady={browserReady} />
           </View>)}</>;
       } else {
-        // Every other ask (a hold, a retry, a stuck run, a check…) is Needs you's own row, with its own actions.
+        // Every other ask (a hold, a retry, a refused request, a stuck run, a check…) is Needs you's own row, with its own actions.
         body = <View style={{ marginHorizontal: compact ? -16 : -12 }}><NeedsYouList workspace={w} theme={theme} compact={compact} now={now} rows={[n]} actions={{ openAgent, openPr: key => onPick({ kind: "pr", key }), openQuestion: () => undefined }} /></View>;
       }
       break;
@@ -693,10 +693,11 @@ export function prWord(label: string): string {
 /** The repairs queued or sent for one PR, then "N more queued" for the rest of that message (it opens the Send ask). */
 function PrRepairs({ w, prKey, now, theme, compact, onPick }: { w: Workspace; prKey: string; now: number; theme: Theme; compact: boolean; onPick: (o: Open) => void }) {
   const c = theme.colors; const t = text(c, compact);
-  const live = w.batches.filter(b => b.state === "pending" || b.state === "sending" || b.state === "sent" || b.state === "uncertain");
+  // The Done check is the workspace's, never a PR's: it isn't "more queued for other PRs".
+  const live = w.batches.filter(b => (b.state === "pending" || b.state === "sending" || b.state === "sent" || b.state === "uncertain") && !completionCheck(b));
   const mine = live.flatMap(b => b.tasks.filter(x => x.target === prKey).map(x => ({ task: x, sent: b.state === "sent" })));
   const others = live.reduce((n, b) => n + b.tasks.filter(x => x.target !== prKey).length, 0);
-  const send = needsYou(w, now).find(n => n.kind === "send");
+  const send = needsYou(w, now).find(n => n.kind === "send" && !n.finish);
   return <View style={{ marginTop: 18, paddingTop: 14, gap: 8, borderTopWidth: 1, borderTopColor: c.border }}>
     <Text accessibilityRole="header" style={t.section}>Messages to the agent</Text>
     {mine.length ? mine.map(({ task, sent }) => <View key={task.key} style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>

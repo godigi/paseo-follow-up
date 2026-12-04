@@ -14,6 +14,39 @@ export const OPEN_BATCH_STATES: readonly Batch["state"][] = ["sending", "sent", 
  */
 export const holdsQueue = (b: Pick<Batch, "state" | "movedOn">) => OPEN_BATCH_STATES.includes(b.state) && !b.movedOn;
 
+/** Why the sender drops a queued message, where what a card says depends on which it was. */
+export const DONE_CHECK_NOT_ASKED = "The Done check waits for Ask to finish.";
+export const AUTO_SEND_OFF = "Auto-send was turned off.";
+export const CHANGED_BEFORE_SENT = "The workspace changed before it went out.";
+export const CANCELLED_ON_REQUEST = "Cancelled; it won't be sent.";
+/** The main agent's provider conversation is gone (Workspace.goneAgent), as the workspace's runtime reason says it. */
+export const MAIN_GONE_REASON = "The main agent's conversation no longer exists, so Follow-up stopped sending to it. Start a new agent in this workspace to continue.";
+/** The same fact in the finish check's own words. */
+export const CHAT_GONE = "This agent's chat is gone, so Follow-up can't send to it. Start a new agent in this workspace.";
+
+/**
+ * a-done-check-is-never-asked-of-the-developer: a pending Done check is nobody's to-do until someone asked for it and
+ * the send was refused for good. The worker stores `refusal` on a check only then (Engine.projectRepair): a request
+ * that merely waits (a busy agent, unread PRs, Paseo unreachable) stores none. The reasons listed here are refusals of
+ * sends nobody asked for, or the developer's own Cancel.
+ */
+export function refusedAsk(w: Pick<Workspace, "completion">, b: Pick<Batch, "state" | "tasks" | "refusal">): { reason: string; at: string } | null {
+  if (w.completion || b.state !== "pending" || !completionCheck(b) || !b.refusal) return null;
+  return [DONE_CHECK_NOT_ASKED, AUTO_SEND_OFF, CANCELLED_ON_REQUEST].includes(b.refusal.reason) ? null : b.refusal;
+}
+
+/**
+ * Why asking again about the Done check `b` would be refused now, in the developer's words; null when the request goes
+ * through. The server raises it before it changes anything, and the card disables its button with it.
+ */
+export function askBlocker(w: Pick<Workspace, "enable_tracking" | "archived" | "hold" | "goneAgent" | "mainAgentId" | "batches">, b: Pick<Batch, "id">): string | null {
+  if (!w.enable_tracking || w.archived) return "Follow-up isn't following this workspace. Turn it back on in Follow-up settings, under Workspace exceptions.";
+  if (w.hold) return "Follow-up is paused here. Resume it, then ask again.";
+  if (w.goneAgent?.agentId === w.mainAgentId) return CHAT_GONE;
+  const other = w.batches.some(o => o.id !== b.id && !recoveryBatch(o) && (holdsQueue(o) || o.state === "pending" && !completionCheck(o)));
+  return other ? "A message is already queued or with the agent. Ask again once it finishes." : null;
+}
+
 /** The batch has tasks that only make sense against a clean read of the workspace's PRs. */
 export function needsPrObservations(w: Pick<Workspace, "obligations">, batch: Pick<Batch, "tasks">): boolean {
   return batch.tasks.some(t => {

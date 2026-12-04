@@ -58,7 +58,7 @@ export const WAITS_ON_YOU = "waits for your Send in Needs\u00a0you";
 export const shortTitle = (t: Pick<Task, "title">) => t.title.split(": ")[0].replace(/ (on|for) [\w.-]+\/[\w.-]+#\d+/, "").replace(/[\w.-]+\/[\w.-]+#(\d+)/g, "#$1");
 const agent = (w: Pick<Workspace, "mainAgentTitle">) => w.mainAgentTitle?.trim() || "the main agent";
 const prOf = (t: Pick<Task, "target">) => `#${t.target.split("#")[1] ?? t.target}`;
-/** The message batches tasks ride in: never recovery, never the Done check (it isn't a task; it stays "Ready to finish"). */
+/** The message batches tasks ride in: never recovery, never the Done check (it isn't a task). */
 const message = (b: Batch) => !recoveryBatch(b) && !completionCheck(b);
 export const pendingMessage = (w: Workspace) => w.batches.find(b => b.state === "pending" && message(b));
 export const sentMessage = (w: Workspace) => w.batches.find(b => ["sending", "sent"].includes(b.state) && message(b));

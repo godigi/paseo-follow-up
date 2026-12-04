@@ -157,7 +157,7 @@ export function digestLine(r: WorkstreamRow): string {
     r.ask ? `asks: ${clip(r.ask, 90)}` : r.activity ? clip(r.activity, 70) : null,
     prs.length ? prs.join(" ") : merged ? `${merged} merged` : null,
     r.agentStatus && r.agentStatus !== "idle" ? r.agentStatus : null,
-    r.priority ? `P${r.priority.score} ${clip(r.priority.reason, 50)}` : null,
+    r.priority ? `P${r.priority.score} ${clip(r.priority.reason, 50)}`.trim() : null,
     `ws=${r.workspaceId}${r.agentId ? ` agent=${r.agentId}` : ""}`,
   ].filter(Boolean).join(" · ");
 }

@@ -1,8 +1,9 @@
 import { sendItems } from "./send-words";
 import type { ListBatch as Batch, ListWorkspace as Workspace } from "./list";
 import { completionCheck, CANCEL_CAUSES } from "./model";
+import { GONE_REASON } from "./queue";
 import { recoveryBatch } from "./follow-up";
-import { SETTLE_MS, sendDecision } from "./send-decision";
+import { CHANGED_BEFORE_SENT, CHAT_GONE, MAIN_GONE_REASON, SETTLE_MS, refusedAsk, sendDecision } from "./send-decision";
 
 /**
  * The one status model for Follow-up's own work on a workspace. Home's bucket, the panel's agent card, the header's
@@ -102,17 +103,42 @@ export function holdSuperseded(w: Pick<Workspace, "hold" | "interruption" | "mai
   return (stop.agentId ?? w.mainAgentId) === turn.agentId && turn.turnId !== stop.turnId;
 }
 export function liftHold(w: Workspace): void { w.hold = null; delete w.interruption; }
-/** The Done check's words, the same on every surface: Home, the pill, the header, Needs you and the agent card. */
-export const FINISH_WORD = "Ready to finish";
-export const DONE_NOT_DECLARED = "Done not declared";
+/**
+ * The Done check's words, the same on every surface. Three states stay distinct: not yet confirmed (a check that waits
+ * for someone to ask), an agent checking (it's out), and not confirmed (it settled without a declaration).
+ */
+export const NOT_YET_CONFIRMED = "Not yet confirmed finished";
+export const CHECKING_FINISHED = "An agent is checking the work is finished";
+export const NOT_CONFIRMED = "Not confirmed finished";
 /** A completed check's row. Its acknowledgment supplies a reason only when one was recorded. */
 export function doneCheckLine(w: Pick<Workspace, "enable_tracking"> & Partial<Pick<Workspace, "doneCheckResult" | "completion" | "declaration" | "archived" | "runtimeBusy" | "hold">>): string | null {
   if (!w.doneCheckResult || w.completion || w.declaration || w.archived || !w.enable_tracking || w.runtimeBusy || w.hold) return null;
   const reason = w.doneCheckResult.reason.replace(/\s+/g, " ").trim();
-  return reason ? `${DONE_NOT_DECLARED} · ${reason}` : DONE_NOT_DECLARED;
+  return reason ? `${NOT_CONFIRMED} · ${reason}` : NOT_CONFIRMED;
 }
-export const FINISH_ASK = "ask the main agent to check and declare Done";
-export const FINISH_LINE = `${FINISH_WORD} · ${FINISH_ASK}`;
+/** The card of a request refused for good (refusedAsk): the only time a Done check reaches Needs you. */
+export const REFUSED_ASK_TITLE = `${NOT_YET_CONFIRMED}: the request didn't go out`;
+/** Why it didn't, in plain words, from the sender's stored reason. */
+export function refusalWords(w: Pick<Workspace, "hold">, reason: string): string {
+  if (reason === MAIN_GONE_REASON || reason === GONE_REASON) return CHAT_GONE;
+  if (reason === CHANGED_BEFORE_SENT) return reason;
+  if (reason.startsWith("Follow-up stopped following")) return "Follow-up stopped following this workspace before it went out.";
+  if (reason === w.hold || reason === interruptionHold("canceled") || reason === interruptionHold("failed")) return "Follow-up was paused before it went out.";
+  return "Follow-up couldn't send it.";
+}
+/**
+ * The toast after Ask again: what happened to the request. `after` is the workspace the server answered with, `before`
+ * the one the click was made on. Null: `batchId` isn't a Done check.
+ */
+export function askAgainWords(after: Pick<Workspace, "batches" | "completion">, batchId: string, before: Pick<Workspace, "batches"> = after): string | null {
+  const asked = before.batches.find(b => b.id === batchId);
+  if (!asked || !completionCheck(asked)) return null;
+  const out = after.batches.findLast(b => completionCheck(b) && ["pending", "sending", "sent", "uncertain"].includes(b.state));
+  if (!out) return after.batches.some(b => b.id === batchId && !completionCheck(b)) ? "The work changed, so nothing was asked" : "Asked an agent to confirm";
+  if (out.state === "uncertain") return "Delivery wasn't confirmed. Follow-up reads the agent's chat before sending again.";
+  if (out.state !== "pending") return "Asked an agent to confirm";
+  return refusedAsk(after, out) ? REFUSED_ASK_TITLE : "Asked. It goes out when the agent is free.";
+}
 /** A blocked or unconfirmed batch, in its own words: the Done check is never called a repair. */
 export function stuckLine(b: Batch): string {
   if (completionCheck(b)) return b.state === "uncertain" ? "Check whether the Done request arrived" : "The Done check didn't go through";
@@ -126,7 +152,7 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 export type BatchView = {
   batch: Batch;
-  /** repairs: fixes for the agent. finish: the Done check, never auto-sent. recovery: the inventory agent's brief. */
+  /** repairs: fixes for the agent. finish: the Done check, once it's out or stuck. recovery: the inventory agent's brief. */
   kind: "repairs" | "finish" | "recovery";
   phase: "queued" | "sent" | "stuck";
   recipient: "main" | "recovery";
@@ -142,7 +168,7 @@ function queuedReason(w: Workspace, b: Batch, now: number): { waitingOn: BatchVi
   return { waitingOn: d.waitingOn, text: d.reason };
 }
 
-/** The batch that describes Follow-up's work right now: in flight, then stuck, then queued repairs, then the Done check. */
+/** The batch that describes Follow-up's work right now: in flight, then stuck, then queued repairs. */
 let activeReading = 0, readings = 0;
 /**
  * Runs `work` as one reading: inside it, perSnapshot answers an unfrozen workspace once too. For synchronous, pure work
@@ -180,7 +206,7 @@ function computeBatchView(w: Workspace, now: number): BatchView | null {
   if (sent) {
     const finish = completionCheck(sent);
     return { batch: sent, kind: finish ? "finish" : "repairs", phase: "sent", recipient: recipientOf(sent), waitingOn: "agent",
-      line: finish ? `${who(sent)} is checking the work is finished` : `${who(sent)} is working on ${sendItems(sent.tasks)}` };
+      line: finish ? CHECKING_FINISHED : `${who(sent)} is working on ${sendItems(sent.tasks)}` };
   }
   const recovering = w.batches.find(b => recoveryBatch(b) && ["sending", "sent"].includes(b.state));
   if (recovering) return { batch: recovering, kind: "recovery", phase: "sent", recipient: "recovery", waitingOn: "agent", line: "Recovery agent is rebuilding the PR list" };
@@ -192,19 +218,18 @@ function computeBatchView(w: Workspace, now: number): BatchView | null {
     const why = queuedReason(w, repairs, now);
     return { batch: repairs, kind: "repairs", phase: "queued", recipient: "main", waitingOn: why.waitingOn, line: `${sendItems(repairs.tasks)} queued · ${why.text}` };
   }
-  // The Done check never goes out on its own (it would wake an idle agent for bookkeeping): it waits on you.
-  const finish = work.find(b => b.state === "pending" && completionCheck(b));
-  if (finish) return { batch: finish, kind: "finish", phase: "queued", recipient: "main", waitingOn: "you", line: FINISH_LINE };
+  // A pending Done check is no work and nobody's to-do (a-done-check-is-never-asked-of-the-developer).
   return null;
 }
 
 /** The panel's agent card: only while an agent really has Follow-up's work, or repairs are lined up for it. */
 export function agentCard(w: Workspace, now = Date.now()): { title: string; line: string; view: BatchView } | null {
   const view = batchView(w, now);
-  if (!view || view.kind === "recovery" || view.phase === "stuck" || view.kind === "finish" && view.phase === "queued") return null;
+  if (!view || view.kind === "recovery" || view.phase === "stuck") return null;
   // Repairs that wait on you are a Needs-you item with a Send button, not an agent card.
   if (view.phase === "queued" && view.waitingOn === "you") return null;
   if (view.phase === "queued" && !w.enable_auto_sends) return null;
   const agent = view.recipient === "recovery" ? "Recovery agent" : "Main agent";
-  return { title: view.phase === "sent" ? `${agent} is on it` : `Queued for the ${view.recipient === "recovery" ? "recovery" : "main"} agent`, line: view.line, view };
+  const title = view.kind === "finish" ? "An agent is checking" : view.phase === "sent" ? `${agent} is on it` : `Queued for the ${view.recipient === "recovery" ? "recovery" : "main"} agent`;
+  return { title, line: view.line, view };
 }
