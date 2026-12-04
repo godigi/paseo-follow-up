@@ -16,7 +16,8 @@ import { outsideQuestions, withoutOwnerItems } from "../shared/outside-run";
 import { isAnswerDelivery } from "../shared/message-sender";
 import { isMoot, isStaleRemoval } from "../shared/errors";
 import { answerMessage, OTHER } from "../shared/questions";
-import { newEntry, reduce, type InboxRow } from "../shared/inbox";
+import { liveFlag, newEntry, reduce, type InboxRow } from "../shared/inbox";
+import { rowViolations } from "../shared/status-invariants";
 import { briefSchema } from "../shared/brief";
 import { DEVELOPER } from "../shared/actor";
 import type { Workspace } from "../shared/model";
@@ -501,3 +502,19 @@ test("criterion 7: inbox_list names each ask once, with flagged_only, quiet-row 
   await f.inbox.act({ action: "sign_off", agentIds: [MAIN, OTHER_ROOT] }, DEVELOPER);
   assert.deepEqual(asked(await f.run<Listed>("inbox_list", { flagged_only: true })), ["answer:Q4", "question:Q3"], "reachable with no flag at all");
 });
+
+for (const reason of ["error", "paused"] as const) {
+  test(`criterion 2: an ${reason}-only flag and its snooze stand under an unrelated delivered answer, as the open ask`, () => {
+    const snooze = { until: at(600), at: at(1) };
+    const open = briefSchema.parse({ id: "brief:t", turnId: "t", source: "agent", kind: "decision", ask: "Four decisions on the rollout", sourceLine: null, at: at(0), questionIds: FOUR, decisions: [] });
+    const kept = reduce({ ...newEntry(MAIN), needs: flag(0, reason), snooze, brief: open }, { type: "message", from: "tom", keepsAsk: true }, at(10));
+    assert.deepEqual(kept.needs?.reasons.map(r => [r.reason, r.detail, r.at]), [["finished", "Four decisions on the rollout", at(0)]]);
+    assert.deepEqual(kept.snooze, snooze);
+    const running = { agentId: MAIN, status: "running", turnStartedAt: at(10), needs: kept.needs, snooze: kept.snooze, brief: kept.brief };
+    assert.deepEqual(rowViolations(running as never, Date.parse(at(11))), []);
+    assert.ok(liveFlag("running", kept.needs, kept.brief, at(10)).needs, "it still asks while the agent works");
+    // The questions are answered: the developer's next message clears both.
+    const done = reduce(kept, { type: "message", from: "tom" }, at(20));
+    assert.deepEqual([done.needs, done.snooze], [null, null]);
+  });
+}

@@ -87,7 +87,9 @@ export async function mount(el: unknown, { hangs = false } = {}) {
    */
   const names = (label: RegExp, disabled = false) => [...new Set(labelled(label, disabled).map(n => String(n.props.accessibilityLabel ?? n.props.title)))];
   const press = async (label: RegExp) => { const n = labelled(label)[0]; assert.ok(n, `a control labelled ${label}`); await quietly(() => act(async () => { await n.props.onPress(); })); await settle(); };
-  return { all, texts, names, press, settle, unmount: () => quietly(() => act(() => r.unmount())) };
+  /** A press whose whole outcome (a reply that is already there) lands before React renders any of it. */
+  const pressWhole = async (label: RegExp) => { const n = labelled(label)[0]; assert.ok(n, `a control labelled ${label}`); await quietly(() => act(async () => { n.props.onPress(); await new Promise(res => setImmediate(res)); })); await settle(); };
+  return { all, texts, names, press, pressWhole, settle, unmount: () => quietly(() => act(() => r.unmount())) };
 }
 
 /** Replies for the reads these screens make; anything else is the caller's. */
