@@ -1,0 +1,213 @@
+// a-returned-ask-is-open-again and a-card-s-later-moves-its-agent-s-flag-only (AGENTS.md invariant 209): Catch up's
+// session, and one real Catch up screen kept open while its asks are refused, removed, brought back, asked again and
+// moved to another row. Under the native stand-in, over the real client store. Fictional data only.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { register } from "node:module";
+import { needsYou, occurrenceOf } from "../shared/attention";
+import { park, settle, startSession, statsOf, sync, type DeckCard, type Session } from "../shared/catch-up";
+import { dismissItem, undoDismissItem } from "../server/dismiss";
+import { DEVELOPER } from "../shared/actor";
+import type { Workspace } from "../shared/model";
+import { at, brief, flag, HOLD, MAIN, NOW, one, ops, question, row, run, running, answered } from "./support/open-asks";
+
+register("./support/native/hooks.mjs", import.meta.url);
+const { act, agents, app, createElement, mount, native, quietly, reads, theme, until, W } = await import("./support/open-asks-screens");
+const { CatchUp } = await import("../client/catch-up");
+const { clearPendingAnswer } = await import("../client/pending-answers");
+const { dropRemoval } = await import("../client/pending-removals");
+
+// ---------- the session ----------
+
+const ask = (key: string, mark = "m1") => ({ key, mark });
+const onScreen = (s: Session) => s.order[s.pos];
+const never = () => false;
+const live = (...keys: string[]) => keys.map(k => ask(k));
+
+test("criterion 3: a submitted card is settled by its key, whatever is on screen when the report comes", () => {
+  let s = startSession(live("a|1", "a|2", "a|3"));
+  s = settle(s, "skipped");
+  s = settle(s, "done", "a|1", "m1");
+  assert.deepEqual([onScreen(s), s.outcomes["a|1"], s.outcomes["a|2"]], ["a|2", "done", undefined]);
+});
+
+test("criterion 3: a card that comes back is open again and next; from the finished screen it is on screen", () => {
+  let s = startSession(live("a|1", "a|2", "a|3"));
+  s = settle(s, "done");
+  s = sync(s, live("a|2", "a|3"), never);
+  s = sync(s, live("a|1", "a|2", "a|3"), never);
+  assert.equal(s.outcomes["a|1"], undefined, "refused: open again");
+  assert.deepEqual(s.order, ["a|2", "a|1", "a|3"], "it is the very next card");
+  assert.equal(onScreen(s), "a|2", "the card on screen stays");
+  s = settle(settle(settle(s, "done"), "done"), "done");
+  s = sync(s, [], never);
+  assert.equal(s.pos, s.order.length);
+  s = sync(s, live("a|3"), never);
+  assert.equal(onScreen(s), "a|3");
+  assert.equal(statsOf(s).done, 2);
+});
+
+test("criterion 3: an ask handled elsewhere that returns is open again; an ordinary card handled elsewhere stays gone", () => {
+  let s = startSession([...live("a|1"), { key: "a|merge" }, ...live("a|2")]);
+  s = sync(s, live("a|1"), never);
+  assert.deepEqual([s.outcomes["a|merge"], s.outcomes["a|2"]], ["gone", "gone"]);
+  s = sync(s, [...live("a|1", "a|2"), { key: "a|merge" }], never);
+  assert.deepEqual([s.outcomes["a|merge"], s.outcomes["a|2"]], ["gone", undefined]);
+});
+
+test("criterion 3: a card showing another occurrence opens again, and a late report of the old one doesn't close it", () => {
+  let s = startSession(live("a|1", "a|2"));
+  s = settle(s, "done", "a|1", "m1");
+  s = sync(s, live("a|1", "a|2"), never);
+  assert.equal(s.outcomes["a|1"], "done", "still the occurrence acted on: the copy just hasn't moved yet");
+  s = sync(s, [ask("a|1", "m2"), ask("a|2")], never);
+  assert.equal(s.outcomes["a|1"], undefined);
+  assert.equal(settle(s, "done", "a|1", "m1"), s, "the report is of an occurrence the card no longer shows");
+});
+
+test("criterion 3: Skip and More context stay navigation", () => {
+  let s = startSession(live("a|1", "b|1"));
+  s = settle(s, "skipped");
+  s = sync(s, live("a|1", "b|1"), never);
+  assert.deepEqual([s.outcomes["a|1"], onScreen(s)], ["skipped", "b|1"], "a skipped card isn't pulled back to the front");
+  s = park(s, "ctx");
+  s = sync(s, live("a|1", "b|1"), never);
+  assert.equal(s.parked["b"], "ctx");
+  assert.equal(s.outcomes["b|1"], undefined);
+});
+
+// ---------- one open deck ----------
+
+const catchUp = (sources: unknown, compact = true) => createElement(CatchUp, { theme, compact, deps: { sources, briefDeps: {}, openHome: () => {}, openPanel: () => {} }, navigation: undefined, onExit: () => {} });
+const outsideQ = "Progress Q1";
+
+test("criterion 3: one open deck through a refused answer, Remove then Undo, an agent snooze that moves the owner, and an outside re-ask", { timeout: 60_000 }, async t => {
+  agents();
+  const start = ops({ questions: [question("Q3"), question("Q4")], outsideRun: run() });
+  const flagged = row(MAIN, { needs: flag(5), brief: brief(["Q3", "Q4"]) });
+  const a = app(start, [flagged, running()]);
+  const answers: { accept(): void; refuse(): void }[] = [];
+  native.rpc.reply = reads(a, name => name === "follow.answer-question" ? new Promise((resolve, reject) => answers.push({ accept: () => resolve({ question: { answer: { delivery: { state: "sent" } } } }), refuse: () => reject(new Error("Follow-up is restarting.")) }))
+    : name === "follow.dismiss" ? { name: "removed" } : null);
+  const ids = ["Q3", "Q4", outsideQ];
+  t.after(() => { a.stop(); for (const id of ids) { clearPendingAnswer(W, id); dropRemoval(W, `question:${id}`); } });
+  const deck = await mount(catchUp(a.sources), { hangs: true });
+  try {
+    const shows = (id: string) => deck.names(new RegExp(`^Remove ${id}: `)).length > 0;
+    assert.ok(shows("Q3"));
+    // A refused answer: the deck moved on, and the card is back as the next one, saying it wasn't sent.
+    await deck.press(/^A\. Now/);
+    await deck.press(/^Send to agent$/);
+    await until(() => answers.length === 1, "the answer to be sent");
+    assert.ok(shows("Q4"), "the deck moves on at the click");
+    await quietly(() => act(async () => { answers[0]!.refuse(); }));
+    await deck.settle();
+    assert.ok(shows("Q4"), "the card on screen stays");
+    await deck.press(/^Skip this question/);
+    assert.ok(shows("Q3"), "the refused one is next");
+    assert.match(deck.texts(), /Not sent/);
+    // An agent snoozes the main flag: the question's owner changes, the card doesn't.
+    await a.rows([{ ...flagged, snooze: { until: at(600), at: at(6) } }, running()]);
+    await deck.settle();
+    assert.ok(shows("Q3"));
+    assert.doesNotMatch(deck.texts(), /Handled elsewhere/);
+    // Remove, then Undo from anywhere: gone on the click, back as the next card.
+    await deck.press(/^Remove Q3: /);
+    await deck.press(/^Remove Q3$/);
+    assert.ok(!shows("Q3"));
+    const removed = structuredClone(a.now()); dismissItem(removed, "question:Q3", DEVELOPER, NOW);
+    await a.server(removed);
+    const here = shows("Q4") ? "Q4" : outsideQ;
+    const back = structuredClone(a.now()); undoDismissItem(back, "question:Q3", DEVELOPER);
+    dropRemoval(W, "question:Q3");
+    await a.server(back);
+    await deck.settle();
+    assert.ok(shows(here), "the card on screen stays");
+    await deck.press(/^Skip this question/);
+    assert.ok(shows("Q3"), "the undone Remove's card is next");
+    // The outside ask: removed here, then made again by its owner. It comes back to the same open deck.
+    for (let i = 0; i < 6 && !shows(outsideQ); i++) await deck.press(/^Skip this question/);
+    assert.ok(shows(outsideQ));
+    await deck.press(/^Remove Progress Q1: /);
+    await deck.press(/^Remove Progress Q1$/);
+    assert.equal(native.rpcCalls.filter(c => c.name === "follow.dismiss").at(-1)!.input.seen, `Progress Q1|${at(3)}`, "the Remove names the ask it saw");
+    const gone = structuredClone(a.now()); dismissItem(gone, `question:${outsideQ}`, DEVELOPER, NOW);
+    await a.server(gone);
+    assert.ok(!shows(outsideQ));
+    await a.server({ ...a.now(), outsideRun: run({}, at(90)) });
+    await deck.settle();
+    for (let i = 0; i < 6 && !shows(outsideQ) && deck.names(/^Skip this question/).length; i++) await deck.press(/^Skip this question/);
+    assert.ok(shows(outsideQ), "the new ask is reachable");
+  } finally { await deck.unmount(); }
+});
+
+test("criterion 3: from the finished screen, a refused answer brings its card back", async t => {
+  agents();
+  const a = app(one(), [running(MAIN)]);
+  let refuse!: () => void;
+  native.rpc.reply = reads(a, name => name === "follow.answer-question" ? new Promise((_r, reject) => { refuse = () => reject(new Error("Follow-up is restarting.")); }) : null);
+  t.after(() => { a.stop(); clearPendingAnswer(W, "Q3"); });
+  const deck = await mount(catchUp(a.sources), { hangs: true });
+  try {
+    await deck.press(/^A\. Now/);
+    await deck.press(/^Send to agent$/);
+    assert.match(deck.texts(), /All caught up/);
+    await quietly(() => act(async () => { refuse(); }));
+    await deck.settle();
+    assert.doesNotMatch(deck.texts(), /All caught up/);
+    assert.match(deck.texts(), /Not sent/);
+  } finally { await deck.unmount(); }
+});
+
+test("criterion 3: an answer card whose detail isn't read says loading or unavailable, never Sign off", async t => {
+  agents();
+  const failed = () => ops({ questions: [answered("Q3", "failed")] });
+  for (const [reply, says] of [[() => new Promise(() => {}), /Loading/], [() => { throw new Error("Follow-up is restarting."); }, /Unavailable: Follow-up is restarting/]] as const) {
+    const a = app(failed(), [row(MAIN, { needs: flag(5) })]);
+    t.after(() => a.stop());
+    native.rpc.reply = name => name === "follow.get" ? reply() : name === "follow.cards" ? { cards: [], removed: [] } : null;
+    const deck = await mount(catchUp(a.sources), { hangs: true });
+    try {
+      await deck.settle();
+      assert.match(deck.texts(), /Your Q3 answer: Failed/);
+      assert.match(deck.texts(), says);
+      assert.deepEqual(deck.names(/Sign off$/), []);
+      assert.doesNotMatch(deck.texts(), /Nothing to decide/);
+    } finally { await deck.unmount(); }
+  }
+});
+
+for (const compact of [true, false]) {
+  test(`criterion 5: Catch up's Later on ${compact ? "a phone" : "desktop"}: none on a question, the agent's flag only elsewhere, and the question stays`, async t => {
+    agents();
+    const moves: { name: string; args: unknown[] }[] = [];
+    const flagged = row(MAIN, { needs: flag(5, "permission") });
+    const a = app(one({ hold: HOLD }), [flagged], moves);
+    t.after(() => a.stop());
+    native.rpc.reply = reads(a);
+    const deck = await mount(catchUp(a.sources, compact), { hangs: true });
+    try {
+      // The permission card is a card of the agent's flag.
+      assert.deepEqual(deck.names(/^Snooze agent flag( \(L\))?$/), [compact ? "Snooze agent flag" : "Snooze agent flag (L)"]);
+      await deck.press(/^Skip this (?!workspace)/); await deck.press(/^Skip this (?!workspace)/);
+      assert.match(deck.texts(), /Decide Q3 for the rollout/);
+      assert.deepEqual(deck.names(/^Snooze agent flag/), [], "a question's card offers none");
+      assert.equal(deck.names(/^No Later: questions stay/, true).length, 1, "and says why");
+      await deck.press(/^Back/); await deck.press(/^Back/);
+      await deck.press(/^Snooze agent flag/);
+      await deck.press(/^Tomorrow/);
+      assert.deepEqual(moves.filter(m => m.name === "snooze").map(m => m.args[0]), [[MAIN]], "the flag alone");
+      assert.equal(native.rpcCalls.some(c => c.name === "follow.control"), false);
+      await a.rows([{ ...flagged, snooze: { until: at(600), at: at(6) } }]);
+      await deck.settle();
+      assert.match(deck.texts(), /Decide Q3 for the rollout/, "the question's card is still there");
+    } finally { await deck.unmount(); }
+  });
+}
+
+test("criterion 3: a card's mark is the occurrence it shows", () => {
+  const w: Workspace = ops({ questions: [answered("Q3", "failed")] });
+  const [item] = needsYou(w, NOW);
+  const card: Pick<DeckCard, "mark"> = { mark: occurrenceOf(item!)! };
+  assert.match(card.mark!, /^Q3\|v2\|failed\|/);
+});
