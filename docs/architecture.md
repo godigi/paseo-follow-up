@@ -196,7 +196,8 @@ and at most `TURN_READ_CAP` entries, and the engine's and the inbox's handlers s
 - **A tick copies the state at most once** (`a-tick-copies-the-state-at-most-once`). The engine's per-workspace writes
   use `mutateWorkspace` (one workspace copied), never a whole-state `mutate`, and a tick runs inside `Store.batch`:
   its mutations apply in order in memory, and `state.json` is saved (or scheduled) and `onChanged` runs once, at its
-  end (`MAX_HOLD_MS`, 10 s, commits a stuck tick's changes anyway). An untouched workspace (same state object, same
+  end (`MAX_HOLD_MS`, 10 s, commits a stuck tick's changes anyway; `Store.persist`, which a Done check calls before its
+  message leaves, and a failed write's retry save without disarming that). An untouched workspace (same state object, same
   runtime, no new PR read, full pass under `OBSERVE_FULL_MS`) isn't copied at all, and `statusCheck` skips it until
   its inputs change or the 5-minute sweep. A save validates only the workspaces that aren't the objects it last
   validated (`Store.validate`), so unchanged workspaces keep their identity; tests also parse every write whole

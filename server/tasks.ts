@@ -109,7 +109,10 @@ export function messageText(w: Workspace, batch: Pick<Batch, "tasks">): string {
   }).join("\n");
 }
 
-/** Whether a (non-recovery) message's text asks for the Done check and nothing else (batchPrompt of a completion check). */
+/**
+ * Whether a (non-recovery) message's text asks for the Done check and nothing else (batchPrompt of a completion check).
+ * Only for a queued message an older version wrote, which doesn't say what it asks (engine.ts sameRequest).
+ */
 export function asksDoneCheck(text: string): boolean {
   const tasks = text.slice(text.indexOf("\n\n") + 2);
   return tasks.startsWith(`1. ${DONE_CHECK_TITLE}`) && !/\n\d+\. /.test(tasks);

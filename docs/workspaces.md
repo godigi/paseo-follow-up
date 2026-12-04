@@ -292,6 +292,23 @@ all read it (`agentCard` stays as a pure helper for the invariants; the panel no
 - **A pending message never changes kind** (`a-pending-message-never-changes-kind`). When work takes the place of a
   pending check, or a check takes the place of pending repairs, the old batch is cancelled and a new one starts with
   its own ids and settle window. A Send, a queued message or a request made for one never delivers the other.
+- **On disk before it leaves.** `queue.json` is saved as `sending` just before delivery, while `state.json` is written
+  up to a second behind. So when a Done check comes due, `resolveRepair` first saves the state (`Store.persist`: unlike
+  `flush`, it leaves a tick's `MAX_HOLD_MS` hold armed), reads the workspace again, and only then runs its checks, an
+  unconfirmed message's arrival check included. A save that fails sends nothing: the message waits ("waits until
+  Follow-up can save its record") on the never-left ladder, which a tick doesn't jump, and an unconfirmed one keeps its
+  envelope. Other repairs are unchanged.
+- **A receipt the record missed** (`adoptAsks`, at start): a `sent` receipt on the queue for a Done check, matching its
+  batch and message id, marks a check still pending, sending or unconfirmed as sent, so nothing offers to send it
+  again. Answered, settled and moved-on checks keep their outcome.
+- **A queued message says what it asks** (`ref.asks`: `done-check` or `work`), so an ordinary task titled like the Done
+  check is sent as the task it is. A message an older version queued doesn't say, and only that one is read by its
+  words (`asksDoneCheck`).
+- **A retried check keeps its history** (`a-retried-done-check-keeps-its-history`). Activity shows a check that settled
+  and was asked about again as two rows: its outcome on the day it settled, with the agent's reason, and "Asked again"
+  on the day of the asking. A later Done answers the newer check only (`settleDoneChecks`), and the older result
+  doesn't stand again if the work reopens. A check an older version already rewrote at a Done, with a date later than the asking, shows
+  only "Asked again".
 - **Upgrading** (`adoptAsks`, at start before the queue sends): a pending check an older version stored without `ask`
   gets it from the queue (a developer's Send still waiting: `queued`; failed: `stopped`). A check with no such message
   asked nobody and stays hidden. A waiting message written for what its batch no longer holds is cancelled.
@@ -619,7 +636,8 @@ answer nothing, and nothing changes. A harness on an older host can render the w
 
 - **Saved before sent.** An action records its answer, adds a queue item and replies; it never waits on Paseo. The
   sender marks the item `sending` with the envelope's messageId and waits for that one write before Paseo hears of it.
-  The outcome rides the next coalesced write.
+  The outcome rides the next coalesced write. A Done check also waits for `state.json` (above, On disk before it
+  leaves).
 - **Quiet window.** A workspace's items go out once it has been quiet `QUEUE_QUIET_MS` (2 s), at most `QUEUE_CAP_MS`
   (8 s) after the first, so a stream of clicks can't starve one. A timer exists only while a workspace has an item due.
 - **Recipient at send time.** `Channel.resolve` picks the agent when the envelope goes out (`answerRecipients` for a

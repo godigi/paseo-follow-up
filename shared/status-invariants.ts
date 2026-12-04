@@ -1,3 +1,4 @@
+import { activity, settledBeforeAskedAgain } from "./activity";
 import { boundHistory } from "./history";
 import { finishedBatch, finishedPrAction } from "./finished";
 import { recoveryBatch } from "./follow-up";
@@ -435,6 +436,21 @@ export const INVARIANTS: Invariant[] = [
         if (!item || !shown.has(item.key) && !isDismissedNeed(w, item.key, dismissPrint(item, w))) return "a request for the Done check that isn't going out is not in Needs you";
       }
       return batchView(w, now)?.kind === "finish" && batchView(w, now)?.phase === "queued" ? "a pending Done check reads as queued work" : null;
+    },
+  },
+  {
+    id: "a-retried-done-check-keeps-its-history",
+    why: "2026-12-04: a Done check blocked one day and asked about again two days later read in Activity as one \"Asked again\" row dated the first day, with the agent's reason gone. What it answered and the asking again are two things on two dates.",
+    check: w => {
+      const retried = w.batches.filter(b => completionCheck(b) && !!b.sentAt && !!settledBeforeAskedAgain(b));
+      if (!retried.length) return null;
+      const rows = activity(w);
+      for (const b of retried) {
+        const own = rows.filter(r => r.key.endsWith(`:${b.id}`) && !r.key.startsWith("sent:"));
+        if (!own.some(r => r.at === b.movedOn!.at && r.text === "Asked again")) return `${b.id} was asked about again but Activity doesn't say when`;
+        if (!own.some(r => r.at === b.settledAt && r.text === "Not confirmed finished")) return `${b.id} lost its own outcome in Activity`;
+      }
+      return null;
     },
   },
   {

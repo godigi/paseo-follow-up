@@ -17,6 +17,8 @@ export const holdsQueue = (b: Pick<Batch, "state" | "movedOn">) => OPEN_BATCH_ST
 /** Why the sender drops a queued message, where what a card says depends on which it was. */
 export const DONE_CHECK_NOT_ASKED = "The Done check waits for Ask to finish.";
 export const CHANGED_BEFORE_SENT = "The workspace changed before it went out.";
+/** A Done check waits while its record isn't on disk: it never leaves ahead of it. */
+export const SAVE_WAIT = "waits until Follow-up can save its record";
 /** A message an older version queued for the Done check or for repairs, whose batch now holds the other. */
 export const OTHER_REQUEST = "The work changed since this was queued, so it wasn't sent.";
 /** The reason follow.queue-action stores on Cancel (index.server.ts; tests/done-check-quiet.test.ts holds the two equal). */

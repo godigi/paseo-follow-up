@@ -199,10 +199,22 @@ export class Store {
   }
   /** The current state, shared and frozen. */
   async snapshot(): Promise<State> { await this.tail; return this.load(); }
+  /**
+   * Puts what is committed so far on disk now, leaving a batch's hold armed: a tick stuck on the daemon after this still
+   * publishes within MAX_HOLD_MS (flush disarms it). A failed write throws and is retried the same way.
+   */
+  async persist(): Promise<void> {
+    await this.tail;
+    this.clearWriteTimers();
+    await this.writeCurrent();
+  }
   /** Writes pending changes now; call before reading state.json directly or on shutdown. */
   async flush(): Promise<void> {
     await this.tail;
     this.clearTimers();
+    await this.writeCurrent();
+  }
+  private async writeCurrent(): Promise<void> {
     while (this.flushing) await this.flushing;
     const current = this.state;
     if (!current) return;
@@ -220,7 +232,7 @@ export class Store {
     this.log(`[follow-up] couldn't save state.json (attempt ${this.attempts}): ${message}; kept in memory, retrying`);
     if (this.attempts >= SURFACE_AFTER) this.health?.fail(this.path, this.attempts, message);
     if (this.closing || this.retryTimer) return;
-    this.retryTimer = setTimeout(() => { this.retryTimer = null; void this.flush().catch(() => undefined); }, this.retryMs(this.attempts));
+    this.retryTimer = setTimeout(() => { this.retryTimer = null; void this.persist().catch(() => undefined); }, this.retryMs(this.attempts));
     (this.retryTimer as { unref?: () => void }).unref?.();
   }
   private get path(): string { return join(this.directory, "state.json"); }
@@ -255,9 +267,12 @@ export class Store {
     (this.timer as { unref?: () => void }).unref?.();
   }
   private clearTimers(): void {
+    this.clearWriteTimers();
+    if (this.holdTimer) { clearTimeout(this.holdTimer); this.holdTimer = null; }
+  }
+  private clearWriteTimers(): void {
     if (this.timer) { clearTimeout(this.timer); this.timer = null; }
     if (this.volatileTimer) { clearTimeout(this.volatileTimer); this.volatileTimer = null; }
-    if (this.holdTimer) { clearTimeout(this.holdTimer); this.holdTimer = null; }
     if (this.retryTimer) { clearTimeout(this.retryTimer); this.retryTimer = null; }
   }
   /** Validates (applying schema defaults), writes when changed and returns the saved state, frozen. */

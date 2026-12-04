@@ -278,3 +278,14 @@ test("fixture (2026-11-25, archived asks): a Done, archived workspace whose agen
   const archived = workspace({ id: "w1", mainAgentId: "main", archived: true });
   assert.equal(violations(archived, clock).some(v => v.id === "an-ask-from-a-live-agent-reaches-the-developer"), false);
 });
+
+test("fixture (2026-12-04, a retried check's history): its outcome keeps its day, and asking again has its own", () => {
+  const check = INVARIANTS.find(i => i.id === "a-retried-done-check-keeps-its-history")!;
+  const day = (n: number) => new Date(clock + n * 86_400_000).toISOString();
+  for (const state of ["blocked", "completed"] as const) {
+    const b: Batch = { id: "check", messageId: "m", tasks: [{ key: "completion:workspace", kind: "completion", target: "workspace", title: "Verify", fingerprint: "f" }], state, attempts: 1,
+      createdAt: day(0), sentAt: day(0), settledAt: day(0), result: "The deployment record is unavailable.", recipientAgentId: "main-agent", contextPath: null, activityAt: null, acknowledgmentError: null, recoveryHandoffs: [],
+      movedOn: { at: day(2), why: "retried", reason: "Asked again." } };
+    assert.equal(check.check(workspace({ batches: [b] }), clock + 3 * 86_400_000), null, state);
+  }
+});

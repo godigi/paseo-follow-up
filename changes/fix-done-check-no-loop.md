@@ -1,1 +1,1 @@
-- A Done check the agent answered without declaring Done isn't sent again. The row says Not confirmed finished with its reason; Ask to finish again in the menu sends a new check in one click.
+- A Done check the agent answered without declaring Done isn't sent again. The row says Not confirmed finished with its reason, Activity keeps it with its date, and Ask to finish again in the menu asks in one click.

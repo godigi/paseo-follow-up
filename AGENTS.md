@@ -2880,11 +2880,18 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    (`a-pending-message-never-changes-kind`): when work replaces a pending check, or a check replaces pending repairs,
    the old batch is cancelled and a new one made, and a queued message an older version wrote for the other is dropped.
    A priority reason stored with the old reminder loses it when read (`withoutFinishReminder`), the rest verbatim; no
-   agent's brief is cleared by code. No finish-check string says “main agent”, “declare Done” or “batch”. 2026-12-04:
+   agent's brief is cleared by code. No finish-check string says “main agent”, “declare Done” or “batch”. **A Done check
+   is on disk before its message leaves**: when it comes due, the state is saved (`Store.persist`, which leaves a tick's
+   hold armed) and read again before anything else is checked; a save that fails sends nothing (`SAVE_WAIT`). At start a
+   delivered receipt reaches a check its record still shows pending, sending or unconfirmed (`adoptAsks`), by the
+   message's ids, never its words. A queued message says what it asks (`ref.asks`), so a task titled like the check is
+   still a task; only a message an older version queued is read by its words. **A retried check keeps its history**
+   (`a-retried-done-check-keeps-its-history`): one that settled and was asked about again shows its outcome on its own
+   day, with its reason, and “Asked again” on the day of the asking, and a later Done rewrites neither. 2026-12-04:
    finish checks nobody sent sat in Needs you as “Ready to finish”, including for work already declared Done; review of
    the fix then found a pending batch that became repairs under the same ids could send them on a click meant for the
-   check. Guarded by `tests/done-check-quiet.test.ts`, `tests/done-check.test.ts` and `INVARIANTS`
-   ([docs/workspaces.md](docs/workspaces.md)).
+   check, and that a stop between the two files' writes could send one request twice. Guarded by
+   `tests/done-check-quiet.test.ts`, `tests/done-check.test.ts` and `INVARIANTS` ([docs/workspaces.md](docs/workspaces.md)).
 
 ## Bugs
 

@@ -1,24 +1,26 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
+import { mkdir, readFile, rename, rmdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { controlAndSend, controlWorkspace } from "../server/agent-actions";
 import { ConversationGone } from "../server/delivery";
 import { Engine, repairItemId, type Gateway, type Runtime } from "../server/engine";
 import { batchPrompt } from "../server/tasks";
-import { Store } from "../server/store";
+import { MAX_HOLD_MS, Store } from "../server/store";
 import { activeNeeds, dismissPrint, headerLine, liveLine, needKey, needsYou } from "../shared/attention";
-import { activity } from "../shared/activity";
+import { activity, duration } from "../shared/activity";
 import { deckCards } from "../shared/catch-up";
 import { flagHeadline, workspaceHeadline } from "../shared/headline";
 import { buildHome, homeCounts, trackedGroup } from "../shared/home";
 import type { InboxRow } from "../shared/inbox";
-import { completionCheck, summary, type Batch, type State, type Workspace } from "../shared/model";
-import type { NewQueueItem } from "../shared/queue";
+import { completionCheck, DONE_CHECK_DECLARED, DONE_CHECK_TITLE, summary, type Batch, type State, type Workspace } from "../shared/model";
+import type { NewQueueItem, QueueFile } from "../shared/queue";
 import { digestLine, workstreams } from "../shared/overseer";
 import { questionSchema } from "../shared/questions";
 import { freshPriorities, withoutFinishReminder, type Priority } from "../shared/priorities";
 import { rowMenu } from "../shared/row-menu";
-import { CANCELLED_ON_REQUEST, CHAT_GONE, DONE_CHECK_NOT_ASKED, MAIN_GONE_REASON, OTHER_REQUEST, SETTLE_MS } from "../shared/send-decision";
+import { CANCELLED_ON_REQUEST, CHAT_GONE, DONE_CHECK_NOT_ASKED, MAIN_GONE_REASON, OTHER_REQUEST, SAVE_WAIT, SETTLE_MS } from "../shared/send-decision";
 import { askAgainWords, batchView } from "../shared/status";
 import { violations } from "../shared/status-invariants";
 import { clock, pr, snapshot, workspace } from "./fixtures";
@@ -30,21 +32,22 @@ const PLUMBING = /main agent|declare done|\bbatch\b/i;
 const merged = () => snapshot({ state: "MERGED", mergeCommit: "merge-1" });
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
-async function fixture(t: { after(fn: () => unknown): void }, o: { auto?: boolean } = {}) {
+async function fixture(t: { after(fn: () => unknown): void }, o: { auto?: boolean; writeMs?: number } = {}) {
   const root = await tempDir(t, "follow-done-quiet-");
   let now = clock;
   const sends: string[] = [];
   const runtime: Runtime = { busy: false, reason: null, archived: false, mainBusy: null, mainLoaded: true, mainRecent: true };
-  const hooks: { fresh?: () => Promise<void>; send?: () => void } = {};
+  const hooks: { fresh?: () => Promise<void>; send?: () => void | Promise<void>; arrived?: () => boolean } = {};
   const gateway: Gateway = {
     prepareRecovery: async () => ({ agentId: "recovery", contextPath: "fixture" }),
     label: async () => {},
     observe: async (_w, fresh) => { if (fresh && hooks.fresh) await hooks.fresh(); return { ...runtime }; },
-    send: async (_w, _b, text) => { hooks.send?.(); sends.push(text); },
+    send: async (_w, _b, text) => { await hooks.send?.(); sends.push(text); },
+    arrived: async () => hooks.arrived?.() ?? null,
   };
   const github = { observe: async (prs: Workspace["prs"]) => new Map(prs.map(p => [p.key, { snapshot: p.snapshot && { ...p.snapshot, observedAt: new Date(now).toISOString() }, error: null }])) };
   const boot = async () => {
-    const store = testStore(Store, root);
+    const store = testStore(Store, root, o.writeMs ?? 0);
     const engine = new Engine(store, github, gateway, () => now);
     const { queue } = await queueEngine(engine, gateway, root);
     queue.now = () => now;
@@ -55,7 +58,7 @@ async function fixture(t: { after(fn: () => unknown): void }, o: { auto?: boolea
   await first.flush();
   const live = await boot();
   const f = {
-    ...live, sends, runtime, hooks, now: () => now,
+    ...live, root, sends, runtime, hooks, now: () => now,
     get: async () => (await f.store.snapshot()).workspaces[0]!,
     check: async () => (await f.get()).batches.find(b => b.state === "pending" && completionCheck(b)),
     change: async (fn: (w: Workspace) => void) => { await f.store.mutate(s => { fn(s.workspaces[0]!); }); },
@@ -778,4 +781,359 @@ test("only a completed check may carry the mark of one asked about again", async
   const w = await f.get();
   const moved: Workspace = { ...w, batches: w.batches.map((b): Batch => b.id === id ? { ...b, movedOn: { at: new Date(clock).toISOString(), why: "retried", reason: "Asked again." } } : b) };
   assert.ok(violations(moved, f.now()).some(v => v.id === "a-changed-review-updates-never-cancels"));
+});
+
+// ---------- what is on disk when a message leaves ----------
+
+/** The state's write delay for these: nothing reaches state.json unless something waits for it, so the order is fixed. */
+const HELD = 3_600_000;
+const REASON = "The deployment record is unavailable.";
+type Disk = { state: string; queue: string };
+/** state.json and queue.json exactly as they are on disk now. */
+const onDisk = (root: string, state = "state.json"): Disk => ({ state: readFileSync(join(root, state), "utf8"), queue: readFileSync(join(root, "queue.json"), "utf8") });
+const diskBatches = (disk: Disk) => (JSON.parse(disk.state) as State).workspaces[0]!.batches;
+const diskQueue = (disk: Disk) => JSON.parse(disk.queue) as QueueFile;
+
+/** A second, isolated worker started from those two files as index.server.ts starts one; `shown`: the chat has the message. */
+async function startFrom(t: { after(fn: () => unknown): void }, disk: Disk, now: number, shown: boolean) {
+  const root = await tempDir(t, "follow-done-disk-");
+  await writeFile(join(root, "state.json"), disk.state);
+  await writeFile(join(root, "queue.json"), disk.queue);
+  const calls: string[] = [];
+  const gateway: Gateway = {
+    prepareRecovery: async () => ({ agentId: "recovery", contextPath: "fixture" }),
+    label: async () => {},
+    observe: async () => ({ busy: false, reason: null, archived: false, mainBusy: null, mainLoaded: true, mainRecent: true }),
+    send: async (_w, b) => { calls.push(`send:${b.messageId}`); },
+  };
+  const github = { observe: async (prs: Workspace["prs"]) => new Map(prs.map(p => [p.key, { snapshot: p.snapshot && { ...p.snapshot, observedAt: new Date(now).toISOString() }, error: null }])) };
+  const store = testStore(Store, root);
+  const engine = new Engine(store, github, gateway, () => now);
+  await engine.recover();
+  const { queue } = await queueEngine(engine, gateway, root, { start: now, arrived: async (_agent, messageId) => { calls.push(`arrived:${messageId}`); return shown; } });
+  await queue.idle();
+  return { calls, engine, queue, get: async () => (await store.snapshot()).workspaces[0]! };
+}
+
+/** The restarted worker shows the check as sent, offers no second send, and takes the agent's answer for it. */
+async function readsSent(r: Awaited<ReturnType<typeof startFrom>>, id: string, now: number) {
+  const w = await r.get();
+  assert.equal(w.batches.find(b => b.id === id)?.state, "sent");
+  assert.deepEqual(needsYou(w, now).filter(i => i.kind === "retry" || i.kind === "send"), []);
+  assert.deepEqual(violations(w, now), []);
+  await r.engine.acknowledge("main-agent", id, "completed", "Confirmed.");
+  assert.equal((await r.get()).batches.find(b => b.id === id)?.state, "completed");
+}
+
+type Askable = "blocked" | "unconfirmed" | "settled" | "stopped";
+/** A Done check in each state Ask again is offered on, with that record on disk. */
+async function askable(f: Fixture, from: Askable): Promise<string> {
+  let id: string;
+  if (from === "stopped") {
+    f.runtime.busy = true; f.runtime.mainBusy = "turn";
+    id = await f.ask();
+    await f.queue.cancel(repairItemId("workspace", id), CANCELLED_ON_REQUEST);
+    f.runtime.busy = false; f.runtime.mainBusy = null;
+  } else if (from === "unconfirmed") {
+    f.hooks.send = () => { f.hooks.send = undefined; throw new Error("socket closed"); };
+    id = await f.ask();
+    assert.equal((await f.get()).batches.find(b => b.id === id)?.state, "uncertain");
+  } else {
+    id = await f.ask();
+    await f.engine.acknowledge("main-agent", id, from === "settled" ? "completed" : "blocked", REASON);
+    await f.refresh();
+  }
+  await f.store.flush();
+  return id;
+}
+
+for (const from of ["blocked", "unconfirmed", "settled", "stopped"] as const) {
+  for (const shown of [true, false]) {
+    test(`Ask again is on disk before its message leaves (${from}, ${shown ? "the chat has it" : "it never arrived"})`, async t => {
+      const f = await fixture(t, { writeMs: HELD });
+      const id = await askable(f, from);
+      const before = f.sends.length;
+      const copies: Disk[] = [];
+      f.hooks.send = () => { copies.push(onDisk(f.root)); };
+      await f.again(id);
+      assert.equal(f.sends.length, before + 1);
+      const disk = copies[0]!;
+      const message = diskQueue(disk).items.find(i => i.state === "sending")!;
+      const asked = message.ref.batchId!;
+      assert.equal(asked === id, from === "stopped", "only a stopped request goes as it is");
+      const held = diskBatches(disk).find(b => b.id === asked);
+      assert.ok(held, "state.json holds the batch before its message leaves");
+      assert.equal(held.messageId, message.messageId);
+      assert.equal(held.state, "pending");
+      assert.equal(held.ask, "queued", "and that it was asked for");
+
+      const now = f.now() + 15_000;
+      const restarted = await startFrom(t, disk, now, shown);
+      assert.deepEqual(restarted.calls, shown ? [`arrived:${message.messageId}`] : [`arrived:${message.messageId}`, `send:${message.messageId}`],
+        shown ? "delivered once in all: the restart only reads the chat" : "the one resend follows the check, under the same id");
+      await readsSent(restarted, asked, now);
+    });
+  }
+}
+
+/** Every state.json write fails until the returned undo: a folder sits where the file goes. The file waits in state.kept. */
+async function breakStateWrites(f: Fixture): Promise<() => Promise<void>> {
+  f.store.log = () => {};
+  await rename(join(f.root, "state.json"), join(f.root, "state.kept"));
+  await mkdir(join(f.root, "state.json"));
+  return async () => { await rmdir(join(f.root, "state.json")); await rename(join(f.root, "state.kept"), join(f.root, "state.json")); };
+}
+
+test("a state write that fails delivers nothing: the request waits and says why, and a restart still has the card", async t => {
+  const f = await fixture(t, { writeMs: HELD });
+  const id = await askable(f, "blocked");
+  const mend = await breakStateWrites(f);
+  await f.again(id);
+  assert.equal(f.sends.length, 1, "only the first ask ever left");
+  const check = (await f.check())!;
+  const item = () => f.queue.get(repairItemId("workspace", check.id))!;
+  assert.deepEqual([item().state, item().reason, item().attempts], ["queued", SAVE_WAIT, 1]);
+  assert.deepEqual([check.ask, check.refusal?.reason], ["queued", SAVE_WAIT]);
+  assert.deepEqual(violations(await f.get(), f.now()), []);
+  // A tick that sees the agent free doesn't jump the ladder: it can't see the disk mend.
+  await f.refresh(1_000);
+  assert.equal(item().attempts, 1);
+  await f.queue.writer.flush();
+  const disk = onDisk(f.root, "state.kept");
+  await mend();
+
+  const restarted = await startFrom(t, disk, f.now() + 15_000, false);
+  assert.deepEqual(restarted.calls, []);
+  assert.ok(needsYou(await restarted.get(), f.now()).some(i => i.kind === "retry" && i.batchId === id), "the card it was asked from is still there");
+
+  const copies: Disk[] = [];
+  f.hooks.send = () => { copies.push(onDisk(f.root)); };
+  await f.refresh(121_000);
+  assert.equal(f.sends.length, 2);
+  assert.ok(diskBatches(copies[0]!).some(b => b.id === check.id));
+});
+
+test("an unconfirmed Done check whose record can't be saved keeps its envelope for the next arrival check", async t => {
+  const f = await fixture(t, { writeMs: HELD });
+  let reads = 0;
+  f.hooks.arrived = () => { reads++; return true; };
+  f.hooks.send = () => { f.hooks.send = undefined; throw new Error("socket closed"); };
+  const id = await f.ask();
+  const item = () => f.queue.get(repairItemId("workspace", id))!;
+  const envelope = structuredClone(item().envelope);
+  const mend = await breakStateWrites(f);
+  await f.queue.retry(repairItemId("workspace", id));
+  await f.queue.idle();
+  assert.deepEqual([reads, f.sends.length], [0, 0]);
+  assert.deepEqual([item().state, item().reason], ["uncertain", SAVE_WAIT]);
+  assert.deepEqual(item().envelope, envelope);
+  await mend();
+  await f.queue.retry(repairItemId("workspace", id));
+  await f.queue.idle();
+  assert.deepEqual([reads, f.sends.length], [1, 0]);
+  assert.equal((await f.get()).batches.find(b => b.id === id)?.state, "sent");
+});
+
+test("a tick held on the daemon still publishes after a Done check saved the record", async t => {
+  const f = await fixture(t, { writeMs: HELD });
+  const id = await askable(f, "blocked");
+  let published = 0;
+  f.store.onChanged = async () => { published++; };
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let release!: () => void, reached!: () => void;
+  const stuck = new Promise<void>(r => { release = r; });
+  const saved = new Promise<void>(r => { reached = r; });
+  // The daemon stops answering right after the save, so no later write arms the hold again.
+  f.hooks.fresh = async () => { reached(); await stuck; };
+  const tick = f.store.batch(async () => { await f.again(id); });
+  await saved;
+  assert.deepEqual([f.sends.length, published], [1, 0]);
+  t.mock.timers.tick(MAX_HOLD_MS);
+  await f.store.snapshot();
+  assert.equal(published, 1);
+  f.hooks.fresh = undefined;
+  release(); await tick;
+  t.mock.timers.reset();
+});
+
+test("a failed save retried during a held tick still lets it publish", async t => {
+  const f = await fixture(t, { writeMs: HELD });
+  await f.store.flush();
+  let published = 0;
+  f.store.onChanged = async () => { published++; };
+  const mend = await breakStateWrites(f);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let release!: () => void, tried!: () => void;
+  const stuck = new Promise<void>(r => { release = r; });
+  const failed = new Promise<void>(r => { tried = r; });
+  const tick = f.store.batch(async () => {
+    await f.store.mutate(s => { s.workspaces[0]!.title = "Held"; });
+    await assert.rejects(f.store.persist());
+    await mend(); tried(); await stuck;
+  });
+  await failed;
+  const writes = f.store.writes;
+  t.mock.timers.tick(1_000);
+  while (f.store.writes === writes) await new Promise(r => setImmediate(r));
+  t.mock.timers.tick(MAX_HOLD_MS);
+  await f.store.snapshot();
+  assert.equal(published, 1);
+  release(); await tick;
+  t.mock.timers.reset();
+});
+
+// ---------- a delivered receipt reaches the record at start ----------
+
+/** A first Send whose receipt reached queue.json while state.json still shows the check `record`. */
+async function receiptAhead(t: { after(fn: () => unknown): void }, record: "sending" | "pending") {
+  const f = await fixture(t, { writeMs: HELD });
+  await f.store.flush();
+  let state = "";
+  f.hooks.send = async () => { if (record === "sending") await f.store.flush(); state = onDisk(f.root).state; };
+  const id = await f.ask();
+  await f.queue.writer.flush();
+  const disk: Disk = { state, queue: onDisk(f.root).queue };
+  assert.equal(diskBatches(disk).find(b => b.id === id)?.state, record);
+  const receipt = diskQueue(disk).recent.find(i => i.ref.batchId === id)!;
+  assert.deepEqual([receipt.state, receipt.text], ["sent", ""]);
+  return { f, id, disk, now: f.now() + 15_000 };
+}
+/** The same files as the older version wrote them: no recorded request, and a receipt that doesn't say what it asked. */
+function asOlder(disk: Disk, patch: (receipt: QueueFile["recent"][number]) => void = () => {}): Disk {
+  const state = JSON.parse(disk.state) as State, queue = diskQueue(disk);
+  for (const b of state.workspaces[0]!.batches) delete b.ask;
+  for (const i of queue.recent) { delete i.ref.asks; patch(i); }
+  return { state: JSON.stringify(state), queue: JSON.stringify(queue) };
+}
+
+for (const record of ["sending", "pending"] as const) {
+  for (const older of [false, true]) {
+    test(`a sent receipt reaches a Done check the record shows ${record}${older ? ", as the older version wrote it" : ""}`, async t => {
+      const { id, disk, now } = await receiptAhead(t, record);
+      const restarted = await startFrom(t, older ? asOlder(disk) : disk, now, false);
+      assert.deepEqual(restarted.calls, [], "nothing is read or sent: the receipt says it arrived");
+      await readsSent(restarted, id, now);
+    });
+  }
+}
+
+test("a sent receipt for another message leaves the check as it was", async t => {
+  const { id, disk, now } = await receiptAhead(t, "pending");
+  const restarted = await startFrom(t, asOlder(disk, r => { r.messageId = "another-message"; }), now, false);
+  assert.equal((await restarted.get()).batches.find(b => b.id === id)?.state, "pending");
+});
+
+for (const outcome of ["blocked", "completed"] as const) {
+  test(`a sent receipt never rewrites a ${outcome} answer`, async t => {
+    const { f, id, disk, now } = await receiptAhead(t, "pending");
+    await f.engine.acknowledge("main-agent", id, outcome, REASON);
+    await f.store.flush();
+    const answered: Disk = { state: onDisk(f.root).state, queue: disk.queue };
+    const kept = diskBatches(answered).find(b => b.id === id)!;
+    const restarted = await startFrom(t, answered, now + 60_000, false);
+    assert.deepEqual(restarted.calls, []);
+    const b = (await restarted.get()).batches.find(b => b.id === id)!;
+    assert.deepEqual([b.state, b.result, b.settledAt, b.sentAt], [outcome, REASON, kept.settledAt, kept.sentAt]);
+  });
+}
+
+// ---------- a queued message says what it asks ----------
+
+test("an ordinary task titled like the Done check is sent once, across a restart", async t => {
+  const f = await fixture(t, { auto: false });
+  await f.change(w => { w.obligations = [{ id: "after-deploy", title: `${DONE_CHECK_TITLE} after the deployment check`, status: "pending", afterPrs: [], evidence: "", enable_follow_up: true, revision: 0, trigger: { event: "now", delayDays: 0 } }]; });
+  await f.refresh();
+  const b = (await f.get()).batches.find(b => b.state === "pending")!;
+  assert.deepEqual(b.tasks.map(x => x.kind), ["obligation"]);
+  f.runtime.busy = true; f.runtime.mainBusy = "turn";
+  await f.engine.sendPending("workspace", b.id);
+  assert.equal(f.queue.get(repairItemId("workspace", b.id))?.ref.asks, "work");
+  await f.restart();
+  f.runtime.busy = false; f.runtime.mainBusy = null;
+  await f.refresh(121_000); await f.refresh(121_000);
+  assert.equal(f.sends.length, 1);
+});
+
+test("a queued Done check says so, and what a message says it asks outranks its words", async t => {
+  const f = await fixture(t);
+  f.runtime.busy = true; f.runtime.mainBusy = "turn";
+  const id = await f.ask();
+  assert.equal(f.queue.get(repairItemId("workspace", id))?.ref.asks, "done-check");
+  const other = await fixture(t);
+  const message = await oldMessage(other);
+  other.queue.enqueue({ ...message, ref: { ...message.ref, asks: "work" } });
+  await other.engine.idle();
+  assert.equal(other.sends.length, 0);
+  assert.equal(other.queue.get(message.id)?.reason, OTHER_REQUEST);
+});
+
+// ---------- a retried check keeps its history ----------
+
+const DAY = 86_400_000;
+const checkRows = (w: Workspace, id: string) => activity(w).filter(a => a.key.endsWith(`:${id}`));
+
+for (const outcome of ["blocked", "completed"] as const) {
+  test(`a Done check asked again keeps its ${outcome === "blocked" ? "blocked" : "unconfirmed"} outcome, date and reason, through a successful replacement`, async t => {
+    const f = await fixture(t);
+    const id = await f.ask();
+    await f.refresh(60_000);
+    await f.engine.acknowledge("main-agent", id, outcome, REASON);
+    const answered = (await f.get()).batches.find(b => b.id === id)!;
+    await f.refresh(2 * DAY);
+    await f.again(id);
+    const old = (await f.get()).batches.find(b => b.id === id)!;
+    assert.equal(Date.parse(old.movedOn!.at) - Date.parse(answered.settledAt!), 2 * DAY);
+    const rows = checkRows(await f.get(), id);
+    assert.deepEqual(rows.map(r => [r.text, r.at, r.detail, r.took]), [
+      ["Asked again", old.movedOn!.at, null, null],
+      ["Not confirmed finished", answered.settledAt, REASON, duration(answered.sentAt, answered.settledAt)],
+      ["Asked an agent to confirm it's finished", answered.sentAt, null, null],
+    ]);
+    assert.equal(new Set(rows.map(r => r.key)).size, rows.length);
+
+    const next = (await f.get()).batches.find(b => b.id !== id && completionCheck(b) && b.state === "sent")!;
+    await f.refresh(60_000);
+    assert.deepEqual((await f.engine.declareDone("main-agent", "All work is finished.")).blockers, []);
+    const done = await f.get();
+    assert.deepEqual(done.batches.find(b => b.id === id), old, "the declaration answers the newer check only");
+    assert.deepEqual(checkRows(done, id), rows);
+    assert.deepEqual([done.batches.find(b => b.id === next.id)?.result, done.batches.find(b => b.id === next.id)?.doneCheckOutcome], [DONE_CHECK_DECLARED, "declared"]);
+    assert.deepEqual(violations(done, f.now()), []);
+  });
+}
+
+test("a result a later declaration replaced doesn't come back when the work reopens", async t => {
+  const f = await fixture(t);
+  const id = await f.ask();
+  await f.engine.acknowledge("main-agent", id, "completed", REASON);
+  await f.refresh();
+  f.runtime.busy = true; f.runtime.mainBusy = "turn";
+  await f.again(id);
+  f.runtime.busy = false; f.runtime.mainBusy = null;
+  assert.deepEqual((await f.engine.declareDone("main-agent", "All work is finished.")).blockers, []);
+  await f.change(w => { w.completion = null; });
+  await f.refresh();
+  assert.equal((await f.get()).doneCheckResult ?? null, null);
+});
+
+// The released version let a later Done stamp a check already asked about again. Its outcome row stays its own.
+test("a record the older version stamped on Done never claims the retried check confirmed, or says it in plumbing words", async t => {
+  const f = await fixture(t);
+  const id = await f.ask();
+  await f.refresh(60_000);
+  await f.engine.acknowledge("main-agent", id, "completed", REASON);
+  await f.refresh(2 * DAY);
+  await f.again(id);
+  const w = await f.get();
+  const old = w.batches.find(b => b.id === id)!;
+  const stamped = (patch: Partial<Batch>) => ({ ...w, batches: w.batches.map(b => b.id === id ? { ...b, ...patch } : b) });
+  // One that had settled: only its outcome was stamped.
+  const settled = checkRows(stamped({ doneCheckOutcome: "declared" }), id);
+  assert.deepEqual(settled.map(r => [r.text, r.at, r.detail]).slice(0, 2), [["Asked again", old.movedOn!.at, null], ["Not confirmed finished", old.settledAt, REASON]]);
+  // A blocked one: its answer and date were replaced by the Done's. There is no outcome of its own left to show.
+  const later = new Date(f.now() + DAY).toISOString();
+  const replaced = stamped({ doneCheckOutcome: "declared", result: DONE_CHECK_DECLARED, settledAt: later });
+  assert.deepEqual(checkRows(replaced, id).map(r => r.text), ["Asked again", "Asked an agent to confirm it's finished"]);
+  for (const r of checkRows(replaced, id)) assert.doesNotMatch(`${r.text} ${r.detail ?? ""}`, PLUMBING);
+  assert.deepEqual(violations(replaced, f.now() + 2 * DAY).filter(v => v.id === "a-retried-done-check-keeps-its-history"), []);
 });

@@ -23,7 +23,7 @@ import { recordSnapshot } from "./deployment-anchor";
 import { askRefusal } from "../shared/reopen";
 import { pruneUnsent } from "./batch-archive";
 import { holdSuperseded, liftHold } from "../shared/status";
-import { agentAnswered, autoSentLastHour, autoTurnsPerHour, DEFAULT_MAX_AUTO_SENDS, runningAutoTurns, changedNotGone, conditionId, holdsQueue, inProgressHolds, IN_PROGRESS_MAX_MS, isCapped, MAIN_WAIT, movedOnReason, personHeld, personPart, QUIET_WAIT, readSince, repairWait, sendDecision, settleUnacknowledged, stillApplies, stuckRepair, UNACKNOWLEDGED_MS, askBlocker, CHANGED_BEFORE_SENT, DONE_CHECK_NOT_ASKED, MAIN_GONE_REASON, OTHER_REQUEST, type MainWait } from "../shared/send-decision";
+import { agentAnswered, autoSentLastHour, autoTurnsPerHour, DEFAULT_MAX_AUTO_SENDS, runningAutoTurns, changedNotGone, conditionId, holdsQueue, inProgressHolds, IN_PROGRESS_MAX_MS, isCapped, MAIN_WAIT, movedOnReason, personHeld, personPart, QUIET_WAIT, readSince, repairWait, sendDecision, settleUnacknowledged, stillApplies, stuckRepair, UNACKNOWLEDGED_MS, askBlocker, CHANGED_BEFORE_SENT, DONE_CHECK_NOT_ASKED, MAIN_GONE_REASON, OTHER_REQUEST, SAVE_WAIT, type MainWait } from "../shared/send-decision";
 import { isRepair } from "../shared/task-rows";
 import { outsideQuestions, parseOutsideId, type OutsideRun } from "../shared/outside-run";
 import { dismissItem, undoDismissItem } from "./dismiss";
@@ -738,7 +738,7 @@ export class Engine {
     return findWorkspace(await this.store.snapshot(), workspaceId);
   }
   private repairItem(w: Workspace, b: Batch, automatic: boolean): NewQueueItem {
-    return { id: repairItemId(w.id, b.id), kind: isRecovery(b) ? "recovery" : "repair", key: w.id, ref: { workspaceId: w.id, batchId: b.id, ...(automatic ? { automatic: "1" } : {}) },
+    return { id: repairItemId(w.id, b.id), kind: isRecovery(b) ? "recovery" : "repair", key: w.id, ref: { workspaceId: w.id, batchId: b.id, ...(isRecovery(b) ? {} : { asks: completionCheck(b) ? "done-check" : "work" }), ...(automatic ? { automatic: "1" } : {}) },
       messageId: b.messageId, text: isRecovery(b) ? "" : batchPrompt(w, b), priority: isRecovery(b) ? "now" : "idle", state: "queued" };
   }
   /**
@@ -746,8 +746,18 @@ export class Engine {
    * the Send's reply. Waiting (busy, unread PRs, another message open) defers it; a refusal cancels it with the reason.
    */
   private async resolveRepair(item: QueueItem): Promise<Resolution> {
-    const w = (await this.store.snapshot()).workspaces.find(w => w.id === item.ref.workspaceId);
-    const b = w?.batches.find(b => b.id === item.ref.batchId);
+    const read = async () => {
+      const w = (await this.store.snapshot()).workspaces.find(w => w.id === item.ref.workspaceId);
+      return { w, b: w?.batches.find(b => b.id === item.ref.batchId) };
+    };
+    let { w, b } = await read();
+    // A Done check is on disk before its message can leave: queue.json is saved as `sending` ahead of delivery, and a
+    // stop that kept the message and lost its batch offered the old card again, which sent a second one. What changed
+    // while the disk answered is read again, so every check below sees it.
+    if (b && completionCheck(b)) {
+      try { await this.store.persist(); } catch { return { defer: SAVE_WAIT }; }
+      ({ w, b } = await read());
+    }
     if (!w || !b) return { cancel: "The message is gone." };
     if (!["pending", "sending", "uncertain"].includes(b.state)) return { settled: "cancelled", reason: b.result || "It settled before it went out." };
     if (w.archived) return { cancel: "The workspace was archived." };
@@ -880,17 +890,20 @@ export class Engine {
     if (!this.queue) return;
     const queue = this.queue;
     for (const w of (await this.store.snapshot()).workspaces) for (const b of w.batches) {
-      if (b.state !== "pending" || isRecovery(b)) continue;
+      if (isRecovery(b)) continue;
       const id = repairItemId(w.id, b.id);
       const check = completionCheck(b);
       let item = queue.get(id);
+      // The message went out and the record missed it (a stop between the two writes): the record catches up before
+      // anything offers to send it again. A settled receipt keeps no text, so its ids alone say which message it was.
+      if (check && item?.state === "sent" && item.ref.batchId === b.id && item.messageId === b.messageId &&
+          ["pending", "sending", "uncertain"].includes(b.state) && !b.settledAt && !b.movedOn) { await this.projectRepair(item); continue; }
+      if (b.state !== "pending") continue;
       if (item && ["queued", "failed"].includes(item.state) && (!sameRequest(item, b) || check && item.ref.automatic)) {
         await queue.cancel(id, sameRequest(item, b) ? DONE_CHECK_NOT_ASKED : OTHER_REQUEST);
         item = queue.get(id);
       }
       if (!check) continue;
-      // The message went out and the record missed it: the record catches up.
-      if (item?.state === "sent" && b.ask) { await this.projectRepair(item); continue; }
       const request = item && !item.ref.automatic && !["sent", "cancelled"].includes(item.state) ? item : null;
       const waiting = !!request && request.state !== "failed";
       // A recorded request stands; one that says it waits needs its message.
@@ -974,7 +987,10 @@ export class Engine {
     const check = completionId ? w.batches.findLast(b => b.state !== "cancelled" && completionCheck(b) &&
       (!b.movedOn || b.state === "completed" && b.movedOn.why === "retried") &&
       b.tasks.some(t => conditionId(t) === completionId)) : undefined;
-    const result = check?.state === "completed" && check.doneCheckOutcome !== "declared" &&
+    // A retried check keeps its own record through a later Done (settleDoneChecks), so that Done is read from the newer
+    // check it settled: the old result doesn't stand again when the work reopens.
+    const answeredSince = !!check?.movedOn && w.batches.slice(w.batches.indexOf(check) + 1).some(b => completionCheck(b) && (b.result === DONE_CHECK_DECLARED || b.doneCheckOutcome === "declared"));
+    const result = check?.state === "completed" && check.doneCheckOutcome !== "declared" && !answeredSince &&
       (check.doneCheckOutcome === "acknowledged" || check.sentAt && check.result !== DONE_CHECK_DECLARED)
       ? { batchId: check.id, reason: check.unacknowledged ? "" : check.result.trim().slice(0, 500) }
       : null;
@@ -1179,6 +1195,9 @@ export function healBatches(w: Workspace): HealCounts {
 function settleDoneChecks(w: Workspace, now: number): void {
   for (const b of w.batches) {
     if (!completionCheck(b)) continue;
+    // A check that settled and was then asked about again is history: Done answers the newer one, and rewrites neither
+    // this one's answer, its date nor its outcome.
+    if (b.settledAt && b.movedOn?.why === "retried") continue;
     if (b.state === "completed") b.doneCheckOutcome = "declared";
     if (!["pending", "sending", "sent", "blocked", "uncertain"].includes(b.state)) continue;
     const sent = b.state !== "pending";
@@ -1248,8 +1267,12 @@ export const answerItemId = (workspaceId: string, q: Pick<Question, "id" | "answ
 /** A repair's hold that only the agent's runtime can clear, so a tick that sees the agent free retries it. */
 /** The main agent's own waits: a repair held by one goes on the tick that sees the main agent free. */
 const MAIN_WAITS = new Set<string>(Object.values(MAIN_WAIT));
-/** Whether a queued repair message was written to ask what its batch holds: the Done check, or work. */
-const sameRequest = (item: Pick<QueueItem, "text">, b: Pick<Batch, "tasks">) => asksDoneCheck(item.text) === completionCheck(b);
+/**
+ * Whether a queued repair message was written to ask what its batch holds: the Done check, or work. The message says
+ * which (`ref.asks`). Only an older version queued one that doesn't, and only its words are left to read: a task may be
+ * titled like the Done check, so they never decide for a message that says.
+ */
+const sameRequest = (item: Pick<QueueItem, "text" | "ref">, b: Pick<Batch, "tasks">) => (item.ref.asks ? item.ref.asks === "done-check" : asksDoneCheck(item.text)) === completionCheck(b);
 /**
  * Records, inside the caller's own write, that someone asked for the Done check `b`. A Remove or Later saved on an
  * earlier card of this batch doesn't cover the new request, so whatever stops it is seen.
@@ -1260,5 +1283,5 @@ export function askedFor(w: Workspace, b: Batch, ask: NonNullable<Batch["ask"]>)
   if (w.dismissed?.some(d => d.key === key)) w.dismissed = w.dismissed.filter(d => d.key !== key);
   if (w.snooze?.keys.some(k => k.startsWith(`${key}|`))) w.snooze = { ...w.snooze, keys: w.snooze.keys.filter(k => !k.startsWith(`${key}|`)) };
 }
-export const heldAgentSide = (reason: string) => reason !== PASEO_UNREACHABLE && !reason.startsWith("waits for the last message") && !reason.startsWith("waits until GitHub answers");
+export const heldAgentSide = (reason: string) => reason !== PASEO_UNREACHABLE && reason !== SAVE_WAIT && !reason.startsWith("waits for the last message") && !reason.startsWith("waits until GitHub answers");
 export const repairItemId = (workspaceId: string, batchId: string) => `repair:${workspaceId}:${batchId}`;

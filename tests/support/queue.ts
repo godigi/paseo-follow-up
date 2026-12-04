@@ -56,7 +56,7 @@ export async function quiesce(inbox: { stop(): void; store: { flush?: () => Prom
  */
 export async function queueEngine<E extends { attachQueue(q: MessageQueue): void; tick(...a: any[]): Promise<void>; sendPending(...a: any[]): Promise<any>; startRecovery(...a: any[]): Promise<any>; recover(): Promise<void>; store: { snapshot(): Promise<any>; flush?(): Promise<void> } }>(
   engine: E, gateway: { send(w: any, b: any, text: string): Promise<void>; arrived?(w: any, b: any): Promise<boolean | null> }, directory: string,
-  o: { deliver?: Courier["deliverTo"]; arrived?: Courier["arrived"] } = {},
+  o: { deliver?: Courier["deliverTo"]; arrived?: Courier["arrived"]; start?: number } = {},
 ) {
   const find = async (messageId: string) => {
     for (const w of (await engine.store.snapshot()).workspaces) for (const b of w.batches) if (b.messageId === messageId) return { w, b };
@@ -69,6 +69,8 @@ export async function queueEngine<E extends { attachQueue(q: MessageQueue): void
       return o.deliver ? o.deliver(target, text, messageId, by) : target.recipients[0]!;
     },
     arrived: o.arrived ?? (async (_agent, messageId) => { const hit = await find(messageId); return hit && gateway.arrived ? gateway.arrived(hit.w, hit.b) : null; }),
+    // The queue's clock from its first drain, for a start read from files another instance dated.
+    ...(o.start === undefined ? {} : { start: o.start }),
   });
   engine.attachQueue(q.queue);
   // As at worker start: batches already on their way join the queue, and what is due goes now.

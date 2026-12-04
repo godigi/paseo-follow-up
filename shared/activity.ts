@@ -32,6 +32,14 @@ export function duration(from: string | null | undefined, to: string | null | un
 export const activityQuestions = <Q extends { need?: string }>(questions: readonly Q[]): Q[] => questions.filter(q => q.need !== "action");
 
 /**
+ * The asking again of a Done check that had already settled, or null. One whose date is later than the asking was
+ * rewritten by an older version's Done: that answer and date aren't its own.
+ */
+export function settledBeforeAskedAgain(b: Pick<Workspace["batches"][number], "settledAt" | "movedOn">): { at: string } | null {
+  return b.movedOn?.why === "retried" && !!b.settledAt && Date.parse(b.settledAt) <= Date.parse(b.movedOn.at) ? b.movedOn : null;
+}
+
+/**
  * A sent Done check's rows, in its own words: it isn't a task, and its title is an instruction to the agent. The only
  * detail is the agent's own reason when it didn't confirm; silence has none.
  */
@@ -40,8 +48,13 @@ function askedToConfirm(b: Workspace["batches"][number], sentAt: string): Activi
   if (!b.settledAt && !b.movedOn) return rows;
   const at = b.settledAt ?? b.movedOn!.at;
   const took = b.settledAt ? duration(sentAt, b.settledAt) : null;
-  if (b.movedOn) rows.push({ key: `stopped:${b.id}`, at, icon: "RefreshCw", tone: "muted", text: "Asked again", detail: null, took });
-  else if (b.state === "completed" && b.doneCheckOutcome === "declared") rows.push({ key: `done:${b.id}`, at, icon: "Check", tone: "success", text: "An agent confirmed it's finished", detail: null, took });
+  // One that settled and was asked about again keeps its outcome on its own day, with its reason; asking again is a
+  // second row on the day it happened. It never confirmed (only such a check is asked again), whatever an older version
+  // stamped on it at a later Done.
+  const again = settledBeforeAskedAgain(b);
+  if (again) rows.push({ key: `again:${b.id}`, at: again.at, icon: "RefreshCw", tone: "muted", text: "Asked again", detail: null, took: null });
+  if (b.movedOn && !again) rows.push({ key: `stopped:${b.id}`, at, icon: "RefreshCw", tone: "muted", text: "Asked again", detail: null, took });
+  else if (b.state === "completed" && b.doneCheckOutcome === "declared" && !again) rows.push({ key: `done:${b.id}`, at, icon: "Check", tone: "success", text: "An agent confirmed it's finished", detail: null, took });
   else if (b.state === "completed") rows.push({ key: `done:${b.id}`, at, icon: "CircleSlash", tone: "muted", text: "Not confirmed finished", detail: b.unacknowledged ? null : b.result || null, took });
   else if (["blocked", "cancelled"].includes(b.state)) rows.push({ key: `stopped:${b.id}`, at, icon: "OctagonAlert", tone: b.state === "blocked" ? "danger" : "muted", text: "Not confirmed finished", detail: b.state === "blocked" ? b.result || null : null, took });
   return rows;
