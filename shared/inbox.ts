@@ -366,6 +366,9 @@ export function reduce(prev: Entry, event: InboxEvent, now: string): Entry {
       // its Later stand as through any other turn.
       if (event.from === "tom") { e.muteTurn = false; e.dismissedAsk = null; e.lastTomMessageAt = now; }
       if (event.from === "tom" && !event.keepsAsk) { e.needs = null; e.snooze = null; }
+      // Under `keepsAsk` a flag that was only a failure or pause isn't dropped with it: what stands is the open brief's
+      // own ask, with the Later it had. The failure itself gives way to the new turn, as through any message.
+      else if (event.keepsAsk && e.needs && e.brief && !withoutRunState(e.needs)) e.needs = { since: e.needs.since, reasons: [{ reason: "finished", at: e.needs.since, detail: e.brief.ask, dedupeKey: "finished" }] };
       else { e.needs = withoutRunState(e.needs); if (!e.needs) e.snooze = null; }
       break;
     case "permission": flag("permission", event.detail, `permission:${event.requestId}`); break; // #4
