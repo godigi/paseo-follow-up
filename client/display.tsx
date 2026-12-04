@@ -13,6 +13,8 @@ import { DEFAULT_OPEN_WORKSPACE_ON, displayPreferences, displayRpc, trustCountTe
 import { sidebarVisibility } from "./sidebar-visibility";
 import { appVisible, onVisible } from "./visibility";
 import { NEW_NAME } from "../shared/new-name";
+import { isLanguageChoice, languageOptions, languageRowShown, localesNow, SAME_AS_PASEO } from "../shared/i18n";
+import { useAppLocale, useText } from "./i18n";
 
 type Display = import("zod").infer<typeof displayPreferences.schema>;
 const listeners = new Set<(values: Display) => void>();
@@ -21,6 +23,8 @@ export function subscribeDisplay(listener: (values: Display) => void) { listener
 let latest: Display | null = null;
 listeners.add(values => { latest = values; });
 export const displayValues = (): Display | null => latest;
+/** Hands Display values to every follower (the settings screen's read, the feed, tests). */
+export function publishDisplay(values: Display) { for (const listener of listeners) listener(values); }
 /**
  * Display enable_cards as this client last read it, live: false only once a read said off (unknown is on, invariant 7).
  * Every place that draws an agent's card, or a link to one, asks this, so off draws none (docs/cards.md).
@@ -99,6 +103,27 @@ export function AgentFeatureRows({ theme }: Pick<PluginSurfaceProps, "theme">) {
   </>;
 }
 
+/**
+ * Settings → General → Language (invariant 199): Follow-up's own language. Same as Paseo follows the app; any other
+ * choice is only Follow-up's, so a language Paseo doesn't offer can still show here. Each language in its own name.
+ */
+export function LanguageSection({ theme }: Pick<PluginSurfaceProps, "theme">) {
+  const settings = useSettings(displayPreferences);
+  const t = useText();
+  const app = useAppLocale();
+  // With English the only language, a picker has one real choice: no row (the setting and set_display still exist).
+  if (settings.status !== "ready" || !languageRowShown()) return null;
+  const locales = localesNow();
+  const value = isLanguageChoice(settings.values.language, locales) ? settings.values.language : SAME_AS_PASEO;
+  return <SettingsSection title={t("settings.language.title")}>
+    <SettingsCard>
+      <SettingsSelect label={t("settings.language.label")} hint={t("settings.language.hint")} value={value} options={languageOptions(t, locales, app)} disabled={settings.saving}
+        onValueChange={(language: string) => void settings.save({ ...settings.values, language }, settings.revision)} />
+    </SettingsCard>
+    {settings.saveError && <Text accessibilityRole="alert" style={{ color: theme.colors.statusDanger }}>{settings.saveError}</Text>}
+  </SettingsSection>;
+}
+
 /** A neutral "Beta" chip for section titles. */
 export function BetaChip({ theme }: Pick<PluginSurfaceProps, "theme">) {
   return <View style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: 4, backgroundColor: theme.colors.surface2 }}>
@@ -113,7 +138,7 @@ export function DisplaySections({ theme }: Pick<PluginSurfaceProps, "theme">) {
   const share = useQuery({ queryKey: ["follow-up", "brief-share"], queryFn: () => list({}), refetchInterval: 60_000 });
   const values = settings.status === "ready" ? settings.values : undefined;
   useEffect(() => {
-    if (values !== undefined) for (const listener of listeners) listener(values);
+    if (values !== undefined) publishDisplay(values);
   }, [values]);
 
   if (settings.status === "loading") return <ActivityIndicator accessibilityLabel="Loading display settings" color={theme.colors.foregroundMuted} />;
@@ -198,7 +223,7 @@ export function contributeDisplay(client: PluginClientContext, item: PluginSideb
       if (!disposed && result.status === "ready") {
         latestDoc = result; for (const follower of docFollowers) follower(result);
         const parsed = displayPreferences.schema.safeParse(result.values);
-        if (parsed.success) { sidebar.set(parsed.data.showSidebar); for (const listener of listeners) listener(parsed.data); }
+        if (parsed.success) { sidebar.set(parsed.data.showSidebar); publishDisplay(parsed.data); }
       }
   };
   // Changes made on this client notify at once. Paseo 0.16 pushes other clients' and agents' changes

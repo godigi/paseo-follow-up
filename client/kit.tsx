@@ -127,9 +127,10 @@ export function SubmitScope({ enabled, onSubmit, children, style, accessibilityR
 
 export type ButtonKind = "primary" | "secondary" | "ghost" | "danger";
 /** One button vocabulary for the whole plugin: 32px on desktop with a hit slop, 44px on touch layouts. */
-export function Button({ title, onPress, theme, kind = "secondary", disabled = false, loading = false, icon, compact = false, accessibilityLabel, accessibilityHint, grow = false, shortcut = false, keyHint, nativeID, onInteract }: {
+export function Button({ title, onPress, theme, kind = "secondary", disabled = false, loading = false, icon, compact = false, accessibilityLabel, accessibilityHint, grow = false, shortcut = false, keyHint, nativeID, testID, onInteract }: {
   /** Focus and hover, for a surface that pauses while the button is in use (the Undo bar). */ onInteract?: (event: "focus" | "blur" | "hoverIn" | "hoverOut") => void;
   /** A DOM id on web, so focusSoon can move focus here after the control that had it goes away. */ nativeID?: string;
+  /** Stable automation selector, forwarded to the underlying pressable on every platform. */ testID?: string;
   title: string; onPress: () => void; theme: Theme; kind?: ButtonKind; disabled?: boolean; loading?: boolean; icon?: string; compact?: boolean; accessibilityLabel?: string; accessibilityHint?: string; grow?: boolean;
   /** The SubmitScope's action: shows a quiet ⌘↵ on desktop web. */ shortcut?: boolean;
   /** A key that does what this button does from elsewhere on the screen (Home's ↵ for Open full): the same quiet hint. */ keyHint?: string;
@@ -139,7 +140,7 @@ export function Button({ title, onPress, theme, kind = "secondary", disabled = f
   const off = kind === "primary" && disabled && !loading ? disabledPrimary(c) : null;
   const fg = off ? off.text : kind === "primary" ? c.accentForeground : kind === "danger" ? c.statusDanger : c.foreground;
   const inactive = disabled || loading;
-  return <PressScale nativeID={nativeID} onFocus={() => onInteract?.("focus")} onBlur={() => onInteract?.("blur")} onHoverIn={() => onInteract?.("hoverIn")} onHoverOut={() => onInteract?.("hoverOut")} accessibilityRole="button" accessibilityLabel={accessibilityLabel ?? title} accessibilityHint={accessibilityHint} accessibilityState={{ disabled: inactive, busy: loading }}
+  return <PressScale nativeID={nativeID} testID={testID} onFocus={() => onInteract?.("focus")} onBlur={() => onInteract?.("blur")} onHoverIn={() => onInteract?.("hoverIn")} onHoverOut={() => onInteract?.("hoverOut")} accessibilityRole="button" accessibilityLabel={accessibilityLabel ?? title} accessibilityHint={accessibilityHint} accessibilityState={{ disabled: inactive, busy: loading }}
     disabled={inactive} onPress={onPress} hitSlop={compact ? 0 : 4} outerStyle={grow ? { flexGrow: 1 } : { alignSelf: "flex-start" }}
     style={({ pressed, hovered }) => ({
       minHeight: compact ? 44 : 32, paddingHorizontal: compact ? 14 : 11, borderRadius: compact ? 8 : 6, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6,

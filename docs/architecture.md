@@ -118,16 +118,23 @@ Answers that the client polls are kept small:
 
 ## The daemon, seen from the worker
 
-`shared/daemon-url.mjs` (`daemonUrl`, types in `shared/daemon-url.d.mts`) is the worker and bridge's one
-config-to-URL resolver. The bridge imports it in `server/mcp.mjs`; the build inlines it into
-`server/mcp-source.ts`. `PASEO_DAEMON_URL` wins. Like Paseo's `getMainListenAddress`, TCP lists use the
+`server/daemon-url.mjs` (`daemonUrl`, types in `server/daemon-url.d.mts`) is the worker and bridge's one
+config-to-URL resolver. It lives in `server/` because the kit module imports `node:` built-ins, which Paseo's plugin
+compiler refuses in `shared/` (a shared file can't import a server one either). It builds on `server/daemon-endpoint/` (`index.mjs`, types in `index.d.mts`), paseo-plugin-kit's
+`daemon-endpoint` module vendored at the kit tag its headers name: never edit the copy, change the kit, release it,
+and run `paseo-kit vendor daemon-endpoint server/daemon-endpoint` from the new tag. CI checks the copy against that tag
+(`vendored-kit-matches-its-tag`; the kit is checked out, not installed, since `.npmrc` allows no git dependencies). The
+bridge imports `daemon-url.mjs` in `server/mcp.mjs`; the build inlines it and the kit module into
+`server/mcp-source.ts` (and the watchdog's `server/update-watchdog-source.ts`), dropping a `node:` import the file
+already makes (`scripts/inline.mjs`). `PASEO_DAEMON_URL` wins. Like Paseo's `getMainListenAddress`, TCP lists use the
 trimmed first entry; socket and pipe paths keep literal commas and use the client's `ws+unix` transport URL.
 `tests/daemon-url.test.ts` exercises the worker and generated bridge and guards against another direct config reader.
 
 The same module's `daemonSocketFactory` is how every client opens that URL (`daemon-clients-reach-every-listener`):
 the worker (`workerClientOptions`, `socketModule` in `server/daemon.ts`), the bridge and the update watchdog each
-resolve the `ws` package beside Paseo's client and hand DaemonClient a `webSocketFactory` that passes the socket path
-for a `ws+unix` address. Node's built-in WebSocket, DaemonClient's default, refuses `ws+unix://`. A failed open throws
+resolve the `ws` package beside Paseo's client (`socketBesideClient`, the kit's `findWebSocket` given that client's
+path: inside a plugin process the kit's own lookup doesn't find the host's client) and hand DaemonClient a
+`webSocketFactory` (the kit's, from the address's endpoint) that passes the socket path for a `ws+unix` address. Node's built-in WebSocket, DaemonClient's default, refuses `ws+unix://`. A failed open throws
 `DaemonConnectError` ("can't connect to Paseo at <address>: <reason>"), and `sharedDaemon` logs it once per cause;
 callers such as `deliverTo` still turn it into the queue's "Paseo unreachable". `tests/daemon-clients.test.ts` runs
 the real client against a server on every listener form.

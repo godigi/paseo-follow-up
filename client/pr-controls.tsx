@@ -10,7 +10,7 @@ import type { MergeMethod } from "../shared/pr-workflow";
 import { mergeQueued, mergeReady } from "../shared/attention";
 import type { Pr, Workspace } from "../shared/model";
 import { Button, Switch, errorText, text, type Theme } from "./kit";
-import { reviewersMissing } from "../shared/pr-workflow";
+import { maintainersLine, reviewersMissing, whoMerges } from "../shared/pr-workflow";
 import { resolveReviewers, withoutAuthor, type ReviewerEntry } from "../shared/reviewers";
 import { ReviewerPicker, reviewerSettingsKey, useReviewerSettings, willAsk } from "./reviewers";
 import { runAction } from "./toasts";
@@ -72,6 +72,11 @@ export function PrControls({ pr, workspace, theme, compact, browserReady: compan
   const loaded = !!reviewerSettings.data;
   useEffect(() => { if (intent === "reviewers" && loaded && missingReviewers && !pr.snapshot?.draft && !reviewers.length) setPicking(true); }, [intent, loaded]);
   if (pr.snapshot?.state !== "OPEN") return null;
+  // Only the repository's maintainers can merge it: no Merge, no auto-merge switch, one line saying who it waits on.
+  if (whoMerges(pr) === "maintainers") return <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+    <Icon name="GitMerge" size={14} color={c.foregroundMuted} />
+    <Text style={[t.meta, { flex: 1 }]}>{maintainersLine(pr.repo)}</Text>
+  </View>;
   const mergeOne = mergeControl(pr.key, { theme, compact, kind: "primary", disabled, fallback: () => begin("merge") });
   const scopeLine = canMerge ? mergeScope(workspace, pr.key)?.detail ?? null : null;
   const waitingFor = mergeBlockers(pr).filter(b => !b.startsWith("Graphite ")).map(lowerFirst);

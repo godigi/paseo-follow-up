@@ -12,6 +12,8 @@ import { isLight, readable, solidFor, tint, withAlpha } from "./theme";
 import { liveBriefKey, overviewKey, workspaceKey } from "./keys";
 import { hasToastHost, pushToast, runAction } from "./toast-store";
 import type { InboxStore } from "./inbox-store";
+import { confirmRemoval, dropRemoval, hideNow, restoreNow } from "./pending-removals";
+import { ISSUES, type Restore } from "../shared/optimistic-removals";
 
 /**
  * Dismiss, the same on every Needs-you item (dismissing-anything-in-needs-you-sends-the-agent-nothing): a small muted x
@@ -60,8 +62,11 @@ const targetKey = (t: DismissTarget) => "agentId" in t ? `agent:${t.agentId}` : 
 let inbox: InboxStore | null = null;
 export function bindDismissInbox(store: InboxStore | null): void { inbox = store; }
 
-/** Dismiss one item, with Undo in the toast. `onDismissed` runs at once, before the request: the card moves on. */
-export function useDismiss(after?: () => void): (target: DismissTarget, options?: { onDismissed?: () => void }) => void {
+/**
+ * Dismiss one item, with Undo in the toast. `onDismissed` runs at once, before the request: the card moves on.
+ * `restore` is what Undo needs to draw the item again where the client's copy no longer has it (a "Nobody's on it" row).
+ */
+export function useDismiss(after?: () => void): (target: DismissTarget, options?: { onDismissed?: () => void; restore?: Restore }) => void {
   const rpc = useRpc(dismissRpc);
   const toast = useToast();
   const cache = useQueryClient();
@@ -72,17 +77,27 @@ export function useDismiss(after?: () => void): (target: DismissTarget, options?
     after?.();
   };
   const call = (t: DismissTarget, undo: boolean) => "agentId" in t && inbox ? inbox.dismiss(t.agentId, undo) : rpc({ ...t, ...(undo ? { undo: true } : {}) });
-  const undo = (t: DismissTarget, name: string) => void runAction({ label: `Undo remove ${name}`, toast, run: () => call(t, true), onSuccess: () => refresh(t),
+  // every-remove-is-instant: a workspace's item and a "Nobody's on it" row read dismissed on the click, everywhere
+  // (client/pending-removals.ts), before the request; a refusal brings it back with the reason. Undo is the same in
+  // reverse: back on the click, gone again with a note if refused. An agent's ask is the inbox store's own patch.
+  const at = (t: DismissTarget): [string, string] | null => "workspaceId" in t ? [t.workspaceId, t.key] : "issue" in t ? [ISSUES, t.issue] : null;
+  const hide = (t: DismissTarget) => { const a = at(t); if (a) hideNow(...a); };
+  const settled = (t: DismissTarget) => { const a = at(t); if (a) confirmRemoval(...a); };
+  const back = (t: DismissTarget) => { const a = at(t); if (a) dropRemoval(...a); };
+  const undo = (t: DismissTarget, name: string, restore: Restore) => void runAction({ label: `Undo remove ${name}`, toast,
+    run: () => { const a = at(t); if (a) restoreNow(...a, restore); return call(t, true); },
+    onSuccess: () => { settled(t); refresh(t); }, onError: () => back(t),
     success: () => `${name.charAt(0).toUpperCase()}${name.slice(1)} is back in Needs you`, failure: `Couldn't bring back ${name}` }, `dismiss:${targetKey(t)}`);
   return (t, options = {}) => {
     options.onDismissed?.();
-    void runAction({ label: "Remove", toast, run: () => call(t, false), onSuccess: () => refresh(t), failure: "Couldn't remove it",
+    void runAction({ label: "Remove", toast, run: () => { hide(t); return call(t, false); }, onSuccess: () => { settled(t); refresh(t); }, failure: "Couldn't remove it",
+      onError: () => back(t),
       // Already gone (merged, answered, sent elsewhere): nothing to say, the surface shows what happened.
-      reconcile: () => refresh(t),
+      reconcile: () => { settled(t); refresh(t); },
       success: r => {
         const message = removedMessage(r.name, "owner" in r ? r.owner : undefined);
         if (!hasToastHost()) return message;
-        pushToast("success", message, [{ label: "Undo", onPress: () => undo(t, r.name) }], { durationMs: DISMISS_UNDO_MS, keep: true });
+        pushToast("success", message, [{ label: "Undo", onPress: () => undo(t, r.name, options.restore ?? {}) }], { durationMs: DISMISS_UNDO_MS, keep: true });
         return null;
       } }, `dismiss:${targetKey(t)}`);
   };

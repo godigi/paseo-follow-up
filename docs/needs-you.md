@@ -18,11 +18,13 @@
   `facts_live` event withdraws the rest, with Follow-up's own PR card of that kind (`briefStep` `fact_ended`). An agent
   with a PR Follow-up couldn't read keeps everything (unknown is not off). One predicate, `asksForReviewers`
   (`shared/attention.ts`), decides "Add reviewers" for both the flag and the Needs-you item: an open, non-draft PR with
-  no reviewers, in a repository someone is set up to review, that the agent doesn't merge itself. Invariants
-  `outside-fact-is-live` (`factFlagViolations`) and `agent-merges-asks-nothing`.
+  no reviewers, in a repository someone is set up to review, that the developer merges (`developerMerges`: not the
+  agent, and not the repository's maintainers). Invariants `outside-fact-is-live` (`factFlagViolations`),
+  `agent-merges-asks-nothing` and `a-pr-you-cant-merge-never-asks-you`.
 - **In-flight work reads as waiting.** A PR registered with `agentMerges`, or any PR in a No review repository
   (`agentMerges(pr)`, [review mode](prs.md#review-mode)), is the agent's own merge, so it asks the developer for
-  neither reviewers nor a merge. A working or waiting task puts the workspace in Waiting (never Quiet),
+  neither reviewers nor a merge. A PR in a repository where the developer's GitHub access is below write waits on that
+  repository's maintainers ([who merges](prs.md#who-merges)): no merge or reviewers ask, and its merge is quiet. A working or waiting task puts the workspace in Waiting (never Quiet),
   and a waiting task is the agent's declared wait: its live line is the task's title, with the waiting icon. Invariant
   `in-flight-reads-waiting`; `tests/in-flight-status.test.ts` enumerates every in-flight signal.
 - **Background work is running (Paseo 0.16).** An agent that started a shell or task and ended its turn reports
@@ -542,8 +544,12 @@ Tests: `tests/inbox.test.ts`, `tests/brief.test.ts`, `tests/decision-card.test.t
 
 Every Needs-you item has one Dismiss: a small muted x in its card's top-right corner, beside its age
 (`client/dismiss.tsx`, invariant `dismissing-anything-in-needs-you-sends-the-agent-nothing`). It means "this no longer
-needs me": the item leaves Needs you and every count at once, and no agent is sent anything (no message, no turn, no
-tokens). The toast says "Removed <what>. The agent wasn't messaged." with Undo for 6 s. On a phone the x is always
+needs me": the item leaves Needs you and every count at once (on the click, before the request: `every-remove-is-instant`,
+invariant 202; the item reads dismissed through `withPendingRemovals` until the server's copy shows it, and a refusal
+brings it back with the reason), and no agent is sent anything (no message, no turn, no
+tokens). The toast says "Removed <what>. The agent wasn't messaged." with Undo for 6 s; Undo puts the item back on the
+click the same way, and a refused Undo removes it again with the reason. Home's "Nobody's on it" rows (no workspace)
+leave and come back on the click too, through the home store's queue (`withPendingIssues`). On a phone the x is always
 there, muted, with a 44 px hit area (a real box: react-native-web ignores hitSlop); on desktop it shows while the pointer is over the card or focus is
 inside it (`RevealScope`), and always on the selected card (Catch up's card, Home's detail pane: `DismissReveal`).
 It takes two clicks in place (`dismiss-takes-two-clicks-in-place`, `armed-dismiss-shows-remove-and-keep`): the first

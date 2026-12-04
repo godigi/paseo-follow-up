@@ -3,6 +3,7 @@ import { GithubOffError } from "../shared/github-setup";
 import { randomUUID } from "node:crypto";
 import { downstack, isGithubFlow, prRefs, mergeBlockers, prActionBlocks, type ActionPlan, type BrowserPr, type MergeStage, type PrActionKind } from "../shared/pr-actions";
 import type { MergeMethod } from "../shared/pr-workflow";
+import { maintainersLine, whoMerges } from "../shared/pr-workflow";
 import type { Workspace, Pr } from "../shared/model";
 import { findWorkspace } from "./engine";
 import { Store } from "./store";
@@ -91,6 +92,8 @@ export class PrActions {
     if (w.prActions.some(a => prActionBlocks(a, prs.map(p => p.key)))) blockers.push("Check the previous PR action before sending another.");
     if (kind === "merge" && w.prActions.some(a => a.kind === "merge" && a.state === "submitted" && prs.some(p => a.heads[p.key] === p.snapshot?.head) && this.now() - Date.parse(a.createdAt) < 30_000)) blockers.push(`A merge was just submitted for this revision. Wait for ${via(prs)}'s result.`);
     const rows = prs.map(p => ({ key: p.key, repo: p.repo, number: p.number, title: p.snapshot?.title ?? p.stack, head: p.snapshot?.head ?? "", parent: p.parent, base: p.snapshot?.base ?? "", trunk: p.snapshot?.trunk ?? "", blockers: kind === "merge" ? mergeBlockers(p) : p.error || !p.snapshot?.complete || p.snapshot.state !== "OPEN" ? ["Refresh an open PR"] : kind === "enable_mwr" && p.snapshot.draft ? ["Draft"] : [] }));
+    // A PR the developer's GitHub access can't merge refuses up front, in the words its sheet uses (a-pr-you-cant-merge-never-asks-you).
+    for (const [i, p] of prs.entries()) if (whoMerges(p) === "maintainers") rows[i].blockers.push(maintainersLine(p.repo));
     if (kind === "merge") {
       for (let i = 0; i < prs.length; i++) {
         const s = prs[i].snapshot;

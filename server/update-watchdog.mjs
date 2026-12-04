@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import { homedir } from "node:os";
-import { daemonSocketFactory } from "../shared/daemon-url.mjs";
+import { daemonSocketFactory, socketBesideClient } from "./daemon-url.mjs";
 
 /** How long after an update a new version must run cleanly before it counts as good (shared/update-policy.ts too). */
 export const PROBATION_MS = 10 * 60_000;
@@ -41,7 +41,8 @@ export function probation({ now, appliedAt, to, plugin, heartbeat, probationMs =
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 // The `ws` package beside Paseo's client, so a socket listener is reached too (daemon-clients-reach-every-listener).
 function socketOptions(clientEntry) {
-  try { const ws = createRequire(clientEntry)("ws"); return { webSocketFactory: daemonSocketFactory(ws.WebSocket ?? ws, homedir()) }; } catch { return {}; }
+  const ws = socketBesideClient(clientEntry);
+  return ws ? { webSocketFactory: daemonSocketFactory(ws, homedir()) } : {};
 }
 const clip = (text, n = 300) => String(text ?? "").replace(/\s+/g, " ").trim().slice(0, n);
 

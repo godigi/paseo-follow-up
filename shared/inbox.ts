@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { briefAsks, briefSchema, BRIEF_KINDS, BRIEF_SOURCES, BRIEF_STATES, reviewersBriefPr, reviewersBriefWithdrawn } from "./brief";
 export { reviewersBriefPr, reviewersBriefWithdrawn };
-import { agentMerges, agentMergesKey } from "./pr-workflow";
+import { agentMergesKey, developerMerges } from "./pr-workflow";
 
 /**
  * The "Needs you" inbox: one flag per root agent that only the developer clears, by signing it off or
@@ -135,7 +135,7 @@ export type InboxEvent =
   /** An open, non-draft PR with nobody asked to review it: the developer's job (it never waits on open threads). */
   | { type: "reviewers"; dedupeKey: string; detail: string; prKey: string; url: string | null; names: string[] }
   /** A registered PR left OPEN. `merged`: it merged (else it closed unmerged). `quiet`: the agent merged it itself
-   * (register_pr agentMerges), so it wakes a "until this PR merges" snooze but flags nobody. Older events: neither. */
+   * (register_pr agentMerges) or its repository's maintainers did, so it wakes a "until this PR merges" snooze but flags nobody. Older events: neither. */
   | { type: "pr_closed"; dedupeKey: string; detail: string; prKey: string; merged?: boolean; quiet?: boolean; title?: string }
   /** The outside facts (FACT_REASONS) that still hold for this agent's PRs: a flag whose fact ended is withdrawn. */
   | { type: "facts_live"; live: Reason[] }
@@ -678,13 +678,14 @@ export function rowTitle(row: Pick<InboxRow, "title" | "workspaceTitle" | "multi
 /**
  * The inbox event for a registered PR that left OPEN, or null while it is open (or unread). One place for the rule, so
  * the worker (server/inbox.ts followUpEvents) and the status invariants agree: a merge is `merged`, and a merge the
- * agent made itself (register_pr agentMerges, or any merge in a No review repository: `agentMerges`) is `quiet`.
+ * agent made itself (register_pr agentMerges, or any merge in a No review repository: `agentMerges`) or the repository's
+ * maintainers made (the developer can't merge there: `whoMerges`) is `quiet`.
  */
-export function prEndEvent(pr: { key: string; repo: string; number: number; agentMerges?: boolean; snapshot: { state: string; complete: boolean; title?: string } | null }): Extract<InboxEvent, { type: "pr_closed" }> | null {
+export function prEndEvent(pr: { key: string; repo: string; number: number; agentMerges?: boolean; snapshot: { state: string; complete: boolean; title?: string; maintainersMerge?: boolean } | null }): Extract<InboxEvent, { type: "pr_closed" }> | null {
   const s = pr.snapshot;
   if (!s?.complete || (s.state !== "MERGED" && s.state !== "CLOSED")) return null;
   const merged = s.state === "MERGED";
-  return { type: "pr_closed", dedupeKey: `${pr.key}:${s.state}`, detail: `#${pr.number} ${merged ? "merged" : "closed"}`, prKey: pr.key, merged, ...(s.title ? { title: s.title } : {}), ...(merged && agentMerges(pr) ? { quiet: true } : {}) };
+  return { type: "pr_closed", dedupeKey: `${pr.key}:${s.state}`, detail: `#${pr.number} ${merged ? "merged" : "closed"}`, prKey: pr.key, merged, ...(s.title ? { title: s.title } : {}), ...(merged && !developerMerges(pr) ? { quiet: true } : {}) };
 }
 
 /**

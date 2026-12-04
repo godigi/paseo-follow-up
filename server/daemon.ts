@@ -1,6 +1,6 @@
 import type { OutsideRuns } from "./outside-runs";
 import type { OutsideRun } from "../shared/outside-run";
-import { daemonFailure, daemonSocketFactory, daemonUrl } from "../shared/daemon-url.mjs";
+import { daemonFailure, daemonSocketFactory, daemonUrl, socketBesideClient } from "./daemon-url.mjs";
 import { imageSupport, imagesLeftOff } from "./image-support";
 import { taskAgentStates } from "../shared/task-status";
 import { settleWithin, type Deadline } from "./teardown";
@@ -205,7 +205,7 @@ export function sharedDaemon(open: () => Promise<Daemon> = openDaemon, o: { maxM
  * that client (daemon-clients-reach-every-listener). Null when this Paseo has none, and the client keeps its default.
  */
 export function socketModule(entry: string = clientEntry()): (new (...args: any[]) => unknown) | null {
-  try { const ws = createRequire(entry)("ws"); return ws.WebSocket ?? ws; } catch { return null; }
+  return socketBesideClient(entry);
 }
 /** DaemonClient's options for the worker: daemonOptions plus the WebSocket that reaches every listener. */
 export async function workerClientOptions(ws = socketModule()): Promise<Record<string, unknown>> {

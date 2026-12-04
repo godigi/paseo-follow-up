@@ -68,6 +68,7 @@ export function createInboxStore(client: PluginClientContext) {
       data = next; offlineSince = null; failures = 0; shown = null;
       // The worker's copy has moved on from a brief answered here (answered, or a newer one): nothing left to hold.
       if (answering.size) answering = new Map([...answering].filter(([id, at]) => next.rows.some(r => r.agentId === id && r.brief?.state === "open" && r.brief.at === at)));
+      if (restoring.size) restoring = new Map([...restoring].filter(([id, h]) => next.rows.some(r => r.agentId === id && r.signedOffAt === h.signedOffAt)));
       setHandedBackPrs(next.handedBack ?? []);
       // Rows signed off while offline stay hidden until the replay lands.
       emit();
@@ -104,7 +105,7 @@ export function createInboxStore(client: PluginClientContext) {
    * The rows every surface draws: the daemon's, minus add-reviewers asks for PRs the agent merges itself
    * (shared/inbox.ts withoutWithdrawnAsks). Cached per answer and per review-mode change, so selectors stay stable.
    */
-  const view = () => shown ??= { rows: (data?.rows ?? []).map(r => answeredHere(settled(withoutWithdrawnAsks(r)))), overseer: data?.overseer ? withoutWithdrawnAsks(data.overseer) : null };
+  const view = () => shown ??= { rows: (data?.rows ?? []).map(r => restoredHere(answeredHere(settled(withoutWithdrawnAsks(r))))), overseer: data?.overseer ? withoutWithdrawnAsks(data.overseer) : null };
   /** answering-is-optimistic: a row whose questions the developer answered reads as the server will make it (settleWith). */
   let workspaceOf: ((id: string) => { questions: readonly Pick<Question, "id" | "answer" | "closed">[] } | undefined) | null = null;
   const settled = (r: InboxRow): InboxRow => workspaceOf && r.workspaceId ? withSettledBrief(r, workspaceOf(r.workspaceId)) : r;
@@ -115,6 +116,20 @@ export function createInboxStore(client: PluginClientContext) {
   let answering = new Map<string, string | undefined>();
   // The answer goes out as the developer's message, which clears the flag (shared/inbox.ts, rule #11).
   const answeredHere = (r: InboxRow): InboxRow => r.brief?.state === "open" && answering.has(r.agentId) && answering.get(r.agentId) === r.brief.at ? { ...r, needs: null, snooze: null, brief: { ...r.brief, state: "answered" } } : r;
+  /**
+   * every-remove-is-instant: an agent's ask dismissed here keeps the row as it was (`dismissedFrom`), so its Undo puts it
+   * back on the click. The restore holds while the worker's copy still shows the dismissal it undoes (same
+   * `signedOffAt`), so a push sent before the Undo never takes it away; a refusal lets go.
+   */
+  const dismissedFrom = new Map<string, InboxRow>();
+  let restoring = new Map<string, { from: InboxRow; signedOffAt: string | null | undefined }>();
+  const restoredHere = (r: InboxRow): InboxRow => {
+    const h = restoring.get(r.agentId);
+    if (!h || r.signedOffAt !== h.signedOffAt) return r;
+    // The dismissal's own marks go (server/inbox.ts undo); a brief that moved on since stays the worker's.
+    const brief = r.brief && h.from.brief && r.brief.at === h.from.brief.at ? h.from.brief : r.brief;
+    return { ...r, needs: h.from.needs, snooze: h.from.snooze, signedOffAt: h.from.signedOffAt, undoable: h.from.undoable, muteTurn: h.from.muteTurn, brief };
+  };
   const patch = (agentIds: string[], change: (row: InboxRow) => InboxRow) => {
     if (!data) return;
     data = { ...data, rows: data.rows.map(r => agentIds.includes(r.agentId) ? change(r) : r) }; shown = null;
@@ -162,8 +177,16 @@ export function createInboxStore(client: PluginClientContext) {
      * the agent is sent nothing. The caller's toast carries Undo (`undo: true`), so no Undo bar here.
      */
     async dismiss(agentId: string, undo = false) {
-      if (!undo) { patch([agentId], r => ({ ...r, needs: null, snooze: null, signedOffAt: new Date().toISOString(), undoable: true })); emit(); }
-      try { return await client.rpc(dismissRpc, { agentId, ...(undo ? { undo: true } : {}) }); }
+      const row = data?.rows.find(r => r.agentId === agentId);
+      if (!undo) {
+        if (row) dismissedFrom.set(agentId, row);
+        patch([agentId], r => ({ ...r, needs: null, snooze: null, signedOffAt: new Date().toISOString(), undoable: true })); emit();
+      } else {
+        const from = dismissedFrom.get(agentId);
+        if (from && row) { restoring = new Map(restoring).set(agentId, { from, signedOffAt: row.signedOffAt }); shown = null; emit(); }
+      }
+      try { const out = await client.rpc(dismissRpc, { agentId, ...(undo ? { undo: true } : {}) }); if (undo) dismissedFrom.delete(agentId); return out; }
+      catch (error) { if (undo && restoring.has(agentId)) { restoring = new Map(restoring); restoring.delete(agentId); shown = null; emit(); } throw error; }
       finally { refresh(); }
     },
 

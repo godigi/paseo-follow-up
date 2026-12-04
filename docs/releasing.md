@@ -48,6 +48,10 @@ stop.
      and `paseo-plugin.json` are what Paseo's plugin listing shows. Do they name this section's headline features?
      `tests/plugin-page.test.ts` (invariant 122) catches length, version labels and a second description, not a
      missing feature.
+   - **Reread the README** for a stable or an rc: does `README.md` cover what this release lets people do, with
+     images that still show the current UI? Fold a new capability into the section it belongs to, in the README's
+     own words. It stays a general front page, never release notes: no version numbers, no "new", no changelog
+     lists, and it cuts what is stale. The README ships in the npm package, so fix it in a PR before the tag.
    - `check:notes` also fails when a stable version or an rc has no section for the version it carries. Never edit a released
      section, except to fix wording.
 3. In the same commit, bump the version in `package.json` and `package-lock.json` together, commit

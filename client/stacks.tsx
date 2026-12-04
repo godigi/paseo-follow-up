@@ -8,7 +8,7 @@ import type { Pr, Workspace } from "../shared/model";
 import { compactPrStatus, githubWaitLine, orderedStacks, settledForDisplay } from "../shared/presentation";
 import { githubOffLine } from "../shared/github-setup";
 import { doneFoldWords, mergeQueued, prCountText, prTone, quietFold, stackOrder, type StackItem } from "../shared/attention";
-import { reviewersMissing } from "../shared/pr-workflow";
+import { MAINTAINERS_FRAGMENT, reviewersMissing, whoMerges } from "../shared/pr-workflow";
 import { isGithubFlow } from "../shared/pr-actions";
 import { Card, FoldRow, text, type Theme } from "./kit";
 import { Spinner } from "./motion";
@@ -50,6 +50,7 @@ export function PrRow({ pr, theme, first, last, workspaceRepo, onOpen, compact, 
   const line = c.border;
   const extras = [
     s?.state === "OPEN" && reviewersMissing(pr) ? "No reviewers" : null,
+    s?.state === "OPEN" && whoMerges(pr) === "maintainers" ? MAINTAINERS_FRAGMENT : null,
     s?.state === "OPEN" && s.mergeWhenReady === "on" && !mergeQueued(pr) ? isGithubFlow(s) ? "Auto-merge" : "Merge when ready" : null,
   ].filter(Boolean) as string[];
   const titleText = s?.title ?? `${pr.repo} pull request`;

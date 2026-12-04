@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFile, writeFile, mkdir, rename, stat } from "node:fs/promises";
+import { readFile, writeFile, mkdir, rename, stat, appendFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -156,14 +156,16 @@ function waitExtras() {
  * changed here. A root agent is one launched with FOLLOW_UP_BRIEF (a tracked main, or a root agent outside any tracked
  * workspace); a turn whose start the hook never saw (no UserPromptSubmit) is not nudged.
  */
-export function stopDecision({ workspace, contributor, root, brief, agentId, turn, synced, called, due, receipt, now, askedRun = false, bookkeeping = false }) {
+export function stopDecision({ workspace, contributor, root, brief, agentId, turn, synced, called, settled = null, due, receipt, now, askedRun = false, bookkeeping = false }) {
   const startedAt = turn?.startedAt ?? 0;
   return turnEndDecision({
     trigger: "hook", role: workspace ? (contributor ? "contributor" : "main") : null, root: root && !!startedAt && !turn?.stopped,
     nudgeOn: brief?.enable_inbox === true && brief?.enable_brief_nudge === true && !(Array.isArray(brief.pending) && brief.pending.includes(agentId)),
     changed: true, synced: !!(turn && workspace && synced?.workspaceId === workspace.id && synced.at >= Math.max(startedAt, turn.dirtyAt ?? 0)),
     // An open outside ask from this agent counts as asked on every turn (one-decision-one-card), read from the file.
-    needsYouCalled: !!(called && called.at >= startedAt), askedElsewhere: !!(turn?.askedAt && turn.askedAt >= startedAt) || askedRun, bookkeeping,
+    // Invariant 203: a turn that settled its batch (acknowledge_batch completed or blocked) already told the developer
+    // what happened, so it draws no needs_you nudge either: no forced continuation after a repair that reported back.
+    needsYouCalled: !!(called && called.at >= startedAt) || !!(settled && settled.at >= startedAt), askedElsewhere: !!(turn?.askedAt && turn.askedAt >= startedAt) || askedRun, bookkeeping,
     due, receipt, now,
   });
 }
@@ -333,6 +335,7 @@ async function main() {
   if (event.stop_hook_active || turn?.stopped || event.background_tasks?.length) return;
   const synced = await json(join(directory, "hook-state", `sync-${agentId}.json`)).catch(() => null);
   const called = await json(join(directory, "hook-state", `needs-you-${agentId}.json`)).catch(() => null);
+  const settled = await json(join(directory, "hook-state", `settled-${agentId}.json`)).catch(() => null);
   // due-by-fact: the receipt is the workspace's, so the main agent and the task's worker share the cap.
   const receiptPath = workspace && /^[\w-]+$/.test(workspace.id) ? join(directory, "hook-state", `task-nudges-${workspace.id}.json`) : null;
   // The outside run: this agent's open ask counts as asked; a turn that moved only the run's file is bookkeeping.
@@ -345,14 +348,18 @@ async function main() {
       bookkeeping = bookkeepingTurn(turn.print, { run: after, tree: await treePrint(event.cwd) }, !!(turn.followAt && turn.followAt >= (turn.startedAt ?? 0)));
     }
   }
-  const decision = stopDecision({ workspace, contributor, root: !!provider, brief, agentId, turn, synced, called, due: receiptPath ? due : [], receipt: receiptPath && due.length ? await json(receiptPath).catch(() => ({})) : {}, now: Date.now(), askedRun, bookkeeping });
+  const decision = stopDecision({ workspace, contributor, root: !!provider, brief, agentId, turn, synced, called, settled, due: receiptPath ? due : [], receipt: receiptPath && due.length ? await json(receiptPath).catch(() => ({})) : {}, now: Date.now(), askedRun, bookkeeping });
   if (!decision.any) return;
   if (decision.receipt) await save(receiptPath, decision.receipt).catch(() => undefined);
   await save(path, { ...turn, startedAt: turn?.startedAt ?? Date.now(), stopped: true, ...(decision.nudge ? { nudgedAt: Date.now() } : {}) });
   // The reply this Stop interrupts is the agent's real answer; what it says after the bookkeeping continuation answers
   // Follow-up. The inbox reports this one as the Finished reason (server/inbox-classifier.ts finishedReply).
   if (typeof event.last_assistant_message === "string" && event.last_assistant_message.trim()) await save(join(directory, "hook-state", `bookkeeping-${agentId}.json`), { at: Date.now(), reply: event.last_assistant_message.slice(0, 4000) }).catch(() => undefined);
-  const reasons = [detached ? detachedNotice : null, decision.due.length ? dueBlock(decision.due, native) : null, decision.sync ? (inPrompt.has("workspace") ? `${stopReason} ${syncBookkeeping} ${say(syncCall)}` : `${stopReason} ${syncBookkeeping}\n\n` + context()) : null, decision.nudge ? say(nudgeReason) : null].filter(Boolean);
+  const reasons = [detached ? detachedNotice : null, decision.due.length ? dueBlock(decision.due, native) : null, decision.sync ? `${stopReason} ${syncBookkeeping} ${say(syncCall)}` : null, decision.nudge ? say(nudgeReason) : null].filter(Boolean);
+  // Invariant 203: this continuation is a model call Follow-up causes in the agent's turn (the developer's own turns too),
+  // so it is one row of the usage record. Its tokens are inside the agent's turn; the row counts it and sizes the ask.
+  const usageRow = { v: 1, at: new Date().toISOString(), kind: "agent-turn", name: "stop-hook", trigger: "background", provider: "claude", model: "", workspaceId: workspace?.id ?? null, ok: true, reason: null, inputTokens: null, cachedInputTokens: null, outputTokens: null, costUsd: null, durationMs: 0, promptChars: reasons.join("\n\n").length };
+  await appendFile(join(directory, "usage.jsonl"), JSON.stringify(usageRow) + "\n").catch(() => undefined);
   process.stdout.write(JSON.stringify({ decision: "block", reason: reasons.join("\n\n") }) + "\n");
 }
 // Tests import shouldNudge without running the hook; the worker imports workspaceInstructions the same way.

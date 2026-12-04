@@ -82,10 +82,10 @@ Paseo app (web, desktop, phone)          Paseo daemon (host)                    
 | --- | --- | --- |
 | Worker entry, RPC wiring, session attach, teardown | `index.server.ts`, `shared/contracts.ts`, `server/feeds.ts`, `server/rpc-timing.ts`, `server/teardown.ts`, `server/daemon.ts`, `server/shared-file.ts`, `server/directory.ts`, `server/request-trace.ts`, `server/store.ts`, `server/cow.ts`, `server/json-file-store.ts`, `server/write-behind.ts`, `server/list-cache.ts`, `shared/list.ts`, `server/etag.ts` | [architecture](docs/architecture.md) |
 | Discovery, ownership, main agent | `server/discovery.ts`, `server/turn-events.ts`, `server/workspace-agent.ts`, `server/background-agents.ts`, `server/submissions.ts`, `server/pr-owner.ts`, `server/exclusions.ts`, `server/history-cache.ts`, `server/recovery-handoff.ts`, `server/recovery-config.ts`, `shared/settings.ts`, `shared/reopen.ts` | [workspaces](docs/workspaces.md) |
-| Batches, repairs, tasks, questions, spec, Done, status invariants | `server/engine.ts`, `shared/status.ts`, `shared/send-decision.ts`, `shared/task-rows.ts`, `shared/send-words.ts`, `shared/task-status.ts`, `shared/status-invariants.ts`, `server/status-check.ts`, `server/tasks.ts`, `server/obligations.ts`, `server/batch-archive.ts`, `server/questions.ts`, `server/spec.ts`, `server/delivery.ts`, `server/message-queue.ts`, `shared/queue.ts`, `server/session-guard.ts`, `shared/follow-up.ts`, `shared/model.ts`, `shared/questions.ts`, `shared/put-in-chat.ts`, `shared/spec.ts`, `shared/task-trigger.ts`, `server/scheduled-tasks.ts`, `shared/task-due.ts`, `shared/task-view.ts`, `shared/task-dup.ts`, `shared/communication.ts`, `shared/activity.ts` | [workspaces](docs/workspaces.md) |
+| Batches, repairs, tasks, questions, spec, Done, status invariants | `server/engine.ts`, `shared/status.ts`, `shared/send-decision.ts`, `shared/task-rows.ts`, `shared/send-words.ts`, `shared/task-status.ts`, `shared/status-invariants.ts`, `shared/spin.ts`, `server/status-check.ts`, `server/tasks.ts`, `server/obligations.ts`, `server/batch-archive.ts`, `server/questions.ts`, `server/spec.ts`, `server/delivery.ts`, `server/message-queue.ts`, `shared/queue.ts`, `server/session-guard.ts`, `shared/follow-up.ts`, `shared/model.ts`, `shared/questions.ts`, `shared/put-in-chat.ts`, `shared/spec.ts`, `shared/task-trigger.ts`, `server/scheduled-tasks.ts`, `shared/task-due.ts`, `shared/task-view.ts`, `shared/task-dup.ts`, `shared/communication.ts`, `shared/activity.ts` | [workspaces](docs/workspaces.md) |
 | What each agent is working on now (the agent line on the panel and Home rows; sync_workspace `milestone`, `workspace_now`); what a PR's checks are doing (`checksState`) | `shared/now.ts`, `shared/pr-status.ts`, `client/now-lines.tsx` | [workspaces](docs/workspaces.md#what-each-agent-is-working-on) |
 | Agent peek: an agent's current turn on hover (panel lines, Home rows) or a phone sheet; `TurnView` rows, "timeline already on screen" | `shared/turn.ts`, `shared/peek.ts`, `client/turn-view.tsx`, `client/on-screen.tsx`, `server/transcript.ts` | [client](docs/client.md#agent-peek) |
-| Needs-you inbox, brief, Home | `server/inbox.ts`, `server/brief-timeline.ts`, `server/inbox-classifier.ts`, `shared/message-sender.ts`, `server/inbox-directory.ts`, `server/turn-timeline.ts`, `shared/inbox.ts`, `shared/brief.ts`, `shared/headline.ts`, `shared/optimistic-answers.ts`, `shared/home.ts`, `shared/home-arrange.ts`, `shared/sending.ts`, `shared/needs-block.ts`, `shared/search.ts`, `shared/sort.ts`, `shared/attention.ts`, `server/dismiss.ts`, `client/dismiss.tsx`, `shared/catch-up.ts`, `client/catch-up.tsx`, `client/more-context.tsx`, `client/question-context.tsx`, `shared/dictation.ts`, `client/dictation.tsx`, `server/context-requests.ts`, `shared/your-questions.ts`, `client/chat-seen.tsx` | [needs-you](docs/needs-you.md) |
+| Needs-you inbox, brief, Home | `server/inbox.ts`, `server/brief-timeline.ts`, `server/inbox-classifier.ts`, `shared/message-sender.ts`, `server/inbox-directory.ts`, `server/turn-timeline.ts`, `shared/inbox.ts`, `shared/brief.ts`, `shared/headline.ts`, `shared/optimistic-answers.ts`, `shared/optimistic-removals.ts`, `client/pending-removals.ts`, `shared/home.ts`, `shared/home-arrange.ts`, `shared/sending.ts`, `shared/needs-block.ts`, `shared/search.ts`, `shared/sort.ts`, `shared/attention.ts`, `server/dismiss.ts`, `client/dismiss.tsx`, `shared/catch-up.ts`, `client/catch-up.tsx`, `client/more-context.tsx`, `client/question-context.tsx`, `shared/question-draft.ts`, `client/question-draft.ts`, `shared/dictation.ts`, `client/dictation.tsx`, `server/context-requests.ts`, `shared/your-questions.ts`, `client/chat-seen.tsx` | [needs-you](docs/needs-you.md) |
 | Summary (internal id `about`), Rename title with AI | `server/about.ts`, `server/transcript.ts`, `shared/about.ts`, `server/rename.ts`, `shared/rename.ts` | [ai-roles](docs/ai-roles.md) |
 | Dispatch (New before 2.4): start work from an issue, PR, link or words | `shared/dispatch.ts`, `shared/issue-workspace.ts`, `shared/linear-issues.ts`, `shared/new-view.ts`, `server/dispatch.ts`, `server/linear-issues.ts`, `client/new.tsx`, `client/action-row.tsx`, `client/new-entry.tsx`, `shared/new-name.ts`, `shared/new-settings.ts`, `client/new-settings.tsx` | [dispatch](docs/dispatch.md) |
 | Morning brief: the whole Linear queue (sweep, snapshot, changes since you last read it), the brief's Since block, the queue screen, raised issues in Needs you | `shared/linear-queue.ts`, `server/linear-queue.ts`, `shared/brief-since.ts`, `client/brief-since.tsx` | [morning-brief](docs/morning-brief.md) |
@@ -103,8 +103,9 @@ Paseo app (web, desktop, phone)          Paseo daemon (host)                    
 | Wait for checks (one message when a PR's checks finish; the polling nudge) | `shared/check-watch.ts`, `server/check-watches.ts`, `server/wait-for-checks.ts` | [wait-for-checks](docs/wait-for-checks.md) |
 | Wait for background jobs | `server/wait.ts`, `server/host-features.ts`, `server/wait-jobs.ts`, `server/wait-runner.sh`, `shared/wait.ts` | [wait](docs/wait.md) |
 | Onboarding, release notes and What's new, display settings, trust bypass | `server/onboarding.ts`, `server/release-notes.ts`, `server/trust-bypass.ts`, `shared/onboarding.ts`, `shared/setup-popup.ts`, `shared/changelog.ts`, `shared/version.ts`, `shared/display.ts`, `shared/settings-nav.ts` | [settings](docs/settings.md) |
+| Translations: Follow-up's own Language setting, the one text layer, the translators' export | `shared/i18n.ts`, `client/i18n.tsx`, `scripts/i18n-export.ts`, `locales/` | [translations](docs/translations.md) |
 | Self-update (check, install, watchdog, rollback), 2.0's move from 1.x | `server/plugin-move.ts`, `server/data-move.ts`, `shared/plugin-move.ts`, `shared/legacy.ts`, `server/updater.ts`, `server/update-registry.ts`, `server/update-provenance.ts`, `server/update-watchdog.mjs`, `server/updates.ts`, `shared/updates.ts`, `shared/update-policy.ts`, `client/updates.tsx` | [updates](docs/updates.md) |
-| Resource governor, never waking agents, worker memory, usage meters | `server/governor.ts`, `server/memory.ts`, `server/agent-load.ts`, `server/usage.ts`, `shared/agent-load.ts`, `shared/resources.ts`, `shared/usage.ts` | [resources](docs/resources.md) |
+| Resource governor, never waking agents, worker memory, usage meters; the usage record and Follow-up's own model budget (invariant 203) | `server/governor.ts`, `server/memory.ts`, `server/agent-load.ts`, `server/usage.ts`, `shared/agent-load.ts`, `shared/resources.ts`, `shared/usage.ts`, `shared/usage-record.ts`, `server/usage-record.ts`, `server/turn-usage.ts` | [resources](docs/resources.md) |
 | The workspace view (Home's pane, side panel, tab), its agent card and section hints; the reply box's `/` list | `client/panel.tsx`, `client/card-boundary.tsx`, `client/agent-card.tsx`, `client/hint.tsx`, `client/tab-showing.ts`, `shared/tab-showing.ts`, `shared/workspace-layout.ts`, `client/large.tsx`, `client/slash-commands.tsx`, `client/float-over.ts`, `shared/agent-commands.ts`, `server/agent-commands.ts` | [client](docs/client.md#the-workspace-view) |
 | The Chat section's body (steady height, read-back, Show more) and the reply box's draft (shared with the agent's composer) and growing height | `shared/turn-clamp.ts`, `client/composers.ts`, `client/draft-text.ts`, `client/reply-draft.ts`, `shared/reply-draft.ts`, `client/grow.ts`, `shared/grow.ts` | [client](docs/client.md#chat-section), [client](docs/client.md#the-reply-draft) |
 | UI | `index.client.tsx`, `client/`, `client/kept.ts`, `client/row-badges.tsx`, `shared/row-badges.ts`, `client/host-slot.tsx`, `client/dialog-frame.tsx`, `shared/dialog-fit.ts`, `client/field.tsx`, `shared/placeholder-fit.ts`, `client/keyboard.tsx`, `client/scroll-allowlist.ts`, `client/split.tsx`, `shared/split.ts`, `client/pane-allowlist.ts`, `client/search-key.ts`, `shared/search-key.ts`, `client/search-focus.ts`, `shared/search-focus.ts`, `shared/send-shortcut.ts`, `shared/home-keys.ts`, `client/open-link.ts`, `shared/link-open.ts`, `shared/markdown.ts`, `client/text-image.tsx`, `client/full-window.tsx` | [client](docs/client.md), [images in agent text](docs/client.md#images-in-agent-text) |
@@ -151,7 +152,13 @@ These are product rules. Each has tests, and breaking one is a bug even when the
      readings at the new level, with the probe that shows the old code moved too.
      **Seed dates are ages** (`seed-dates-are-ages`): every date the harness seeds (merged PRs, review comments, due
      dates) is an age from the run's start, never a fixed day, or the measured cold start moves with the calendar.
-     **`REALISTIC_IDLE_BUDGET_MB` idle RSS** (235.4: CI's median 217 plus 4 standard deviations, `scripts/scale-budget.mjs`, checked against `tests/fixtures/ci-idle-rss.txt`),
+     **`REALISTIC_IDLE_BUDGET_MB` idle RSS** (245: CI's median 230 plus `IDLE_SPREAD_SDS` (3) standard deviations, `scripts/scale-budget.mjs`, checked against `tests/fixtures/ci-idle-rss.txt`).
+     **The idle budget follows main** (`idle-budget-follows-main`): CI's `scale-drift` job (every push to main,
+     `scripts/scale-readings.mjs --drift`) fails when the median of main's latest `DRIFT_WINDOW` (15) idle readings
+     sits over `DRIFT_LIMIT_MB` (5) from `CI_IDLE_P50_MB`, either way (`idleDriftVerdict`). Then find what grew, or, for
+     an intended cost, re-derive from readings after the step (`scale-readings.mjs --since <date> --write`).
+     2026-11-25 to 12-01: main stepped 217 → 222 (the seed's Progress runs) → 230 (agent cards), each step under one
+     run's noise, and PRs that changed nothing failed the 235.4 budget by chance (236-238),
      both read with the daemon on the live host's allocator env (`LIVE_MALLOC_ENV`, the `MALLOC_*` lines of Paseo's env
      file), which `test:scale` always sets (`scale-runner-facts`): without it glibc's arena count is a race in the
      cold-start tick, and on 2026-11-23 it moved CI's plain peak 25-35 MB (312-335 vs 299-312 on the same runners), so
@@ -1222,7 +1229,7 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    runs under one PreToolUse hook (`server/job-guard.ts`, passed with `--settings`) that refuses any tool call outside
    the job's grant before it runs, whatever `--allowedTools` or the text say; the default grant is nothing and the
    plan reader's (and Settings' title read) is the Artifact tool's `read` only. A refused call is logged by tool and
-   action name only (`ai-jobs.jsonl` `refused`) and the job still completes on what it read. Codex jobs run in a
+   action name only (`usage.jsonl` `refused`) and the job still completes on what it read. Codex jobs run in a
    read-only sandbox without the shell tool, Pi jobs with `--no-tools` and nothing of the developer's loaded, and
    OpenCode jobs as an agent whose session denies every permission (`lockedConfig`). Compass's extraction runs only on
    those: with Summaries on any other provider it reads nothing at all and says why (compass-text-is-data). Any other
@@ -1440,7 +1447,7 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    Claude, the read-only sandbox on Codex; with Summaries on any other provider Compass reads nothing at all, not even
    the conversation, and Settings and `compass` say why in one line. The prompt fences the messages as data. The text
    read is never written to disk or a log: `compass.json` keeps a note's quote (at most 280 characters) until 7 days
-   after it ends, and a doc's hash and its blocks' hashes, never their text; `ai-jobs.jsonl` keeps no text. A local
+   after it ends, and a doc's hash and its blocks' hashes, never their text; `usage.jsonl` keeps no text. A local
    file's path stays in the source's settings: it is never a place key, a cursor, a log line or an error. Guarded by
    `tests/compass-read.test.ts` and `tests/compass-configs.test.ts`.
 103. **A Compass note ends** (`a-compass-note-ends`). Every note has an end: its date plus `graceDays`, `undatedDays`
@@ -1993,7 +2000,7 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    exactly one of them acts for any agent. One delivery path: on Paseo 0.17 every provider's session text, the workspace
    instructions included, is in its system prompt (the hook adds none of it, and nothing after a compaction or resume);
    a changed workspace text reaches the agent once, in its next Follow-up tool result or the hook's next prompt. Rules
-   that matter only when a field is set live with that field (`update_obligation`'s trigger and communication rules).
+   that matter only when a field is set come in the reply of the call that sets it (invariant 208).
    Each role's injected text, per event, has a budget (`tests/tool-budget.test.ts`). 2026-11-27: the hook's nudge checked `provider === "claude"` and the event
    skipped hook providers, so a Codex root agent was never nudged to call `needs_you`; the texts lived in the hook,
    the bridge and `shared/brief.ts`, kept equal by tests and regex reads. Guarded by `tests/turn-end-decision.test.ts`
@@ -2139,7 +2146,9 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    repository; the publish helper's dist-tags) ([docs/releasing.md](docs/releasing.md#stable-hotfix)).
 
 157. **Daemon addresses have one resolver** (`daemon-url`). The worker and standalone bridge both use
-   `shared/daemon-url.mjs` (`daemonUrl`, inlined into the generated bridge). Match Paseo's main listener rule:
+   `server/daemon-url.mjs` (`daemonUrl`, inlined into the generated bridge), built on the kit's `daemon-endpoint`
+   module vendored in `server/daemon-endpoint/` (never edited here; CI's `vendor --check` compares it with the kit tag its
+   headers name, `vendored-kit-matches-its-tag`). Match Paseo's main listener rule:
    split and trim TCP lists, preserve commas in socket and pipe paths, and let `PASEO_DAEMON_URL` win.
    No other production module reads `daemon.listen` directly. `tests/daemon-url.test.ts` checks both callers,
    address forms and the single-reader rule. Turning on Tailscale must never break Follow-up's connection.
@@ -2434,7 +2443,7 @@ These are product rules. Each has tests, and breaking one is a bug even when the
 
 191. **Daemon clients reach every listener** (`daemon-clients-reach-every-listener`). Every `DaemonClient` Follow-up
    builds (the worker's `openDaemon`, the standalone bridge, the update watchdog's install and move) opens its socket
-   through `daemonSocketFactory` (`shared/daemon-url.mjs`): the `ws` package resolved beside Paseo's own client, given
+   through `daemonSocketFactory` (`server/daemon-url.mjs`): the `ws` package resolved beside Paseo's own client, given
    the path for a socket or pipe, as Paseo's CLI connects. However Paseo listens (host:port, a bare port, IPv6, a
    listener list, a socket or pipe path) reaches the same delivery path; no client is left on DaemonClient's default,
    Node's built-in WebSocket, which refuses `ws+unix://` ("expected a ws: or wss: url"). A connection that fails logs
@@ -2483,6 +2492,122 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    Guarded by `tests/install-scoped-reads.test.ts` (a scan for any other read kept for the session) and
    `scripts/screenshots.mjs --only notes-after-update` (an update under an open web client whose connection drops
    meanwhile; writes `notes-after-update.json`).
+199. **Follow-up's text follows its own language** (`follow-up-text-follows-its-language`). Every converted UI string
+   (phase 1: the moves Sign off, Sign off & next, Later and its times, wherever they render: the pill, Home's pane head
+   and phone dock, Catch up, the row menu, ⌘K; and the Language setting) comes from one layer, `shared/i18n.ts`, in
+   the language Display `language` picks: Same as Paseo (the default) reads the app's language from the SDK, any
+   other choice is Follow-up's alone, so a language Paseo doesn't offer can still ship. A lookup falls back key by key
+   to English and never shows a raw key; resources keep the SDK's `defineTranslations` shape; a word with several
+   meanings has a key per meaning; agent-facing text stays English. Settings shows the Language row only once a second language ships
+   (`languageRowShown`). `set_display` sets it (planned) and accepts only
+   shipped languages; a stored one no longer shipped still parses and reads English. Issue #461 asked for a language
+   Paseo doesn't offer, which the SDK alone could never show. Guarded by `tests/i18n.test.ts` (a test-only locale
+   switches the moves, every key has a translator's note, every locale file has only known keys, the export is
+   current) and `tests/agent-parity.test.ts` ([docs/translations.md](docs/translations.md)).
+202. **Every remove is instant** (`every-remove-is-instant`). Whatever the developer removes (a shown card's ⋯ → Remove,
+   the Needs-you x on any workspace item) is gone on the click, everywhere: the click puts it in
+   `client/pending-removals.ts` before the request, and every surface reads its workspaces through one overlay,
+   `withPendingRemovals` (`shared/optimistic-removals.ts`), applied by the live store and `useWorkspace` beside the
+   answers in flight (invariant 138): a card leaves `shownCards`, an item reads dismissed exactly as `server/dismiss.ts`
+   records it. A reply keeps it hidden until the server's copy shows it gone (`settledRemovals`, at most
+   `CONFIRMED_KEEP_MS`); a refusal drops the entry, so the item is back and the toast says why; one already gone
+   elsewhere (`isMoot`) stays gone with nothing to say. Undo is the toast's, so a card's Remove has no confirm step;
+   the x keeps its two clicks in place (invariant 59), since a stray click on a small glyph is likelier than on a menu
+   item. An agent's ask is the inbox store's own patch (`InboxStore.dismiss`); its Undo puts the row back on the click
+   from the row kept at the dismissal, held while the worker's copy still shows that dismissal (same `signedOffAt`). 2026-12-02, the developer: "when removing
+   custom panels, it takes a couple seconds instead of being instant": both waited for the request and the next push,
+   two round trips over the relay. Amended the same day: Undo and Home's "Nobody's on it" row waited the same way. Undo
+   is the same entry in reverse (`restoreNow`, a `restore` entry): the item is back on the click, a card in the place
+   it stood (the Undo carries its summary and index, so it draws from a copy that no longer lists it); it settles only
+   after the server confirms and its copy shows the item again, so a copy sent before the Undo never takes it away; a
+   refused Undo drops the entry and the toast says why. "Nobody's on it" rows have no workspace: the same entries under
+   `ISSUES`, read through `withPendingIssues` by the home store's `queue()` (the rows, Needs you's count and the brief
+   line), settled by the worker's queue (`settledIssues`). Guarded by `tests/instant-remove.test.ts`, `tests/instant-undo-inbox.test.ts`, `INVARIANTS` and
+   `scripts/screenshots.mjs --only instant-remove` (click to gone, and Undo to back, per surface; writes
+   `instant-remove.json`).
+203. **Follow-up's own model use is bounded and recorded** (`follow-up-model-use-is-bounded`). Every model call
+   Follow-up causes is one row of the usage record, `usage.jsonl` (`shared/usage-record.ts`, `server/usage-record.ts`;
+   `readUsage` for a stats page): its jobs through `AiJobs` (Summaries, AI priority, Compass, Ask, Rename, a job agent),
+   and the turns it starts in an agent (an Auto-send repair, the Overseer, a recovery agent), read from the agent's
+   snapshot at the turn's end (`turnCause`, `server/turn-usage.ts`), and the Stop hook's bookkeeping continuation, which
+   the hook records itself when it blocks (`stop-hook`, in the developer's own turns too; its tokens stay in the turn).
+   That continuation is small and skipped when the turn already settled its batch: a settled `acknowledge_batch` counts
+   as the turn's sync and its `needs_you` (`AgentHooks.acknowledged`, `settled-<agent>.json`), and its ask names the sync call, never the whole workspace context.
+   A turn the developer started or sent is theirs and isn't one. Work nobody clicked (`trigger` background or schedule) is bounded: it stops at the rolling hour's ceiling
+   (`MODEL_CEILING`) and while a Claude account is above its usage ceiling, and waits for the next hour instead of
+   failing (`ceiling`, `usage`; read back from the record, so a restart never resets the hour). **Auto-send acts only on
+   what appears after it is on**: every place that turns it on (following a new workspace, an install, the switch,
+   `set_auto_send`) goes through `turnAutoSendOn` (`shared/settings.ts`), which takes a baseline
+   (`Workspace.autoSendsBaseline`); the first complete PR read records the repair conditions already there, and each PR
+   first read within `AUTO_BASELINE_SETTLE_MS` (30 min; an install finds or registers PRs after it follows) adds its own, and a batch
+   of only those waits for the developer's Send on its Needs-you item (`backlogOnly`, `BASELINE_REASON`,
+   `shared/send-decision.ts`), while a condition that appears later (a new failure, a new fingerprint) goes on its own.
+   Turning it off drops the baseline. Workspaces that had Auto-send on before this keep their behaviour. A backlog is paced:
+   Summaries ahead of time at most `SUMMARIES_PER_HOUR`, Auto-send at most `autoTurnsPerHour(maxAutoSends)` turns
+   (`sendWait` `paced`, `PACED_REASON`) beside invariant 133's turns at once; idle and dormant workspaces get none. A
+   click (`open`, `developer`) or an agent's call is never held, but counts. A new place that starts a model call goes
+   through `AiJobs` or the turn record, or names why it is the developer's own work. 2026-12-02: a user installed
+   Follow-up on a Claude subscription and saw about 40% of a 5-hour window gone within minutes, with no record of why.
+   Guarded by `tests/model-use-bounded.test.ts`, `tests/auto-send-limit.test.ts` and `tests/agent-hooks.test.ts`.
+205. **An answer in progress is never lost** (`an-answer-in-progress-is-never-lost`). What the developer picked and
+   typed on a question before Send (the letter, Something else's words or a pick's note, the open note field, pasted
+   images) survives the question leaving the screen and coming back: the chat item remounting, the workspace view
+   rebuilt, the panel closed and opened, a reload. It is one draft per question, `questionDraftKey(workspace, question)`
+   in `client/question-draft.ts` (memory, then this device's localStorage; images through the image field's own draft,
+   IndexedDB on the web), and every surface that answers a question reads and writes it there, never in component
+   state: `QuestionBody` (the view, Home, the pill, Catch up, phones) and the chat's brief card for a decision that is a
+   tracked question (a brief-only decision keys by the brief, `decisionDraftKey`). So the chat and the view show the same
+   draft. Nothing drafted, the form starts from a failed send's payload, else the recorded answer, and never writes that
+   seed back; Send clears the draft (the pending answer holds the payload from then on, invariant 53). The key carries
+   the workspace (Q numbers repeat across workspaces; a brief-only decision's carries its workspace, else its agent).
+   Where there is no localStorage (Paseo's phone app) the draft lives in memory for the session, and no read or write
+   throws. Storage never grows: a surface that shows the question answered, withdrawn or removed drops its draft, a
+   draft untouched for `DRAFT_MAX_AGE_MS` (14 days) is dropped when read, and at most `DRAFTS_KEPT` stay. 2026-12-02, the
+   developer: "when I'm writing an answer, or choosing one, and the question disappears from chat for some reason and
+   then comes back, or from the view, it doesn't save the answer": `QuestionBody` reset its kept pick and words to the
+   server's copy in a mount effect, its note field was component state, and the chat's card kept its own stores keyed
+   by the brief. Guarded by `tests/answer-draft-kept.test.ts` (the real `QuestionBody` and `BriefCard` under the native
+   stand-in, remounted in turn), `tests/pick-note-ui.test.ts` and `INVARIANTS`.
+
+207. **Spinners turn in step** (`spinners-turn-in-step`). Every spinner on a page shows the same angle at the same
+   moment, wherever it is (Home's rows, the sidebar view, Agent's tasks, any other `Spinner`), and one that mounts
+   later joins the shared phase instead of starting its own turn. On the web each `Spinner` (`client/motion.tsx`)
+   sets its CSS animation's `startTime` to one origin, `spinStart` (`shared/spin.ts`), the document timeline's zero,
+   so its angle depends on the page's clock alone. Native spinners are the platform's own and keep their own phase.
+   Position and layout are unchanged. 2026-12-02, the developer: "the \"working\" icon animation is not lined up …
+   it's lined up, just the animation itself of the icon is at different times for each workspace": react-native-web's
+   `ActivityIndicator` starts its spin when its element mounts, so rows that turned Working at different times spun at
+   different angles. Guarded by `tests/spinner-phase.test.ts`, `INVARIANTS` and `scripts/screenshots.mjs --only
+   spinner-phase` (spinners mounted half a turn apart within 4° of each other, no wobble; writes
+   `spinner-phase-after.json`).
+
+208. **Each rule Follow-up tells agents has one home** (`agent-text-has-one-home`). A rule lives in exactly one of
+   three places: a tool's description, only when the agent needs it to decide whether or how to call that tool (what it
+   does, what each field means); the tool's reply or refusal, when it matters only once a field is set
+   (`update_obligation`'s `trigger` and `communication` rules come in its reply's `note`, `fieldNotes` in
+   `shared/agent-text.mjs`; ask_question's reply says how answers arrive); or the session text, only for turn-level
+   behaviour (sync and `needs_you` before a turn ends, quiet bookkeeping, how batches and answers arrive) and the one-line
+   "when X, call Y" triggers (a host with tool search may not show a description until the agent loads the tool). A rule
+   code already enforces with a clear refusal is not said ahead of time (checklist tasks, Now with PRs, a reply without
+   `replyUrl`). Parameter names and types never change for it: agents mid-flight keep working. The bytes are budgeted:
+   a main agent's tool definitions as Claude Code sends them (name, description, input schema) at most
+   `TOOL_BYTES.total`, no tool over `TOOL_BYTES.perTool`, no description over `TOOL_BYTES.description`, and each role's
+   session text under `TEXT_BUDGET` (`tests/tool-budget.test.ts`). 2026-12-02: #474's recording harness measured
+   Follow-up's 22 tools at 20.4 KB of every agent request (update_obligation 4.5 KB) beside an 8.1 KB system-prompt block
+   that repeated many of the same rules; after, 16.3 KB and 3.6 KB. Guarded by `tests/tool-budget.test.ts`,
+   `tests/field-notes.test.ts` (the real worker's reply) and `INVARIANTS`.
+
+201. **A PR you can't merge never asks you** (`a-pr-you-cant-merge-never-asks-you`). Who merges a PR is one function,
+   `whoMerges(pr)` (`shared/pr-workflow.ts`): `maintainers` when the developer's GitHub permission in its repository is
+   below WRITE (`repository.viewerPermission`, read in the GraphQL query `Github.observe` already makes, no extra
+   request; stored as `snapshot.maintainersMerge`), else `agent` (`agentMerges`, invariant 17), else `developer`. Only
+   `developer` is asked to add reviewers or merge (`developerMerges`: Needs you, the inbox's reviewers flag, held
+   merges, "No reviewers"); a maintainers' merge is quiet, so it flags nobody and still wakes "until this PR merges"
+   snoozes and merge-triggered tasks. The PR row says "Waits on maintainers", the PR sheet says who it waits on instead of
+   Merge, a merge plan refuses with the same line, and `pr_workflow` reports `canMerge` per repository. 2026-12-02, the
+   developer: Needs you showed "#N is ready to merge" with a Merge button for PRs on a registry repository only its bot
+   and maintainers can merge. Guarded by `tests/who-merges.test.ts`, `tests/pr-workflow.test.ts` and `INVARIANTS`
+   ([docs/prs.md](docs/prs.md#who-merges)).
 
 ## Bugs
 

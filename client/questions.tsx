@@ -1,6 +1,7 @@
 // The question dialog and its answer form. The layout of options with a recommendation, the
 import { LinkWorkspaceProvider } from "./open-link";
-import { useKept } from "./kept";
+import { clearDraft, useDraft } from "./question-draft";
+import { questionDraftKey, seedDraft } from "../shared/question-draft";
 // "what the agent does meanwhile" line and Copy are adapted from Progress
 // (@stevecastaneda/paseo-progress, MIT, © 2026 Steve Castaneda); see THIRD_PARTY_NOTICES.md.
 import { allQuestions, answerTextOf } from "../shared/outside-run";
@@ -161,20 +162,32 @@ function QuestionBodyBody({ workspace: w, question: q, theme, compact, now = Dat
   const composer = useChatComposer(open || q.answer?.delivery.state === "in-chat" ? asker : null);
   // Pasted images (every-agent-field-takes-images) ride the answer's message to the asking agent, on Send only.
   // A failed send keeps them under the answer's key (pending-answers), so the card's Retry sends them again.
-  const img = useImageAttachments({ target: asker ? { kind: "agent", agentId: asker } : { kind: "workspace", workspaceId: w.id }, keep: answerImagesKey(w.id, q.id) });
+  const img = useImageAttachments({ target: asker ? { kind: "agent", agentId: asker } : { kind: "workspace", workspaceId: w.id }, keep: answerImagesKey(w.id, q.id), draft: questionDraftKey(w.id, q.id) });
   // An answer that didn't reach the server comes back filled in ("Not sent · Retry"), so nothing typed is lost: the pick,
   // the words (a lettered pick's words open as its note, answerDraft) and, through the kept key above, the images.
   // Answered or withdrawn elsewhere meanwhile, the stores settle the entry from the server's copy (settlePendingAnswers):
   // this card reads the overlaid question (answering-is-optimistic), so it can't tell an in-flight answer from a landed one.
   const pending = usePendingAnswer(w.id, q.id);
   const unsent = open && pending?.error ? pending : undefined;
-  const [choice, setChoice] = useKept<string | null>(`answer:${w.id}:${q.id}:choice`, unsent?.choice ?? q.answer?.choice ?? null);
-  const [words, setWords] = useKept(`answer:${w.id}:${q.id}:words`, unsent?.words ?? q.answer?.words ?? "");
-  const [noteOpen, setNoteOpen] = useState(false);
+  // an-answer-in-progress-is-never-lost: the pick, the words and the open note live in the one draft store, keyed by the
+  // question (client/question-draft.ts), so every surface showing this question shows the same draft and a remount, a
+  // closed and reopened panel or a reload finds it. Nothing drafted: a failed send's payload, else the recorded answer.
+  const draftKey = questionDraftKey(w.id, q.id);
+  const [kept, setKept] = useDraft(draftKey);
+  const seed = seedDraft(unsent ?? q.answer);
+  const choice = open && kept ? kept.choice : seed.choice;
+  const words = open && kept ? kept.words : seed.words;
+  const noteOpen = open && !!kept?.noteOpen;
+  // A change starts from what is on screen (a seeded Retry included), so the first keystroke keeps the rest of it.
+  const base = { choice, words, noteOpen };
+  const setChoice = (next: string | null) => setKept({ ...base, choice: next });
+  const setWords = (next: string | ((prev: string) => string)) => setKept({ ...base, words: typeof next === "function" ? next(words) : next });
+  const setNoteOpen = (next: boolean) => setKept({ ...base, noteOpen: next });
+  // Answered, withdrawn or removed (here or anywhere): its draft goes, so nothing is kept for a question that's done.
+  useEffect(() => { if (!open && !pending) clearDraft(draftKey); }, [open, !!pending, draftKey]);
   // The pill's scrolling body: track whether more sits below the fold, so it can say so.
   const [scroll, setScroll] = useState({ content: 0, view: 0, offset: 0 });
   const more = scroll.content - scroll.view - scroll.offset > 4;
-  useEffect(() => { setChoice(unsent?.choice ?? q.answer?.choice ?? null); setWords(unsent?.words ?? q.answer?.words ?? ""); }, [q.id, !!unsent]);
   const refresh = () => { void cache.invalidateQueries({ queryKey: workspaceKey(w.id) }); void cache.invalidateQueries({ queryKey: overviewKey }); };
   const free = !q.options.length;
   // The field is shown only once its role is known: Something else (the answer, so Send waits for words) or Add note
@@ -234,6 +247,8 @@ function QuestionBodyBody({ workspace: w, question: q, theme, compact, now = Dat
     // entry, shared/optimistic-answers.ts), so it leaves Needs you and every count before the server replies. The entry
     // keeps exactly what was sent, so a failure brings the card back as it was and Retry sends it again.
     setPendingAnswer(w.id, q.id, { choice: chosen, words: said, images, action });
+    // From here the pending answer holds what was sent (Retry brings it back): the draft goes.
+    clearDraft(draftKey);
     markSentHere(w.id, q.id);
     const agent = who(w, q.askedBy);
     void runAction({
@@ -346,14 +361,14 @@ function QuestionBodyBody({ workspace: w, question: q, theme, compact, now = Dat
     {/* A note on a lettered pick: the brief card's quiet links, under the options, in every mode. */}
     {open && (draft.canAddNote || draft.canRemoveNote) && !(doneOnly && draft.canAddNote) && <NoteLink icon={draft.canAddNote ? "MessageSquarePlus" : "X"} label={draft.canAddNote ? "Add note" : "Remove note"}
       a11y={draft.canAddNote ? `Add a note for the agent about ${q.id}` : `Remove the note on ${q.id}`} disabled={run.isPending} c={c} compact={compact}
-      onPress={() => { if (draft.canAddNote) setNoteOpen(true); else { setWords(""); setNoteOpen(false); } }} />}
+      onPress={() => { if (draft.canAddNote) setNoteOpen(true); else setKept({ ...base, words: "", noteOpen: false }); }} />}
   </View>;
   const actions = (open || q.answer && answerHasActions(q.answer.delivery)) && <View style={{ gap: 6 }}>
     <View onLayout={doneOnly ? e => setRowWidth(e.nativeEvent.layout.width) : undefined} style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
       {doneOnly && <Button shortcut={rowWidth >= DONE_HINT_MIN_WIDTH} theme={theme} compact={compact} grow={compact} kind="primary" icon="Check" title="Done" accessibilityLabel={`Done: tell the agent you did ${q.id}`} accessibilityHint="Sends Done to the agent at once" disabled={run.isPending || !!img.blocked} onPress={done} />}
       {doneOnly && choice !== TASK_DONE.letter && <NoteLink icon="MessageSquarePlus" label="Add note" a11y={`Add a note for the agent, sent with Done on ${q.id}`} disabled={run.isPending} c={c} compact={compact}
-        onPress={() => { setChoice(TASK_DONE.letter); setNoteOpen(true); }} />}
-      {doneOnly && <NoteLink icon="Reply" label="Reply instead" a11y={`Write a reply to ${q.id} instead of Done`} disabled={run.isPending} c={c} compact={compact} onPress={() => { setChoice(OTHER); setNoteOpen(false); }} />}
+        onPress={() => setKept({ ...base, choice: TASK_DONE.letter, noteOpen: true })} />}
+      {doneOnly && <NoteLink icon="Reply" label="Reply instead" a11y={`Write a reply to ${q.id} instead of Done`} disabled={run.isPending} c={c} compact={compact} onPress={() => { setKept({ ...base, choice: OTHER, noteOpen: false }); }} />}
       {open && !doneOnly && <Button shortcut theme={theme} compact={compact} grow={compact} kind="primary" icon="Send" title="Send to agent" accessibilityLabel={`Send your ${q.id} answer to the agent`} accessibilityHint={img.blocked ? img.blocked : other && !words.trim() ? "Write your answer first" : compact ? `Puts your answer straight into the asking agent's chat, even mid-turn. Follow-up keeps it under ${q.id}.` : undefined} disabled={!answer || run.isPending || !!img.blocked} onPress={() => quick("send")} />}
       {open && !doneOnly && composer && <Button theme={theme} compact={compact} icon="MessageSquareText" title="Put in chat" accessibilityLabel={`Put your ${q.id} answer in the agent's chat, to read over and send there`} disabled={!answer || run.isPending} onPress={putIn} />}
       {/* Paseo 0.16: Copy steps back to an icon beside Put in chat (both move the words without sending). 0.15 keeps the label. */}

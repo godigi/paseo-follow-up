@@ -152,3 +152,26 @@ test("needs-you: a reviewers row with nobody to ask opens the sheet's picker", a
     r.unmount();
   } finally { console.error = orig; rpc.reply = prior; setReviewerConfig(emptyReviewerConfig()); }
 });
+
+// 2026-12-02 (who-merges): the merge row offers the reviewers row's "Let the agent merge in <repo>", so choosing
+// "the agent handles PRs here" is one click where the ask shows up, with the same review mode and Undo.
+for (const compact of [false, true]) test(`needs-you: a merge row offers "Let the agent merge in <repo>", which sets the repository to No review (${compact ? "phone" : "desktop"})`, async () => {
+  const { NeedsYouList } = await import("../client/needs-you");
+  const { setNoReviewRepos } = await import("../shared/pr-workflow");
+  setReviewerConfig(emptyReviewerConfig());
+  const ready = pr({ key: "acme/web#260", repo: "acme/web", number: 260, parent: null, snapshot: snapshot({ head: "head-260", title: "PR 260", reviewDecision: "APPROVED", prWorkflow: "github", mergeStateStatus: "CLEAN", reviewers: { complete: true, author: "sam-dev", requested: ["ravi-k"], teams: [], reviewed: ["ravi-k"] } }) });
+  const w = workspace({ prs: [ready] });
+  const prior = rpc.reply;
+  rpc.reply = (name, input) => name === "follow.set-pr-workflow" ? { gt: { installed: false, signedIn: false }, default: "auto", reviewFix: { kind: "builtin" }, repos: [] } : prior(name, input);
+  rpcCalls.length = 0;
+  let r!: ReturnType<typeof create>;
+  const orig = console.error; console.error = () => {};
+  try {
+    await act(() => { r = create(createElement(QueryClientProvider, { client: testQueryClient() }, createElement(NeedsYouList, { workspace: w, theme, compact, now: clock, actions: {} }))); });
+    const link = r.root.findAll(n => typeof n.props.onPress === "function" && n.props.accessibilityLabel === "Let the agent merge in acme/web")[0];
+    assert.ok(link, "the merge row carries the link");
+    await act(async () => { link.props.onPress(); await new Promise(res => setTimeout(res, 0)); });
+    assert.deepEqual(rpcCalls.filter(c => c.name === "follow.set-pr-workflow").map(c => c.input), [{ repo: "acme/web", review: "none" }]);
+    r.unmount();
+  } finally { console.error = orig; rpc.reply = prior; setNoReviewRepos([]); }
+});

@@ -187,7 +187,7 @@ export class PrWorkflowStore {
   }
   reviewFix(repo: string | null): ReviewFix { return reviewFixFor(this.current(), repo); }
 
-  async view(repos: Iterable<string>, fresh = false, github: (repo: string) => RepoWorkflowView["github"] = () => null): Promise<PrWorkflowView> {
+  async view(repos: Iterable<string>, fresh = false, github: (repo: string) => RepoWorkflowView["github"] = () => null, canMerge: (repo: string) => boolean | null = () => null): Promise<PrWorkflowView> {
     const config = await this.read();
     const machine = await this.machineState(fresh);
     const rows: RepoWorkflowView[] = [];
@@ -195,7 +195,7 @@ export class PrWorkflowStore {
       const d = await this.detect(repo, fresh, false);
       const { setting, inherits } = repoSetting(config, repo);
       const own = config.repos[repo];
-      rows.push({ repo, setting, inherits, detected: d.workflow, effective: resolveWorkflow(setting, d.workflow), reason: d.reason, path: d.path, mergeMethod: own?.mergeMethod ?? null, reviewFix: own?.reviewFix ?? null, review: own?.review ?? "team", deploy: own?.deploy ?? null, github: github(repo) });
+      rows.push({ repo, setting, inherits, detected: d.workflow, effective: resolveWorkflow(setting, d.workflow), reason: d.reason, path: d.path, mergeMethod: own?.mergeMethod ?? null, reviewFix: own?.reviewFix ?? null, review: own?.review ?? "team", deploy: own?.deploy ?? null, github: github(repo), canMerge: canMerge(repo) });
     }
     return { gt: { installed: machine.gtInstalled, signedIn: machine.signedIn }, default: config.default, reviewFix: config.reviewFix, repos: rows };
   }
