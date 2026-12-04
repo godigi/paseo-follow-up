@@ -17,6 +17,9 @@ export function mergeLine(workflow: Workflow): string;
 export const checksLine: string;
 export const pollNudge: string;
 export const linkInstruction: string;
+export const triggerNote: string;
+export const communicationNote: string;
+export function fieldNotes(input: { trigger?: unknown; communication?: unknown } | null | undefined): string[];
 export function workspaceText(o: { contributor?: boolean; workflow?: Workflow; native?: boolean; clientEntry: string; bridge: string; off?: readonly string[] }): string;
 /** Display switch → the agent tool it takes away while off. */
 export const FEATURE_TOOLS: { enable_cards: "show_card"; enable_chat_questions: "note_question" };

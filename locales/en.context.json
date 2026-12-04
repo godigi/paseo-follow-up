@@ -1,0 +1,141 @@
+{
+  "locale": "en",
+  "strings": {
+    "moves.signOff": {
+      "text": "Sign off",
+      "context": "Button. Clears the agent from Needs you (the developer read it and has nothing to add). Shown on the composer pill, Home's pane and phone dock, Catch up and the row menu."
+    },
+    "moves.signOffHint": {
+      "text": "Clears this agent from Needs you",
+      "context": "Screen-reader hint on the Sign off button: what pressing it does."
+    },
+    "moves.signOffNext": {
+      "text": "Sign off & next",
+      "context": "Button. Signs this agent off and opens the next agent that needs the developer."
+    },
+    "moves.later": {
+      "text": "Later",
+      "context": "Button or menu item. Puts the agent off until a chosen time; the choices follow it. Also the label in front of the choices on the pill."
+    },
+    "moves.laterOpen": {
+      "text": "Later…",
+      "context": "Button that opens the list of Later times (the ellipsis says a choice follows)."
+    },
+    "moves.laterKey": {
+      "text": "Later (L)",
+      "context": "Tooltip on Catch up's Later icon; L is the keyboard key and stays L."
+    },
+    "moves.laterSheet": {
+      "text": "Remind me later",
+      "context": "Title of the phone sheet that lists the Later times."
+    },
+    "moves.laterBack": {
+      "text": "Back in your Needs you",
+      "context": "Heading over the Later times in Catch up: the agent comes back to Needs you at that time."
+    },
+    "moves.laterUntil": {
+      "text": "Later until {{time}}",
+      "context": "Menu hint on Later when the agent is already put off. {{time}} is a time like \"tomorrow 09:00\"."
+    },
+    "moves.laterStatus": {
+      "text": "Later",
+      "context": "Status word, not a button: the pill's label right after Later was pressed (with Undo beside it)."
+    },
+    "moves.signedOff": {
+      "text": "Signed off",
+      "context": "Status: the pill's title right after Sign off was pressed (with Undo beside it)."
+    },
+    "moves.movedToLater": {
+      "text": "Moved to Later",
+      "context": "Status: the pill's title right after Later was pressed (with Undo beside it)."
+    },
+    "moves.snoozeFlag": {
+      "text": "Snooze agent flag",
+      "context": "Button or menu item, in place of Later where questions need the developer too: it puts off only the agent's own flag. Also the label before the times on the pill, and the phone sheet's title."
+    },
+    "moves.snoozeFlagOpen": {
+      "text": "Snooze agent flag…",
+      "context": "The same as a button that opens the list of times (the ellipsis says a choice follows)."
+    },
+    "moves.snoozeFlagShort": {
+      "text": "Snooze flag",
+      "context": "The same under an icon or on a narrow phone dock, where space is short."
+    },
+    "moves.snoozeFlagKey": {
+      "text": "Snooze agent flag (L)",
+      "context": "Tooltip on Catch up's snooze icon; L is the keyboard key and stays L."
+    },
+    "moves.snoozeOthers": {
+      "text": "Snooze other items",
+      "context": "Menu item on a workspace's row that has questions: puts off its other items (a paused follow-up, repairs to send), never the questions."
+    },
+    "moves.noLaterForAsks": {
+      "text": "No Later: questions stay until you answer or remove them",
+      "context": "Tooltip on Catch up's disabled Later on a question or an unsent answer."
+    },
+    "moves.noLaterHere": {
+      "text": "No Later on this card",
+      "context": "Tooltip on Catch up's disabled Later on a card that belongs to no agent's flag."
+    },
+    "moves.nothingToSnooze": {
+      "text": "Nothing moved: this agent has no flag to snooze, and questions stay in Needs you.",
+      "context": "Toast after the command palette's snooze found no flag on the agent."
+    },
+    "moves.nothingMoved": {
+      "text": "Nothing moved: questions stay in Needs you.",
+      "context": "Toast after Later on a workspace row found only questions left there."
+    },
+    "laterChoices.hour": {
+      "text": "In 1 hour",
+      "context": "A Later time: one hour from now."
+    },
+    "laterChoices.hourShort": {
+      "text": "1 hour",
+      "context": "The same time on a phone, where space is short: one hour from now."
+    },
+    "laterChoices.tonight": {
+      "text": "Tonight 18:00",
+      "context": "A Later time: today at 18:00 (hidden after 18:00). Keep the 24-hour time."
+    },
+    "laterChoices.tomorrow": {
+      "text": "Tomorrow 09:00",
+      "context": "A Later time: tomorrow at 09:00."
+    },
+    "laterChoices.nextEvent": {
+      "text": "Next event",
+      "context": "A Later time: right after the developer's next calendar event."
+    },
+    "commands.signOffNext": {
+      "text": "Follow-up: Sign off & next",
+      "context": "Command palette (⌘K) item. \"Follow-up\" is the product's name and stays as it is."
+    },
+    "commands.signOff": {
+      "text": "Follow-up: Sign off",
+      "context": "Command palette (⌘K) item that signs off the current agent. \"Follow-up\" stays as it is."
+    },
+    "commands.laterTomorrow": {
+      "text": "Follow-up: Snooze agent flag (tomorrow 09:00)",
+      "context": "Command palette (⌘K) item that puts the current agent's flag off until tomorrow 09:00. Questions stay in Needs you."
+    },
+    "settings.language.title": {
+      "text": "Language",
+      "context": "Settings section title (Settings → General)."
+    },
+    "settings.language.label": {
+      "text": "Show Follow-up in",
+      "context": "Settings row label for the language picker; the picked language completes the phrase."
+    },
+    "settings.language.hint": {
+      "text": "Changes only Follow-up's screens, not the rest of Paseo. Text not translated yet shows in English.",
+      "context": "Settings row hint under the language picker."
+    },
+    "settings.language.sameAsPaseo": {
+      "text": "Same as Paseo",
+      "context": "The picker's first choice: use whatever language the Paseo app is in."
+    },
+    "settings.language.sameAsPaseoNow": {
+      "text": "Same as Paseo ({{language}})",
+      "context": "The same choice when the app's language is known. {{language}} is that language in its own name, e.g. \"Français\"."
+    }
+  }
+}

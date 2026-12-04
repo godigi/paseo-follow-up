@@ -21,6 +21,8 @@ import { ToastHost } from "./toasts";
 import { newer, opened } from "./live-copies";
 import { pendingAnswers, pendingKey, settlePendingAnswers, subscribePendingAnswers } from "./pending-answers";
 import { settledAnswers, withPendingAnswers } from "../shared/optimistic-answers";
+import { pendingRemovals, settleRemovals, subscribePendingRemovals } from "./pending-removals";
+import { settledRemovals, withPendingRemovals } from "../shared/optimistic-removals";
 export { acceptWorkspace } from "./live-copies";
 
 /** The backstop poll; agent changes `nudge` it sooner (1.4.0). Nothing while the app is hidden. */
@@ -45,21 +47,26 @@ export function createLiveStore(client: PluginClientContext) {
    * answering-is-optimistic: what every surface reads is the worker's copy with the developer's answers in flight
    * overlaid (shared/optimistic-answers.ts). Cached per workspace object and per pending set, so selectors stay stable.
    */
-  let shown = new Map<string, { from: ListWorkspace; pending: object; w: ListWorkspace }>();
+  // every-remove-is-instant: the developer's removals in flight are overlaid the same way (shared/optimistic-removals.ts).
+  let shown = new Map<string, { from: ListWorkspace; pending: object; removed: object; w: ListWorkspace }>();
   const view = (w: ListWorkspace): ListWorkspace => {
-    const pending = pendingAnswers(); const hit = shown.get(w.id);
-    if (hit && hit.from === w && hit.pending === pending) return hit.w;
-    const out = withPendingAnswers(w, pending, pendingKey);
-    shown.set(w.id, { from: w, pending, w: out });
+    const pending = pendingAnswers(); const removed = pendingRemovals(); const hit = shown.get(w.id);
+    if (hit && hit.from === w && hit.pending === pending && hit.removed === removed) return hit.w;
+    const out = withPendingRemovals(withPendingAnswers(w, pending, pendingKey), removed);
+    shown.set(w.id, { from: w, pending, removed, w: out });
     return out;
   };
   /** The worker's copy settled these answers (recorded, or answered or withdrawn elsewhere): drop what was kept. */
   const settle = (list: Iterable<ListEntry>) => {
+    const entries = [...list];
+    const removed = pendingRemovals();
+    if (Object.keys(removed).length) { const gone = entries.flatMap(w => isArchivedEntry(w) ? [] : settledRemovals(w, removed)); if (gone.length) settleRemovals(gone); }
     const pending = pendingAnswers(); if (!Object.keys(pending).length) return;
-    const keys = [...list].flatMap(w => isArchivedEntry(w) ? [] : settledAnswers(w, pending, pendingKey));
+    const keys = entries.flatMap(w => isArchivedEntry(w) ? [] : settledAnswers(w, pending, pendingKey));
     if (keys.length) settlePendingAnswers(keys);
   };
   const offPending = subscribePendingAnswers(emit);
+  const offRemovals = subscribePendingRemovals(emit);
   let feed: Feed | null = null;
   const pushed = () => feed?.live === true;
   /** Each workspace's read stamps (read-stamps-never-count): they arrive apart from its entry and are filled back in here. */
@@ -121,7 +128,7 @@ export function createLiveStore(client: PluginClientContext) {
     nudge: () => { if (nudged || stopped || pushed()) return; nudged = setTimeout(() => { nudged = null; if (timer) clearTimeout(timer); void poll(); }, 1_500); },
     /** A fresh read of one workspace this store follows; kept only if newer (acceptWorkspace). */
     accept,
-    stop() { stopped = true; offPending(); shown = new Map(); opened.delete(accept); feed?.stop(); offVisible(); if (timer) clearTimeout(timer); if (nudged) clearTimeout(nudged); listeners.clear(); },
+    stop() { stopped = true; offPending(); offRemovals(); shown = new Map(); opened.delete(accept); feed?.stop(); offVisible(); if (timer) clearTimeout(timer); if (nudged) clearTimeout(nudged); listeners.clear(); },
   };
 }
 export type LiveStore = ReturnType<typeof createLiveStore>;

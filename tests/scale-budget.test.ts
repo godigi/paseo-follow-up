@@ -137,24 +137,76 @@ test("scale gate: test:scale fails on its budgets; test:scale:live reports them 
 });
 
 /**
- * realistic-idle-budget-matches-ci (2026-11-13): test:scale's idle budget is CI's median plus SPREAD_SDS standard
+ * realistic-idle-budget-matches-ci (2026-11-13): test:scale's idle budget is CI's median plus IDLE_SPREAD_SDS standard
  * deviations of CI's own readings. #174 read 243 over the old 240 on a PR that changed no product code: the budget sat
- * inside the runner's noise. The constants must match the readings they came from (tests/fixtures/ci-idle-rss.txt).
+ * inside the runner's noise. The constants must match the readings they came from (tests/fixtures/ci-idle-rss.txt, in
+ * the order CI read them).
  */
 test("scale budget: the realistic idle budget is computed from its named terms, which match CI's readings", async () => {
   const { readFile } = await import("node:fs/promises");
   const b = await import("../scripts/scale-budget.mjs");
-  assert.equal(b.REALISTIC_IDLE_BUDGET_MB, b.CI_IDLE_P50_MB + b.SPREAD_SDS * b.CI_IDLE_SD_MB, "the total is the sum of its terms");
-  assert.match(await readFile("scripts/scale-budget.mjs", "utf8"), /REALISTIC_IDLE_BUDGET_MB = CI_IDLE_P50_MB \+ SPREAD_SDS \* CI_IDLE_SD_MB;/, "computed, not typed in");
+  assert.equal(b.REALISTIC_IDLE_BUDGET_MB, b.CI_IDLE_P50_MB + b.IDLE_SPREAD_SDS * b.CI_IDLE_SD_MB, "the total is the sum of its terms");
+  assert.match(await readFile("scripts/scale-budget.mjs", "utf8"), /REALISTIC_IDLE_BUDGET_MB = CI_IDLE_P50_MB \+ IDLE_SPREAD_SDS \* CI_IDLE_SD_MB;/, "computed, not typed in");
   assert.equal(b.idleBudgetMb("realistic"), b.REALISTIC_IDLE_BUDGET_MB);
-  const xs = (await readFile("tests/fixtures/ci-idle-rss.txt", "utf8")).split("\n").filter(Boolean).map(Number).sort((x, y) => x - y);
+  const xs = (await readFile("tests/fixtures/ci-idle-rss.txt", "utf8")).split("\n").filter(Boolean).map(Number);
   assert.ok(xs.length >= b.MIN_READINGS && xs.every(Number.isFinite), `at least ${b.MIN_READINGS} CI readings, numbers only`);
   const mean = xs.reduce((n, x) => n + x, 0) / xs.length;
   const sd = Math.sqrt(xs.reduce((n, x) => n + (x - mean) ** 2, 0) / xs.length);
   assert.ok(Math.abs(median(xs) - b.CI_IDLE_P50_MB) <= 1, `CI_IDLE_P50_MB ${b.CI_IDLE_P50_MB} vs the readings' median ${median(xs)}`);
   assert.ok(Math.abs(sd - b.CI_IDLE_SD_MB) <= 1, `CI_IDLE_SD_MB ${b.CI_IDLE_SD_MB} vs the readings' ${sd.toFixed(2)}`);
-  assert.ok(xs.every(x => x <= b.REALISTIC_IDLE_BUDGET_MB), "every reading it came from passes");
-  assert.ok(median(xs) + 25 > b.REALISTIC_IDLE_BUDGET_MB, "a +25 MB regression fails the typical run");
+  const rate = (step: number) => b.stepFailRate(xs, step, 1, b.REALISTIC_IDLE_BUDGET_MB);
+  assert.equal(rate(0), 0, "every reading it came from passes");
+  // scale-retain.cjs's 20 MB (half V8 heap, half native) is the synthetic regression the gate must catch.
+  assert.ok(rate(20) >= 0.75, `a +20 MB step fails most runs: ${rate(20).toFixed(2)}`);
+  assert.ok(rate(25) >= 0.9, `a +25 MB step fails (nearly) every run: ${rate(25).toFixed(2)}`);
+});
+
+/**
+ * idle-budget-follows-main (2026-12-02): the idle budget was derived once (2026-11-25, median 217), then main's level
+ * stepped to 222 (2026-11-28, the scale seed's Progress runs) and 230 (2026-11-30, agent cards), each step under the
+ * noise of one PR's run, so each passed. Main then sat one standard deviation under the budget and PRs that changed no
+ * runtime code failed it by chance (#424 237, #435 238, #462 236). A budget whose median no longer describes main is
+ * stale: idleDriftVerdict judges main's latest DRIFT_WINDOW readings (CI's scale-drift job, on every push to main),
+ * so a step fails loudly on main the day it lands, where its commits are, and is fixed or re-derived there.
+ */
+test("scale budget: the idle budget's median must describe main's latest readings", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const b = await import("../scripts/scale-budget.mjs");
+  const now = (await readFile("tests/fixtures/ci-idle-rss.txt", "utf8")).split("\n").filter(Boolean).map(Number);
+  // 2026-11-25's fixture: main's 36 readings behind the 217 budget.
+  const before = [213, 220, 223, 219, 215, 221, 216, 215, 211, 220, 214, 217, 212, 225, 218, 211, 217, 216, 215, 217, 211, 214, 221, 221, 219, 211, 215, 219, 221, 216, 223, 217, 217, 214, 217, 199];
+  const stale = b.idleDriftVerdict(now, { p50Mb: 217 });
+  assert.equal(stale.over, true, `main at ${stale.medianMb} against a 217 budget is drift: ${JSON.stringify(stale)}`);
+  assert.equal(stale.shiftMb, stale.medianMb - 217);
+  assert.equal(b.idleDriftVerdict(before, { p50Mb: 217 }).over, false, "the readings a budget came from never drift from it");
+  // Noise never trips it: every run of DRIFT_WINDOW consecutive readings of the fixture, against today's constants.
+  for (let i = 0; i + b.DRIFT_WINDOW <= now.length; i++) {
+    const v = b.idleDriftVerdict(now.slice(0, i + b.DRIFT_WINDOW));
+    assert.equal(v.over, false, `readings ${i}..${i + b.DRIFT_WINDOW}: ${JSON.stringify(v)}`);
+  }
+  // A step as big as the one that went unnoticed (+7 MB) trips it once it fills the window; a drop does too (a loose budget hides regressions).
+  assert.equal(b.idleDriftVerdict([...now, ...now.slice(-b.DRIFT_WINDOW).map(x => x + 7)]).over, true, "+7 MB");
+  assert.equal(b.idleDriftVerdict([...now, ...now.slice(-b.DRIFT_WINDOW).map(x => x - 7)]).over, true, "-7 MB");
+  assert.equal(b.idleDriftVerdict(now.slice(0, b.DRIFT_WINDOW - 1).map(x => x + 30)).over, false, "fewer than a window's readings judge nothing");
+  assert.ok(b.DRIFT_LIMIT_MB < b.REALISTIC_IDLE_BUDGET_MB - b.CI_IDLE_P50_MB, "drift is caught well before main reaches the budget");
+});
+
+test("scale budget: CI's scale-diag lines read back as readings, in log order", async () => {
+  const b = await import("../scripts/scale-budget.mjs");
+  const diag = (idle: number, peak: number) => `2026-12-01T18:51:32.4098836Z scale-diag ${JSON.stringify({ peakMb: 471, coldPeaksMb: [peak], judgedPeakMb: peak, idleMedianMb: idle, runner: { model: "AMD EPYC 7763 64-Core Processor", arenas: 2 } })}`;
+  const log = ["2026-12-01T18:44:00.0266148Z ✔ scale budget: something", diag(228, 317), "2026-12-01T18:51:33Z     idleMedianRssMb: 228,", "scale-diag {not json", diag(231, 320)].join("\n");
+  assert.deepEqual(b.scaleDiagReadings(log), [{ idleMb: 228, peakMb: 317, cpu: "AMD EPYC 7763 64-Core Processor" }, { idleMb: 231, peakMb: 320, cpu: "AMD EPYC 7763 64-Core Processor" }]);
+  assert.deepEqual(b.scaleDiagReadings(""), []);
+});
+
+/** CI's scale-drift job runs the drift check on every push to main, after verify, with read access to Actions logs only. */
+test("ci.yml checks main's idle drift after every push to main", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const job = (await readFile(".github/workflows/ci.yml", "utf8")).split(/^  scale-drift:$/m)[1]?.split(/^  \S/m)[0] ?? "";
+  assert.match(job, /if: github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/);
+  assert.match(job, /needs: verify/);
+  assert.match(job, /actions: read/);
+  assert.match(job, /- run: node scripts\/scale-readings\.mjs --drift$/m);
 });
 
 test("scale budget: the realistic peak budget is computed from its named terms, which match CI's readings", async () => {

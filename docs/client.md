@@ -16,6 +16,25 @@
 All state comes from RPCs ([rpcs-and-tools.md](rpcs-and-tools.md)) through React Query keys in `client/keys.ts`.
 Nothing polls while the app is hidden.
 
+### Stable move selectors
+
+`client/move-testids.ts` defines the automation contract for the composer pill card, Home's pane head
+(including its fallback without a live agent), and Home's phone dock above the composer:
+
+| Move | React Native `testID` (web: `data-testid`) |
+| --- | --- |
+| Sign off | `follow-up-move-sign-off` |
+| Sign off & next | `follow-up-move-sign-off-next` |
+| Later | `follow-up-move-later` |
+
+Scope selectors to the surface being tested, since the same move uses the same ID on every surface.
+The pill already shows Later's time choices inline: its choice group has the Later ID. Home's Later
+triggers carry the same base ID. Every time choice adds its stable choice key (`-hour`, `-tonight`,
+`-tomorrow`, `-next-event`) to that base ID, identically in the pill, both Home pane-head branches and
+the phone's Later sheet. For example, the hour choice is always `follow-up-move-later-hour`.
+`client/kit.tsx` forwards `testID` through Button to its pressable; the pane's existing `nativeID`
+still controls focus. `tests/move-testids.test.ts` pins the strings, every render site and native forwarding.
+
 ## Design rules
 
 - Use native React Native controls and host theme tokens (`client/theme.ts`).
@@ -129,7 +148,7 @@ Nothing polls while the app is hidden.
 | `client/about.tsx` | Summary at the top of Home's detail pane and the panel. |
 | `client/inbox.tsx`, `client/inbox-store.ts`, `client/done-windows.ts` | Needs-you rows, the undo bar and inbox commands, plus the shared inbox poll and Done's per-agent Undo windows (the pill says Done while one is open). |
 | `client/brief.tsx` | The brief card in agent timelines. |
-| `client/card-store.ts` | Per-card picks, Something else words and pick notes, shared by every copy of a card and kept across re-renders. |
+| `client/question-draft.ts`, `shared/question-draft.ts` | The one store of answers in progress (invariant 205): the pick, the words and the open note per question (or per brief-only decision), read by every surface that draws the question, kept in memory and this device's localStorage, cleared on Send. |
 | `client/pill.tsx` | The composer pill. |
 | `client/chat.tsx` | Compact rows for Follow-up's tool calls, batch cards and Done cards in chats (recognised by `shared/chat.ts`). |
 | `client/live.tsx`, `client/workspace-data.ts`, `shared/list.ts` | The shared workspace poll (diffed `follow.list`, list forms only) and the per-workspace full read (`follow.get`). Opening a workspace reads it once: the check it asks for (`follow.refresh`) reaches the view as a list change (one re-read) or as read stamps over the copy it holds (`newerReadStamps`), and new reviewer lists redraw that copy, never a read (invariant `opening-reads-the-workspace-once`, `tests/panel-open-reads.test.ts`). |

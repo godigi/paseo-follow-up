@@ -67,7 +67,11 @@
   MCP tools included, refused by OpenCode before it runs) and Auto Accept off (`lockedConfig`); a job that still asks
   for a permission fails and is archived.
 - **Limits:** one turn, a 90 s timeout (the whole process group is killed), and one job at a time.
-- **Log:** each call’s duration and cost goes to `ai-jobs.jsonl`. A caller may attach a privacy-safe
+- **Budget:** a background or scheduled job waits at the hourly ceiling and while a Claude account is near its limit
+  (reason `ceiling` or `usage`, nothing sent to the model); a click or an agent's call never does
+  ([resources.md](resources.md#model-use-the-usage-record-and-the-hourly-budget), invariant 203). Each spec says its
+  `trigger` and, where it has one, `workspaceId`.
+- **Log:** each call’s row (tokens, cost, duration, trigger) goes to the usage record, `usage.jsonl`. A caller may attach a privacy-safe
   `validationReason` rule code through `diagnose`; never a reply, prompt, name or issue key. Calls the guard refused
   are logged as `refused`, tool and action names only ("Artifact.publish").
 - **Any other provider** (`server/job-agent.ts`, `jobAgentRunner`): when neither a CLI runner applies, `AiJobs`

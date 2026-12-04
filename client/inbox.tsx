@@ -4,10 +4,15 @@ import { Text } from "./text";
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { flagHeadline, type Headline } from "../shared/headline";
-import { nextAfter, snoozeUntil, wakeLabel, type InboxRow } from "../shared/inbox";
+import { snoozeUntil, wakeLabel, type InboxRow } from "../shared/inbox";
+import { nextAgent, type Workstream } from "../shared/home";
 import { Button, focusSoon, rowDomId, type Theme } from "./kit";
 import { raised } from "./theme";
 import type { InboxStore } from "./inbox-store";
+import { textNow } from "./i18n";
+import { notice } from "./toast-store";
+import { subscribeDisplay } from "./display";
+import type { Tr } from "../shared/i18n";
 
 
 export function useInbox<T>(store: InboxStore, select: () => T): T {
@@ -82,13 +87,25 @@ export function useSidebarViewActive(): boolean {
 
 /** ⌘K items and /ok. The keyboard path is ⌘K, "ok", Enter. */
 export function contributeInboxCommands(client: PluginClientContext, store: InboxStore, openNext: (from: string | null) => void) {
-  const removers = [
-    client.addCommandCenterItem({ id: "inbox-sign-off-next", title: "Follow-up: Sign off & next", icon: "ArrowRight", keywords: ["ok", "done", "ack", "needs you", "sign off", "next"], context: "agent",
+  // The moves' titles are in Follow-up's language (invariant 199): registered again when it changes.
+  const moveItems = (t: Tr) => [
+    client.addCommandCenterItem({ id: "inbox-sign-off-next", title: t("commands.signOffNext"), icon: "ArrowRight", keywords: ["ok", "done", "ack", "needs you", "sign off", "next"], context: "agent",
       onSelect({ agent }) { void store.signOff([agent.id]); openNext(agent.id); } }),
-    client.addCommandCenterItem({ id: "inbox-sign-off", title: "Follow-up: sign off", icon: "Check", keywords: ["ok", "done", "ack", "needs you", "sign off"], context: "agent",
+    client.addCommandCenterItem({ id: "inbox-sign-off", title: t("commands.signOff"), icon: "Check", keywords: ["ok", "done", "ack", "needs you", "sign off"], context: "agent",
       onSelect({ agent }) { void store.signOff([agent.id]); } }),
-    client.addCommandCenterItem({ id: "inbox-later", title: "Follow-up: Later (tomorrow 09:00)", icon: "AlarmClock", keywords: ["ok", "snooze", "later", "needs you"], context: "agent",
-      onSelect({ agent }) { void store.snooze([agent.id], snoozeUntil("tomorrow", new Date())); } }),
+    // The agent's flag only: with no flag there is nothing to move and no Undo, and the command says so.
+    client.addCommandCenterItem({ id: "inbox-later", title: t("commands.laterTomorrow"), icon: "AlarmClock", keywords: ["ok", "snooze", "later", "needs you"], context: "agent",
+      onSelect({ agent }) { void store.snooze([agent.id], snoozeUntil("tomorrow", new Date())).then(moved => { if (moved === 0) notice(textNow()("moves.nothingToSnooze")); }); } }),
+  ];
+  let shown = textNow();
+  let moves = moveItems(shown);
+  const offDisplay = subscribeDisplay(() => {
+    const next = textNow();
+    if (next("commands.signOffNext") === shown("commands.signOffNext") && next("commands.laterTomorrow") === shown("commands.laterTomorrow")) return;
+    for (const r of moves) r();
+    shown = next; moves = moveItems(next);
+  });
+  const removers = [
     client.addCommandCenterItem({ id: "inbox-undo", title: "Follow-up: undo last sign-off or Later", icon: "Undo2", keywords: ["ok", "undo", "needs you", "sign off", "later", "snooze"], context: "global",
       onSelect() { void store.undo(); } }),
     client.addCommandCenterItem({ id: "inbox-next", title: "Follow-up: Next needs-you", icon: "Inbox", keywords: ["ok", "next", "needs you", "inbox"], context: "global",
@@ -96,12 +113,15 @@ export function contributeInboxCommands(client: PluginClientContext, store: Inbo
     client.addSlashCommand({ name: "ok", description: "Sign off this agent (Needs you). /ok next opens the next one", argumentHint: "[next]", context: "agent",
       onSubmit({ agent, args }) { void store.signOff([agent.id]); if (/^\s*next\b/i.test(args)) openNext(agent.id); } }),
   ];
-  return () => { for (const r of removers) r(); };
+  return () => { offDisplay(); for (const r of moves) r(); for (const r of removers) r(); };
 }
 
-/** "Sign off & next" target, honouring D9 and skipping the agent just signed off. */
-export function nextTarget(store: InboxStore, from: string | null, archived?: ReadonlySet<string>): InboxRow | null {
-  return nextAfter(store.rows(), from, Date.now(), archived);
+/**
+ * "Sign off & next" target: the agent to open, honouring D9 and skipping the agent just signed off. `needs`: Home's
+ * Needs-you rows, so a workspace whose questions no flagged agent stands for comes in Home's place for it (nextAgent).
+ */
+export function nextTarget(store: InboxStore, from: string | null, archived?: ReadonlySet<string>, needs: readonly Workstream[] = []): string | null {
+  return nextAgent(store.rows(), needs, from, Date.now(), archived);
 }
 
 /**
@@ -109,7 +129,7 @@ export function nextTarget(store: InboxStore, from: string | null, archived?: Re
  * items get no navigation, so the brief card and the created-agent card relay "open this agent" (`open`) and the
  * created-workspace card "open this workspace" (`openWorkspace`, which lands on that workspace's Follow-up panel).
  */
-export function useNextRelay(store: InboxStore, params: Record<string, string>, openAgent: ((row: InboxRow) => void) | undefined, openWorkspace?: (workspaceId: string) => void, archived?: () => ReadonlySet<string>) {
+export function useNextRelay(store: InboxStore, params: Record<string, string>, openAgent: ((row: InboxRow) => void) | undefined, openWorkspace?: (workspaceId: string) => void, archived?: () => ReadonlySet<string>, needs?: () => readonly Workstream[]) {
   const done = useRef<string | null>(null);
   const ready = useInbox(store, () => !!store.data());
   useEffect(() => {
@@ -119,7 +139,7 @@ export function useNextRelay(store: InboxStore, params: Record<string, string>, 
     if (!openAgent || !ready) return;
     done.current = token;
     if (params.open) { openAgent({ agentId: params.open } as InboxRow); return; }
-    const target = nextTarget(store, params.from ?? null, archived?.());
-    if (target) openAgent(target);
-  }, [params.next, params.from, params.open, params.openWorkspace, ready, openAgent, openWorkspace, archived, store]);
+    const target = nextTarget(store, params.from ?? null, archived?.(), needs?.());
+    if (target) openAgent({ agentId: target } as InboxRow);
+  }, [params.next, params.from, params.open, params.openWorkspace, ready, openAgent, openWorkspace, archived, needs, store]);
 }

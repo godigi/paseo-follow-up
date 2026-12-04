@@ -62,5 +62,16 @@ export function migrateActiveScope(state: { workspaces: { id: string; archived: 
   return parked.size;
 }
 
+/**
+ * Turns Auto-send on for a workspace (invariant 203): when it was off, it takes a baseline, so what is already wrong
+ * waits for the developer's Send and Auto-send acts only on what appears later (shared/send-decision.ts backlogOnly).
+ * Every place that turns Auto-send on goes through here; turning it off is a plain `false` (the engine drops the baseline).
+ */
+export function turnAutoSendOn(w: { enable_auto_sends: boolean; autoSendsBaseline?: { at: string; keys: string[] | null } }, now: number): void {
+  if (w.enable_auto_sends) return;
+  w.enable_auto_sends = true;
+  w.autoSendsBaseline = { at: new Date(now).toISOString(), keys: null };
+}
+
 /** 1.3.0-beta.4: never-sent cancelled batches moved out of state.json to the per-workspace archive. */
 export const PRUNE_MIGRATION = "prune-unsent-1";

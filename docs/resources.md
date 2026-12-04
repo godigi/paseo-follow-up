@@ -108,3 +108,53 @@ loaded for an hour.
 - When Smart Session isn't installed, the meters are hidden.
 
 Tests: `tests/governor.test.ts`, `tests/incremental.test.ts`, `tests/list-cache.test.ts`, `tests/closed-sessions.test.ts`.
+
+## Model use: the usage record and the hourly budget
+
+Follow-up spends model tokens in two ways: its own jobs (`server/ai-jobs.ts`: Summaries, AI priority and its plan
+reader, Compass, Ask, Rename, a job agent on another provider) and the turns it starts in agents (an Auto-send repair,
+the Overseer, a recovery agent). Invariant 203 (`follow-up-model-use-is-bounded`) keeps both bounded and visible.
+
+- **One record.** Every such call is one row of `usage.jsonl` (`shared/usage-record.ts` `usageRowSchema`; written by
+  `UsageRecord`, `server/usage-record.ts`; rolled to `usage.jsonl.1` past 2 MB). Fields: `v`, `at` (the call's start),
+  `kind` (`job` or `agent-turn`), `name` (`about`, `rank`, `rank-reasons`, `rank-plan`, `compass-extract`, `ask-plan`,
+  `ask-items`, `rename`; `auto-send`, `overseer`, `recovery`, `stop-hook`), `trigger` (`background`, `schedule`, `open`,
+  `developer`, `agent`), `provider`, `model`, `workspaceId`, `ok`, `reason` (`ceiling`, `usage`, `timeout`…),
+  `inputTokens` (cache reads and writes included), `cachedInputTokens`, `outputTokens`, `costUsd`, `durationMs`, and for
+  jobs `promptChars`, `validationReason` and `refused`. Never a prompt, a reply, a name or a title. `readUsage(directory,
+  sinceMs)` reads it for a stats page. It replaced `ai-jobs.jsonl`, which earlier versions wrote and which stays on disk.
+- **Stop-hook continuations.** When the Stop hook blocks an agent's stop to ask for sidebar bookkeeping, a due task or
+  a `needs_you` call, that continuation is a model call Follow-up causes, in the developer's own turns too. The hook
+  appends a `stop-hook` row itself (`server/hook-source.ts`, `promptChars` is the ask's size; its tokens are part of
+  the agent's turn, so they stay null). On a harness run each repair turn drew one, about as large as the turn itself (a 5.8k-char ask that repeated the
+  workspace context). Now a settled `acknowledge_batch` counts as the turn's sync, so a repair that acknowledged its
+  batch draws none (no sync reminder and no `needs_you` nudge), and the ask is one short line naming `sync_workspace`.
+- **Agent turns.** At a turn's end, `turnCause` (`server/turn-usage.ts`) says whether Follow-up started it: the Overseer's
+  agent, or a batch Follow-up sent to that agent since the turn began (`automatic`: Auto-send; inventory tasks:
+  recovery). Only then does the worker read the agent's snapshot once (`lastUsage`, while the agent is still live) and
+  write a row. The developer's own turns, and repairs they sent with Send, are theirs.
+- **The hourly ceiling.** A job nobody clicked (`trigger` `background` or `schedule`, the default) runs only while the
+  rolling hour's jobs stay under `MODEL_CEILING` (120 k tokens, 30 calls) and no Claude account is above
+  `USAGE_CEILING_PCT` (85 %, Smart Session's meters). Otherwise `AiJobs.run` returns `ceiling` or `usage` without
+  calling the model, and the caller tries again on its next pass: Summaries stop their backlog for the hour, AI priority
+  records `skipped: "ceiling"` (not a run, so it doesn't count toward its daily cap). The hour is read back from the
+  record, so a reload or an update never resets it. A click (`open`, `developer`) and an agent's call (`agent`) are
+  never held, but count. A token count the provider doesn't report is estimated at four characters a token.
+- **Pacing a backlog.** Summaries ahead of time: at most `SUMMARIES_PER_HOUR` (6), only for non-dormant workspaces in
+  Needs you, under the daily cap. Auto-send: at most `autoTurnsPerHour(maxAutoSends)` (3 per turn at once, 6 by
+  default) turns started in a rolling hour across every workspace; the rest wait as `sendWait` `paced` with
+  `PACED_REASON`, and the developer's Send still goes at once. A fresh install with dozens of workspaces in Needs you
+  fills in over hours, never in its first minutes.
+- **Auto-send's baseline.** Auto-send acts only on problems that appear after it is on. Turning it on (a new workspace
+  followed with Auto-send, so an install; the switch in Settings; `set_auto_send`) goes through `turnAutoSendOn`, which
+  stores `autoSendsBaseline` with no keys; the engine's first complete PR read for that workspace (`reconcile`, no PR
+  error or partial snapshot) fills the keys with the repair conditions it finds. A PR first read within
+  `AUTO_BASELINE_SETTLE_MS` (30 min) of turning on adds its own conditions (`prs` lists the PRs taken): an install
+  follows its workspaces before their PRs are found or registered, and without this the baseline closed empty. A queued batch whose repairs are all in
+  the baseline (`backlogOnly`) waits on the developer with `BASELINE_REASON`, as the workspace's Needs-you send item
+  with its Send button; one with any later condition goes as usual, the old ones riding along. Turning Auto-send off
+  drops the baseline. Dormant, archived and stale workspaces were never auto-sent (invariant 1); a stale one's item keeps its own
+  line (`STALE_REASON`, "you haven't messaged this agent lately") ahead of the baseline's. There is no "send every
+  backlog" button: it would start every one of those turns at once, the burst this exists to stop.
+- **What a user can switch off.** Settings → Following → Auto-send for new workspaces (and each workspace's own switch),
+  Settings → Agents → AI priority, and the Summaries daily cap. The Overseer runs only after its Start click.

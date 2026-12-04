@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { briefAsks, briefSchema, BRIEF_KINDS, BRIEF_SOURCES, BRIEF_STATES, reviewersBriefPr, reviewersBriefWithdrawn } from "./brief";
 export { reviewersBriefPr, reviewersBriefWithdrawn };
-import { agentMerges, agentMergesKey } from "./pr-workflow";
+import { agentMergesKey, developerMerges } from "./pr-workflow";
 
 /**
  * The "Needs you" inbox: one flag per root agent that only the developer clears, by signing it off or
@@ -125,7 +125,8 @@ export type InboxEvent =
       done?: boolean }
   | { type: "turn_end"; outcome: "failed"; detail: string }
   | { type: "turn_end"; outcome: "canceled"; guard: "attention" | "waiting" | null; detail: string }
-  | { type: "message"; from: "tom" | "automation" }
+  /** `keepsAsk`: the developer's answer to something else than all the open brief asks: it clears no ask and no Later. */
+  | { type: "message"; from: "tom" | "automation"; keepsAsk?: boolean }
   | { type: "permission"; requestId: string; detail: string }
   | { type: "permission_resolved"; requestId: string }
   | { type: "crash"; detail: string }
@@ -135,7 +136,7 @@ export type InboxEvent =
   /** An open, non-draft PR with nobody asked to review it: the developer's job (it never waits on open threads). */
   | { type: "reviewers"; dedupeKey: string; detail: string; prKey: string; url: string | null; names: string[] }
   /** A registered PR left OPEN. `merged`: it merged (else it closed unmerged). `quiet`: the agent merged it itself
-   * (register_pr agentMerges), so it wakes a "until this PR merges" snooze but flags nobody. Older events: neither. */
+   * (register_pr agentMerges) or its repository's maintainers did, so it wakes a "until this PR merges" snooze but flags nobody. Older events: neither. */
   | { type: "pr_closed"; dedupeKey: string; detail: string; prKey: string; merged?: boolean; quiet?: boolean; title?: string }
   /** The outside facts (FACT_REASONS) that still hold for this agent's PRs: a flag whose fact ended is withdrawn. */
   | { type: "facts_live"; live: Reason[] }
@@ -361,7 +362,13 @@ export function reduce(prev: Entry, event: InboxEvent, now: string): Entry {
     case "message":
       // #11 clears everything. #12 automation changes nothing, except that its turn supersedes the last turn's
       // failure or pause (RUN_STATE_REASONS): the agent is running again.
-      if (event.from === "tom") { e.needs = null; e.snooze = null; e.muteTurn = false; e.dismissedAsk = null; e.lastTomMessageAt = now; }
+      // an-unrelated-answer-keeps-an-open-ask (`keepsAsk`): the developer's, so it is noted as theirs, but the flag and
+      // its Later stand as through any other turn.
+      if (event.from === "tom") { e.muteTurn = false; e.dismissedAsk = null; e.lastTomMessageAt = now; }
+      if (event.from === "tom" && !event.keepsAsk) { e.needs = null; e.snooze = null; }
+      // Under `keepsAsk` a flag that was only a failure or pause isn't dropped with it: what stands is the open brief's
+      // own ask, with the Later it had. The failure itself gives way to the new turn, as through any message.
+      else if (event.keepsAsk && e.needs && e.brief && !withoutRunState(e.needs)) e.needs = { since: e.needs.since, reasons: [{ reason: "finished", at: e.needs.since, detail: e.brief.ask, dedupeKey: "finished" }] };
       else { e.needs = withoutRunState(e.needs); if (!e.needs) e.snooze = null; }
       break;
     case "permission": flag("permission", event.detail, `permission:${event.requestId}`); break; // #4
@@ -678,13 +685,14 @@ export function rowTitle(row: Pick<InboxRow, "title" | "workspaceTitle" | "multi
 /**
  * The inbox event for a registered PR that left OPEN, or null while it is open (or unread). One place for the rule, so
  * the worker (server/inbox.ts followUpEvents) and the status invariants agree: a merge is `merged`, and a merge the
- * agent made itself (register_pr agentMerges, or any merge in a No review repository: `agentMerges`) is `quiet`.
+ * agent made itself (register_pr agentMerges, or any merge in a No review repository: `agentMerges`) or the repository's
+ * maintainers made (the developer can't merge there: `whoMerges`) is `quiet`.
  */
-export function prEndEvent(pr: { key: string; repo: string; number: number; agentMerges?: boolean; snapshot: { state: string; complete: boolean; title?: string } | null }): Extract<InboxEvent, { type: "pr_closed" }> | null {
+export function prEndEvent(pr: { key: string; repo: string; number: number; agentMerges?: boolean; snapshot: { state: string; complete: boolean; title?: string; maintainersMerge?: boolean } | null }): Extract<InboxEvent, { type: "pr_closed" }> | null {
   const s = pr.snapshot;
   if (!s?.complete || (s.state !== "MERGED" && s.state !== "CLOSED")) return null;
   const merged = s.state === "MERGED";
-  return { type: "pr_closed", dedupeKey: `${pr.key}:${s.state}`, detail: `#${pr.number} ${merged ? "merged" : "closed"}`, prKey: pr.key, merged, ...(s.title ? { title: s.title } : {}), ...(merged && agentMerges(pr) ? { quiet: true } : {}) };
+  return { type: "pr_closed", dedupeKey: `${pr.key}:${s.state}`, detail: `#${pr.number} ${merged ? "merged" : "closed"}`, prKey: pr.key, merged, ...(s.title ? { title: s.title } : {}), ...(merged && !developerMerges(pr) ? { quiet: true } : {}) };
 }
 
 /**

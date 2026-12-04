@@ -3,7 +3,7 @@ import { taskSchedule } from "../shared/task-trigger";
 import { STOP_WAIT_MS, settleWithin, type Deadline } from "./teardown";
 import { DEVELOPER, type Actor } from "../shared/actor";
 import { randomUUID } from "node:crypto";
-import { completionBlockers, completionCheck, completionGate, revokesDone, type CompletionGate, type Workspace, type State, type Batch, type Task } from "../shared/model";
+import { AUTO_BASELINE_MAX, AUTO_BASELINE_SETTLE_MS, completionBlockers, completionCheck, completionGate, revokesDone, type CompletionGate, type Workspace, type State, type Batch, type Task } from "../shared/model";
 import { Store } from "./store";
 import { Github } from "./github";
 import { batchPrompt, messageText, tasksFor, isRecovery, needsPrObservations, type TaskWording } from "./tasks";
@@ -11,7 +11,7 @@ import { answerRecipients, developerAnswer, dismissQuestion, undoDismiss, syncTa
 import { answerMessage, isOpen as isOpenQuestion, type Question } from "../shared/questions";
 import { reconcileSubmittedStacks } from "./submissions";
 import { applyDiscovery, interruptionHold, startsWithAutoSend, type DiscoveredWorkspace } from "./discovery";
-import { ACTIVE_SCOPE_MIGRATION, followsByDefault, migrateActiveScope } from "../shared/settings";
+import { ACTIVE_SCOPE_MIGRATION, followsByDefault, migrateActiveScope, turnAutoSendOn } from "../shared/settings";
 import { replyRecorded } from "../shared/communication";
 import { DeliveryDeferred, ConversationGone } from "./delivery";
 import type { CheckWatches } from "./check-watches";
@@ -23,11 +23,13 @@ import { recordSnapshot } from "./deployment-anchor";
 import { askRefusal } from "../shared/reopen";
 import { pruneUnsent } from "./batch-archive";
 import { holdSuperseded, liftHold } from "../shared/status";
-import { agentAnswered, DEFAULT_MAX_AUTO_SENDS, runningAutoTurns, changedNotGone, conditionId, holdsQueue, inProgressHolds, IN_PROGRESS_MAX_MS, isCapped, MAIN_WAIT, movedOnReason, personHeld, personPart, QUIET_WAIT, readSince, repairWait, sendDecision, settleUnacknowledged, stillApplies, stuckRepair, UNACKNOWLEDGED_MS, type MainWait } from "../shared/send-decision";
+import { agentAnswered, autoSentLastHour, autoTurnsPerHour, DEFAULT_MAX_AUTO_SENDS, runningAutoTurns, changedNotGone, conditionId, holdsQueue, inProgressHolds, IN_PROGRESS_MAX_MS, isCapped, MAIN_WAIT, movedOnReason, personHeld, personPart, QUIET_WAIT, readSince, repairWait, sendDecision, settleUnacknowledged, stillApplies, stuckRepair, UNACKNOWLEDGED_MS, type MainWait } from "../shared/send-decision";
 import { isRepair } from "../shared/task-rows";
 import { outsideQuestions, parseOutsideId, type OutsideRun } from "../shared/outside-run";
 import { dismissItem, undoDismissItem } from "./dismiss";
-import { applyOutsideRun, comebacks, outsideItemId, projectOutside, recordOutsideAnswer, resolveOutside } from "./outside-answers";
+import { allNeeds, seenOf } from "../shared/attention";
+import { staleRetry, oldScreenAnswer } from "../shared/errors";
+import { applyOutsideRun, comebacks, outsideItemId, projectOutside, recordOutsideAnswer, resolveOutside, seenAnswer, type OutsideRequest } from "./outside-answers";
 export { settleUnacknowledged, UNACKNOWLEDGED_MS, NO_PROGRESS_CAP, repairWait, QUIET_WAIT } from "../shared/send-decision";
 
 export interface Runtime {
@@ -395,7 +397,10 @@ export class Engine {
       // does (stale), and so does the limit on Follow-up-started turns (invariant 133).
       let sendWait: Workspace["sendWait"] = this.autoSendsHeld() ? "setup" : runtime.mainRecent === false ? "stale" : null;
       const pending = current.batches.find(b => b.state === "pending" && !isRecovery(b));
-      if (!sendWait && pending && !pending.automatic && sendDecision({ ...current, sendWait: null }, this.now(), { settleMs: this.settleMs, batch: pending }).send && !await this.turnFree(current.id, pending)) sendWait = "limit";
+      const sendable = !sendWait && pending && !pending.automatic && sendDecision({ ...current, sendWait: null }, this.now(), { settleMs: this.settleMs, batch: pending }).send;
+      // Invariant 203: Auto-send's hourly pace, then invariant 133's turns at once.
+      if (sendable && await this.pacedOut()) sendWait = "paced";
+      else if (sendable && !await this.turnFree(current.id, pending)) sendWait = "limit";
       if ((current.sendWait ?? null) !== sendWait) { await this.store.mutateWorkspace(original.id, w => { w.sendWait = sendWait; }); current = findWorkspace(await this.store.snapshot(), original.id); }
       // The refresh's runtime state is persisted above, so this reads the same inputs as every surface's line
       // (shared/send-decision.ts). It never sends past the active window or the limit, or sends the Done check.
@@ -487,6 +492,11 @@ export class Engine {
    * Invariant 133: a free Auto-send turn for this batch. Turns running (runningAutoTurns) plus older batches already
    * waiting for one (sendWait "limit", still pending elsewhere) stay under the limit, so turns go oldest first.
    */
+  /** Invariant 203: Auto-send already started `autoTurnsPerHour` repairs in the last hour. */
+  private async pacedOut(): Promise<boolean> {
+    const state = await this.store.snapshot();
+    return autoSentLastHour(state.workspaces, this.now()) >= autoTurnsPerHour(state.maxAutoSends ?? DEFAULT_MAX_AUTO_SENDS);
+  }
   private async turnFree(workspaceId: string, batch: Batch): Promise<boolean> {
     const state = await this.store.snapshot();
     const limit = state.maxAutoSends ?? DEFAULT_MAX_AUTO_SENDS;
@@ -509,7 +519,7 @@ export class Engine {
     await this.store.mutate(state => {
       applyDiscovery(state, rows.filter(row => row.id === workspaceId), this.now());
       const w = findWorkspace(state, workspaceId);
-      if (!w.enable_tracking && startsWithAutoSend(state, w)) w.enable_auto_sends = true;
+      if (!w.enable_tracking && startsWithAutoSend(state, w)) turnAutoSendOn(w, this.now());
       w.enable_tracking = true;
       // Following again ends an opt-out.
       if (state.workspaceOptOuts?.includes(workspaceId)) state.workspaceOptOuts = state.workspaceOptOuts.filter(id => id !== workspaceId);
@@ -521,10 +531,12 @@ export class Engine {
     return activated;
   }
   /** Records the developer's answer, then queues it unless they chose to copy it or put it in chat. */
-  async answer(workspaceId: string, questionId: string, choice: string, words: string | undefined, action: AnswerAction, actor: Actor = DEVELOPER, images: ImageRef[] = []): Promise<{ workspace: Workspace; question: Question }> {
-    if (parseOutsideId(questionId)) return this.answerOutside(workspaceId, questionId, choice, words, action, actor, images);
+  async answer(workspaceId: string, questionId: string, choice: string, words: string | undefined, action: AnswerAction, actor: Actor = DEVELOPER, images: ImageRef[] = [], seen?: string): Promise<{ workspace: Workspace; question: Question }> {
+    // follow.answer-question doesn't say which ask an outside id means: only an earlier screen sends one here.
+    if (parseOutsideId(questionId)) throw new Error(oldScreenAnswer(questionId));
     await this.store.mutateWorkspace(workspaceId, w => {
       if (!w.enable_tracking || w.archived) throw new Error("Follow-up isn't following this workspace. Turn it back on in Follow-up settings, under Workspace exceptions.");
+      if (action === "resend") this.declineStaleRetry(w, questionId, seen);
       developerAnswer(w, questionId, choice, words, action, this.now(), actor);
       if (!w.questions.some(isOpenQuestion)) w.updatedAt = new Date(this.now()).toISOString();
     });
@@ -540,14 +552,20 @@ export class Engine {
     const workspace = findWorkspace(await this.store.snapshot(), workspaceId);
     return { workspace, question: workspace.questions.find(q => q.id === questionId)! };
   }
+  /** a-stale-remove-or-retry-is-declined: a Retry names the failed delivery it showed; another attempt since declines it. */
+  private declineStaleRetry(w: Workspace, questionId: string, seen: string | undefined): void {
+    if (seen === undefined) return;
+    const item = allNeeds(w, this.now()).find(i => i.key === `answer:${questionId}`);
+    if (!item || seenOf(item) !== seen) throw new Error(staleRetry(`Your ${questionId} answer`));
+  }
   /**
    * The developer dismisses a question (or an agent for them), or undoes that. Only the record changes: nothing is
    * queued or sent, so the agent spends no turn on it (dismissing-a-question-sends-the-agent-nothing).
    */
-  async dismiss(workspaceId: string, questionId: string, undo: boolean, actor: Actor = DEVELOPER): Promise<{ workspace: Workspace; question: Question }> {
+  async dismiss(workspaceId: string, questionId: string, undo: boolean, actor: Actor = DEVELOPER, seen?: string): Promise<{ workspace: Workspace; question: Question }> {
     // An outside ask: Remove hides it in Follow-up only, keyed by when it was asked (server/dismiss.ts); nothing is sent.
     if (parseOutsideId(questionId)) {
-      await this.store.mutateWorkspace(workspaceId, w => { if (undo) undoDismissItem(w, `question:${questionId}`, actor); else dismissItem(w, `question:${questionId}`, actor, this.now()); });
+      await this.store.mutateWorkspace(workspaceId, w => { if (undo) undoDismissItem(w, `question:${questionId}`, actor); else dismissItem(w, `question:${questionId}`, actor, this.now(), seen); });
       const workspace = findWorkspace(await this.store.snapshot(), workspaceId);
       const question = outsideQuestions(workspace).find(q => q.id === questionId);
       if (!question) throw new Error(`${questionId} is no longer open.`);
@@ -561,10 +579,12 @@ export class Engine {
     return { workspace, question: workspace.questions.find(q => q.id === questionId)! };
   }
   /**
-   * An outside run's ask ("Progress Q1", server/outside-answers.ts): read the run fresh, record the answer, and queue
-   * the owner's own message to the agent that asked. The queue re-checks the owner's answers right before it goes.
+   * An outside run's ask ("Progress Q1", server/outside-answers.ts): read the run fresh, check it is what the request
+   * saw (seenAnswer), record the answer, and queue the owner's own message to the agent that asked. The queue re-checks
+   * the owner's answers right before it goes.
    */
-  private async answerOutside(workspaceId: string, questionId: string, choice: string, words: string | undefined, action: AnswerAction, actor: Actor, images: ImageRef[]): Promise<{ workspace: Workspace; question: Question }> {
+  async answerOutside(workspaceId: string, questionId: string, request: OutsideRequest, actor: Actor = DEVELOPER, images: ImageRef[] = []): Promise<{ workspace: Workspace; question: Question }> {
+    const { action } = request;
     const before = findWorkspace(await this.store.snapshot(), workspaceId);
     if (!before.enable_tracking || before.archived) throw new Error("Follow-up isn't following this workspace. Turn it back on in Follow-up settings, under Workspace exceptions.");
     const fresh = this.gateway.outsideRun ? await this.gateway.outsideRun(before).catch(() => before.outsideRun) : before.outsideRun;
@@ -572,7 +592,8 @@ export class Engine {
     let item: NewQueueItem | null = null;
     await this.store.mutateWorkspace(workspaceId, w => {
       applyOutsideRun(w, run);
-      item = recordOutsideAnswer(w, run, questionId, choice, words, action, actor, this.now());
+      const pick = seenAnswer(w, run, questionId, request);
+      item = recordOutsideAnswer(w, run, questionId, pick.choice, pick.words, action, actor, this.now());
     });
     if (item && this.queue) this.queue.enqueue({ ...(item as NewQueueItem), ...(images.length ? { images } : {}) });
     const workspace = findWorkspace(await this.store.snapshot(), workspaceId);
@@ -860,6 +881,25 @@ export class Engine {
   settleTasks(w: Workspace): void { if (w.enable_tracking && !w.archived) this.reconcile(w); }
   private reconcile(w: Workspace): void {
     const tasks = tasksFor(w, this.now(), this.wording);
+    // Invariant 203: Auto-send's baseline. Turned on (an install, or the switch), it takes the conditions its first
+    // complete PR read finds; those wait for the developer's Send. Off, the baseline goes, so on again takes a new one.
+    if (!w.enable_auto_sends) { if (w.autoSendsBaseline) delete w.autoSendsBaseline; }
+    else if (w.autoSendsBaseline) {
+      // Each PR's first complete read within the settle window adds what it already shows; PRs found later are new work.
+      const base = w.autoSendsBaseline;
+      const repairs = tasks.filter(t => ["conflict", "review", "checks", "restack"].includes(t.kind));
+      const read = w.prs.filter(p => !p.error && p.snapshot?.complete);
+      if (base.keys === null && read.length === w.prs.length)
+        w.autoSendsBaseline = { at: base.at, keys: repairs.map(conditionId).slice(0, AUTO_BASELINE_MAX), prs: read.map(p => p.key).slice(0, AUTO_BASELINE_MAX) };
+      else if (base.keys !== null && this.now() - Date.parse(base.at) < AUTO_BASELINE_SETTLE_MS) {
+        const seen = new Set(base.prs ?? []);
+        const fresh = read.filter(p => !seen.has(p.key)).map(p => p.key);
+        if (fresh.length) {
+          const added = repairs.filter(t => fresh.includes(t.target)).map(conditionId);
+          w.autoSendsBaseline = { at: base.at, keys: [...base.keys, ...added].slice(0, AUTO_BASELINE_MAX), prs: [...seen, ...fresh].slice(0, AUTO_BASELINE_MAX) };
+        }
+      }
+    }
     // Hysteresis: a queued Done check survives the agent's own turns; only a real change (new work, Done) ends it.
     const queuedCheck = w.batches.find(b => b.state === "pending" && completionCheck(b));
     if (queuedCheck && w.runtimeBusy && !tasks.some(t => t.kind === "completion")) tasks.push(...tasksFor({ ...w, runtimeBusy: false }, this.now(), this.wording).filter(t => t.kind === "completion"));

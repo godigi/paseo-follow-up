@@ -55,8 +55,9 @@ this path the SessionStart hook adds nothing.
 - **Compaction and resume:** the system prompt survives both as it is, and SessionStart, which re-runs on each, adds
   nothing (it used to re-add the workspace text: ~1.8k tokens for a main agent on every compaction, resume and plugin
   reload). A setting changed mid-session (the inbox turned off) reaches the system prompt at the session's next open.
-- **The Stop hook's sync reminder** points at the instructions already in the prompt (`syncCall`, one line) instead of
-  re-sending them.
+- **The Stop hook's sync reminder** is one line naming `syncCall` on every path; it never re-sends the workspace text
+  (the hook already gave it this session; the old path re-sent ~5.8k chars per continuation). A turn that settled its
+  batch (`acknowledge_batch` completed or blocked, `AgentHooks.acknowledged`) counts as synced and as its `needs_you`, so it draws no reminder and no nudge (`settled-<agent>.json`).
 - **Who gets what doesn't change**: `tests/session-prompt.test.ts` runs every role (main native and stdio, contributor,
   untracked root, the Overseer, a subagent, recovery, a background helper) on both paths and checks that the system
   prompt plus the hook equal what the hook alone added, each part once. Recovery and background agents get nothing
@@ -150,6 +151,25 @@ workspace), with the inbox and its nudge on and no permission prompt, that didn'
 another tool, is nudged; a tracked agent's due tasks are named. The Stop hook counts every turn as changed (the
 instructions ask for a sync every turn) and acts in the turn; the turn-end event sees the turn's timeline, so it counts
 only a turn that changed something, and nudges only a turn the developer started, since its message costs a turn.
+
+## Where each rule lives
+
+Each rule Follow-up tells agents has one home (invariant 208, `agent-text-has-one-home`):
+
+- **A tool's description**: what the tool does and what each field means, only what an agent needs to decide whether
+  and how to call it.
+- **The tool's reply or refusal**: a rule that matters only once a field is set. `update_obligation` adds the trigger
+  rules (`triggerNote`) or the stakeholder-reply rules (`communicationNote`) to its reply's `note` when the call sets
+  `trigger` or `communication` (`fieldNotes`); `ask_question`'s reply says how answers arrive. A rule code already
+  enforces with a clear refusal isn't said ahead of time.
+- **The session text**: turn-level behaviour (quiet bookkeeping, sync and `needs_you` before a turn ends, how batches
+  and answers arrive) and the one-line "when X, call Y" triggers (`note_question`, `link_item`, `show_card`,
+  `wait_for_checks`, Wait), which stay here because a host with tool search may not show a tool's description until
+  the agent loads it.
+
+`tests/tool-budget.test.ts` holds the bytes: a main agent's tool definitions as Claude Code sends them (total, per tool,
+per description) and each role's session text. Measured 2026-12-02, before → after: tools 20,494 → 16,251 bytes (22
+tools; update_obligation 4,498 → 2,696), a tracked main agent's system-prompt block 8,134 → 3,645 characters.
 
 ## A turn-end check reads only its turn
 

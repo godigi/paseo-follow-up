@@ -32,7 +32,7 @@ test("the card draws More context and Later only through MoveResult: the dock's 
   for (const block of ["moreBlock", "laterBlock", "laterRow"]) assert.ok(!children.includes(block), `${block} is never appended to the card's scroll content`);
   assert.match(content, /<MoveResult place="sheet"/, "phones: a sheet in the dock, above the bar");
   assert.match(screen, /popover\(moreBlock, "More context"/, "desktop: More context's popover on its button");
-  assert.match(screen, /popover\(laterBlock, "Later"/, "desktop: Later's popover on its button");
+  assert.match(screen, /popover\(laterBlock, tr\("moves\.snoozeFlag"\)/, "desktop: Later's popover on its button");
   assert.match(screen, /sheet && !typingInContent/, "the sheet stays while its own ask box has focus, so it stays above the keyboard");
   // MoveResult is the shared More context component's (client/more-context.tsx), used by every question surface.
   const shared = await readFile(join(ROOT, "client/more-context.tsx"), "utf8");

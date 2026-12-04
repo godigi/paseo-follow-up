@@ -1,0 +1,1 @@
+- A half-written answer to a question is kept: your pick, note or own answer and pasted images stay when the question leaves the screen and comes back, or after a reload, and the chat and the workspace view show the same draft.

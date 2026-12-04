@@ -18,6 +18,8 @@ register("./support/native/hooks.mjs", import.meta.url);
 type Node = { type: unknown; props: Record<string, any> };
 const { create, act } = await import("react-test-renderer" as string) as { create: (el: unknown) => { root: { findAll(f: (n: Node) => boolean): Node[] }; unmount(): void }; act: (f: () => Promise<void> | void) => Promise<void> };
 const { QuestionBody } = await import("../client/questions");
+// Each card starts with nothing drafted: an unsent draft is kept per question (an-answer-in-progress-is-never-lost).
+const { forgetDrafts } = await import("../client/question-draft");
 // Each case renders the same question: start each with nothing kept from the last (open-work-survives-a-view-rebuild).
 const { forgetKept } = await import("../client/kept");
 beforeEach(() => forgetKept());
@@ -52,6 +54,7 @@ function fakeHost(init: Partial<Pick<HostDictation, "unavailable" | "status" | "
 }
 
 async function card(props: Record<string, unknown> = { dictate: true }) {
+  forgetDrafts();
   const w = workspace({ questions: [question] });
   const client = testQueryClient();
   let r!: ReturnType<typeof create>;

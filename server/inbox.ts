@@ -19,6 +19,7 @@ import { followUpObligations } from "../shared/follow-up";
 import { configuredReviewers, reviewerLabel, withoutAuthor } from "../shared/reviewers";
 import { classify, compactionOnly, finishedReply, turnPrompt, type Sources } from "./inbox-classifier";
 import { isCompactCommand } from "../shared/status";
+import { isAnswerDelivery } from "../shared/message-sender";
 import { STALE_BRIEF } from "../shared/errors";
 import type { Question } from "../shared/questions";
 import { briefAnswer, briefAsks, briefAnswers, briefOrigin, briefQuestionsEvent, briefStep, pickBrief, shouldReopen, validPick, type Brief, type BriefEvent, type BriefKind, type BriefSources, type NeedsYouRecord, type PrState } from "../shared/brief";
@@ -265,6 +266,8 @@ export type BriefHost = {
   workspaceId?(agentId: string): Promise<string | null>;
   /** A brief collapsed; its decisions stored as questions may need settling. */
   settled?(agentId: string, brief: Brief): Promise<void>;
+  /** Whether a question this brief points at is still open, or isn't there to read. */
+  openAsk?(brief: Brief): Promise<boolean>;
 };
 /** Sends one message to the brief's agent. */
 export type Send = (text: string, messageId: string) => Promise<void>;
@@ -462,9 +465,21 @@ export class Inbox {
     // continuation after compaction or a schedule start a turn but leave the card open: its questions still are.
     // A developer's /compact asks for a compaction, not an answer: the ask stays open (a-compaction-is-not-a-finish).
     const answers = sender === "tom" && !isCompactCommand(prompt.message?.text);
-    const brief: BriefEvent = answers ? { type: "message", text: prompt.message?.text ?? null } : { type: "turn_start" };
+    // an-unrelated-answer-keeps-an-open-ask: an answer Follow-up delivers while the open brief still names an
+    // unanswered question answers neither the card nor its flag.
+    const keepsAsk = answers && await this.keepsAsk(root.rootId, prompt.message?.text);
+    const brief: BriefEvent = answers && !keepsAsk ? { type: "message", text: prompt.message?.text ?? null } : { type: "turn_start" };
     // A turn runs only once Paseo has unarchived the agent, so its start reopens an archived row (shared/reopen.ts).
-    await this.apply([...await this.reopening(root.rootId, true), { agentId: root.rootId, event: { type: "message", from: answers ? "tom" : "automation" }, brief: () => brief }]);
+    await this.apply([...await this.reopening(root.rootId, true), { agentId: root.rootId, event: { type: "message", from: answers ? "tom" : "automation", ...(keepsAsk ? { keepsAsk } : {}) }, brief: () => brief }]);
+  }
+
+  /** This message delivers answers, and the agent's open brief still points at a question that is open or missing. */
+  private async keepsAsk(agentId: string, text: string | null | undefined): Promise<boolean> {
+    if (!isAnswerDelivery(text)) return false;
+    const brief = (await this.store.snapshot()).entries[agentId]?.brief;
+    if (brief?.state !== "open" || !brief.questionIds.length) return false;
+    // Unreadable questions are not settled ones: keeping the ask hides nothing.
+    return await this.o.briefs?.openAsk?.(brief).catch(() => true) ?? false;
   }
 
   async turnEnded(agent: { id: string; workspaceId: string | null; parentAgentId?: string | null }, outcome: { kind: "completed" } | { kind: "failed"; error: { message: string } } | { kind: "canceled"; reason: string }, turnId: string | null): Promise<void> {

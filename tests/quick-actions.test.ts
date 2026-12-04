@@ -265,7 +265,7 @@ test("every surface that describes a question says when its answer wasn't sent",
   const source = await readFile(join(import.meta.dirname, "..", "client", "questions.tsx"), "utf8");
   assert.match(source, /export function meanwhile\(w: ListWorkspace, q: ListQuestion, pending: PendingAnswer \| null \| undefined\)/, "the pending answer is a required argument");
   const row = await readFile(join(import.meta.dirname, "..", "client", "needs-you.tsx"), "utf8");
-  assert.match(row, /const pending = usePendingAnswer\(w\.id, questionId\);[\s\S]*meanwhile\(w, q, pending\)/);
+  assert.match(row, /const pending = usePendingAnswer\(w\.id, q \? answerKeyId\(q\) : questionId\);[\s\S]*meanwhile\(w, q, pending\)/);
   for (const f of (await readdir(join(import.meta.dirname, "..", "client"))).filter(f => f.endsWith(".tsx"))) {
     const text = await readFile(join(import.meta.dirname, "..", "client", f), "utf8");
     for (const m of text.matchAll(/meanwhile\(([^)]*)\)/g)) if (!m[1].startsWith("w: Workspace")) assert.equal(m[1].split(",").length, 3, `${f}: meanwhile(${m[1]}) must pass the pending answer`);

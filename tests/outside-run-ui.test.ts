@@ -145,7 +145,7 @@ test("the owner's state from Paseo's plugin list: disabled keeps the run with ow
 
 test("Remove on an owner's item says it's still open there, and sends nothing", () => {
   const w = workspace({ prs: [], outsideRun: run({ asks: [ask()], stuck: [stuck] }) });
-  assert.deepEqual(dismissItem(w, "question:Progress Q1", DEVELOPER, clock), { name: "Progress Q1", owner: "Progress" });
+  assert.deepEqual(dismissItem(w, "question:Progress Q1", DEVELOPER, clock, `Progress Q1|${allQuestions(w)[0]!.askedAt}`), { name: "Progress Q1", owner: "Progress" });
   assert.equal(dismissItem(w, `stuck:${stuck.id}`, DEVELOPER, clock).owner, "Progress");
   assert.equal(removedMessage("Progress Q1", "Progress"), "Removed Progress Q1. Progress still shows it open; the agent wasn't messaged.");
   assert.equal(removedMessage("Q3"), "Removed Q3. The agent wasn't messaged.");

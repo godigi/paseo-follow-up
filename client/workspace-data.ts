@@ -10,6 +10,8 @@ import { workspaceKey } from "./keys";
 import type { Workspace } from "../shared/model";
 import { pendingAnswers, pendingKey, settlePendingAnswers, subscribePendingAnswers } from "./pending-answers";
 import { settledAnswers, withPendingAnswers } from "../shared/optimistic-answers";
+import { pendingRemovals, settleRemovals, subscribePendingRemovals } from "./pending-removals";
+import { settledRemovals, withPendingRemovals } from "../shared/optimistic-removals";
 import { isArchivedEntry, newerReadStamps, provisionalWorkspace, splitReadStamps, type ListWorkspace } from "../shared/list";
 import { onReviewerConfig, reviewerConfig } from "../shared/reviewers";
 import { noReviewReposVersion, onNoReviewRepos } from "../shared/pr-workflow";
@@ -41,6 +43,8 @@ export async function readWorkspace(read: (input: { workspaceId: string }) => Pr
     // The worker's copy settles answers it recorded, or that were answered or withdrawn elsewhere (answering-is-optimistic).
     const settled = settledAnswers(reply.workspace, pendingAnswers(), pendingKey);
     if (settled.length) settlePendingAnswers(settled);
+    const gone = settledRemovals(reply.workspace, pendingRemovals());
+    if (gone.length) settleRemovals(gone);
   }
   return reply;
 }
@@ -65,7 +69,9 @@ export function useWorkspace(live: LiveStore | undefined, workspaceId: string, o
   // Read stamps (when each PR was last checked) come from the list copy, pushed by the feed after a read lands, so a
   // newer check never needs this workspace read again (invariant 150, opening-reads-the-workspace-once).
   const stamps = useMemo(() => listed ? splitReadStamps(listed).stamps : null, [listed]);
-  const base = useMemo(() => read$ && newerReadStamps(withPendingAnswers(read$, pending, pendingKey), stamps), [read$, pending, stamps]);
+  // every-remove-is-instant: and its removals in flight, so a removed card or dismissed item is gone on the click.
+  const removed = useSyncExternalStore(subscribePendingRemovals, pendingRemovals, pendingRemovals);
+  const base = useMemo(() => read$ && newerReadStamps(withPendingRemovals(withPendingAnswers(read$, pending, pendingKey), removed), stamps), [read$, pending, removed, stamps]);
   // Needs you is computed with the reviewer lists (shared/reviewers.ts, shared/pr-workflow.ts): when they change, the
   // copy already read is drawn again as a new object, so what was memoised on it is computed again, with no read.
   // Anything else keeps the object (a list push with no newer stamp redraws nothing).

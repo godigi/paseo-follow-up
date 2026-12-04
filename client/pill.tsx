@@ -1,3 +1,4 @@
+import { MOVE_TEST_IDS } from "./move-testids";
 import { allQuestions, ownerPillShows, withoutOwnerItems } from "../shared/outside-run";
 import { useKept } from "./kept";
 import { useState, useSyncExternalStore } from "react";
@@ -9,7 +10,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useRpc, type PluginButtonContentProps, type PluginButtonIconProps, type PluginButtonRegistration, type PluginClientContext } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { browserStatusRpc } from "../shared/contracts";
-import { activeNeeds, needsYou, type NeedItem } from "../shared/attention";
+import { activeNeeds, isDeveloperAsk, needsYou, type NeedItem } from "../shared/attention";
 import { briefQuestionIds, echoedItems, HEADLINE_ICON, todoLine, HEADLINE_TONE, pillState, todoLabel, withoutBriefQuestions, type PillState } from "../shared/headline";
 import { snoozeUntil, type InboxRow } from "../shared/inbox";
 import { laterChoices } from "../shared/row-menu";
@@ -24,10 +25,12 @@ import { NeedsYouList } from "./needs-you";
 import { PrSheet } from "./pr-sheet";
 import { QuestionSheet, QuestionStepper } from "./questions";
 import { useReviewerSettings } from "./reviewers";
+import { textNow, useText } from "./i18n";
+import type { TextKey } from "../shared/i18n";
 
 export const PILL_ID = "follow-up";
 /** The pill's title in a move's Undo window; the label itself comes from pillState ("Signed off", "Later", "Done"). */
-const UNDO_TITLE: Record<string, string> = { sign_off: "Signed off", later: "Moved to Later" };
+const UNDO_TITLE: Record<string, TextKey> = { sign_off: "moves.signedOff", later: "moves.movedToLater" };
 
 
 type Deps = { inbox: InboxStore; live: LiveStore; openPanel: (workspaceId: string) => void; openNext: (from: string) => void };
@@ -49,6 +52,15 @@ export function targets(rows: InboxRow[], workspaces: ListWorkspace[], now: numb
   return out;
 }
 
+/**
+ * What the pill and its popover list for a workspace: what counts now, so the title and the popover read the same
+ * needs. With everything in Later, the popover still lists it all (its moves work from there).
+ */
+function pillNeeds(w: ListWorkspace, now: number): NeedItem[] {
+  const active = activeNeeds(w, now);
+  return active.length ? active : needsYou(w, now);
+}
+
 const stateFor = (t: Target | undefined, recent: { agentIds: string[]; at: number; kind?: "sign_off" | "later" | "later_ws" } | null, now: number, done = false): PillState =>
   t ? pillState({ row: t.row, items: t.items, recent, done, now, run: t.workspace?.mainAgentId === t.agentId ? t.workspace.outsideRun : null }) : null;
 
@@ -59,7 +71,7 @@ function useTarget(deps: Deps, agentId: string, workspaceId: string) {
   const now = Date.now();
   const row = deps.inbox.rows().find(r => r.agentId === agentId) ?? null;
   const w = deps.live.get(workspaceId) ?? null;
-  const items = w && w.mainAgentId === agentId ? withoutOwnerItems(needsYou(w, now), w) : [];
+  const items = w && w.mainAgentId === agentId ? withoutOwnerItems(pillNeeds(w, now), w) : [];
   const target: Target = { agentId, workspaceId, row, workspace: w, items };
   return { target, state: stateFor(target, deps.inbox.recent(), now, deps.inbox.doneWindow(agentId)), now };
 }
@@ -98,10 +110,12 @@ export function contributeFollowUpPill(client: PluginClientContext, deps: Deps) 
     }
     for (const [agentId, { target, state }] of wanted) try {
       const undo = state.mode === "undo";
-      const label = undo ? state.label : state.headline.label;
+      const tr = textNow();
+      // The undo window's label is a status word ("Later" after the move), its own key apart from the move's.
+      const label = !undo ? state.headline.label : state.label === "Later" ? tr("moves.laterStatus") : state.label === "Signed off" ? tr("moves.signedOff") : state.label;
       // The tooltip (and accessible name) says whose pill it is and what kind of ask. On phones the host shows it as the
       // sheet's title right above the popover, which carries the ask itself in full, so the title doesn't repeat it.
-      const title = undo ? `Follow-up · ${state.label === "Done" ? "Done" : UNDO_TITLE[recent?.kind ?? "sign_off"] ?? "Signed off"}` : `Follow-up · ${state.headline.label}`;
+      const title = undo ? `Follow-up · ${state.label === "Done" ? "Done" : tr(UNDO_TITLE[recent?.kind ?? "sign_off"] ?? "moves.signedOff")}` : `Follow-up · ${state.headline.label}`;
       const key = `${state.mode}|${label}|${title}`;
       // Always a popover, Undo included: Paseo 0.16 draws a chevron on popover pills, so switching kinds for the undo
       // window made the chevron and the pill's width jump (tests/pill-popover.test.ts).
@@ -120,9 +134,9 @@ export function contributeFollowUpPill(client: PluginClientContext, deps: Deps) 
   return () => { offInbox(); offLive(); clearInterval(ticker); if (undoTimer) clearTimeout(undoTimer); for (const p of pills.values()) p.pill.remove(); pills.clear(); };
 }
 
-function Chip({ title, onPress, theme, compact }: { title: string; onPress: () => void; theme: Theme; compact: boolean }) {
+function Chip({ title, onPress, theme, compact, testID, laterLabel }: { testID: string; title: string; laterLabel: string; onPress: () => void; theme: Theme; compact: boolean }) {
   const c = theme.colors;
-  return <Pressable accessibilityRole="button" accessibilityLabel={`Later: ${title}`} onPress={onPress} hitSlop={compact ? 0 : 3}
+  return <Pressable testID={testID} accessibilityRole="button" accessibilityLabel={`${laterLabel}: ${title}`} onPress={onPress} hitSlop={compact ? 0 : 3}
     style={(s: { pressed: boolean; hovered?: boolean }) => ({ minHeight: compact ? 44 : 26, paddingHorizontal: compact ? 14 : 9, borderRadius: 999, borderWidth: 1, borderColor: c.border, alignItems: "center", justifyContent: "center", backgroundColor: s.pressed || s.hovered ? c.surface2 : "transparent" })}>
     <Text numberOfLines={1} style={{ color: c.foreground, fontSize: compact ? 13 : 12, lineHeight: compact ? 18 : 16 }}>{title}</Text>
   </Pressable>;
@@ -147,7 +161,7 @@ export function PillPopover(props: PluginButtonContentProps & { deps: Deps }) {
   const { deps } = props;
   const agentId = props.context === "agent" ? props.agentId : "";
   const touch = props.layout.compact;
-  const c = props.theme.colors; const t = text(c, touch);
+  const c = props.theme.colors; const t = text(c, touch); const tr = useText();
   const { target, state, now } = useTarget(deps, agentId, props.workspaceId);
   const browserRead = useRpc(browserStatusRpc);
   const main = !!target.workspace && target.workspace.mainAgentId === agentId;
@@ -168,10 +182,16 @@ export function PillPopover(props: PluginButtonContentProps & { deps: Deps }) {
   const row = target.row;
   const flagged = state?.mode === "flag";
   const running = !!row && ["running", "initializing"].includes(row.status);
-  // The flagged brief's own decision is its ask above; don't repeat it as Q1 in the stepper or the count.
-  const asked = briefQuestionIds(row);
+  // The flagged brief's own decision is its ask above; don't repeat it as Q1 in the stepper or the count. A brief that
+  // doesn't headline (its row is in Later) says nothing, so its questions are the popover's to show.
+  const headlining = flagged ? row : null;
+  const asked = briefQuestionIds(headlining);
   const asking = !!w && allQuestions(w).some(q => questionOpen(q) && !q.outside?.answeredThere && !asked.has(q.id));
-  const items = w ? withoutBriefQuestions(needsYou(w, now), row) : [];
+  const mine = w ? pillNeeds(w, now) : [];
+  const items = withoutBriefQuestions(mine, headlining);
+  // Questions or unsent answers beside the flag (the owner pill's asks too): Later says it moves the flag only.
+  const mixed = !!target.workspace && needsYou(target.workspace, now).some(isDeveloperAsk);
+  const laterWord = tr(mixed ? "moves.snoozeFlag" : "moves.later");
   const done = (work: () => void) => { props.close(); work(); };
   const headline = state && state.mode !== "undo" ? state.headline : null;
   // an-ask-outranks-a-pr-flag: while the workspace has something to act on, the popover leads with it and Sign off
@@ -182,14 +202,14 @@ export function PillPopover(props: PluginButtonContentProps & { deps: Deps }) {
   // say-it-once: a to-do that only repeats the headline keeps its controls, not its title.
   const echoed = flagged ? echoedItems(items, headline, row) : new Set<string>();
   // The count is said once (todoLine): the header's meta when the ask leads, else the section header when items show.
-  const countText = todoLabel(items.length ? items : withoutBriefQuestions(target.items, row));
+  const countText = todoLabel(items.length ? items : withoutBriefQuestions(target.items, headlining));
 
   // 3. The workspace's own items, only when there are some: above Sign off while they are the ask (askFirst), else below it.
   const workspaceSection = w && (asking || items.length > 0) && <View style={{ gap: 8, paddingTop: flagged && !askFirst ? 12 : 0, borderTopWidth: flagged && !askFirst ? 1 : 0, borderTopColor: c.border }}>
     {count.section && <Text style={touch ? t.section : [t.small, { fontWeight: "600" }]}>In this workspace · {todoLabel(items)}</Text>}
     {asking
       ? <QuestionStepper workspace={w} theme={props.theme} compact={touch} bodyMaxHeight={touch ? undefined : 200} onDetails={setQuestion} onAnswered={() => deps.live.refresh()} />
-      : <NeedsYouList workspace={w} theme={props.theme} compact={touch} flush untitled={echoed}
+      : <NeedsYouList workspace={w} theme={props.theme} compact={touch} flush untitled={echoed} only={new Set(mine.map(i => i.key))}
         actions={{ after: () => deps.live.refresh(), openPr: (key, intent) => setSheet({ key, intent }), openQuestion: setQuestion }} />}
     {asking && items.some(i => i.kind !== "question" && !echoed.has(i.key)) && <Text numberOfLines={2} style={t.small}>Also: {items.filter(i => i.kind !== "question" && !echoed.has(i.key)).map(i => i.title).join(" · ")}</Text>}
     {full && <PrSheet workspace={full} prKey={sheet?.key ?? null} intent={sheet?.intent ?? null} theme={props.theme} compact={touch} browserReady={browser.data?.ready ?? false} onClose={() => { setSheet(null); deps.live.refresh(); }} />}
@@ -232,15 +252,15 @@ export function PillPopover(props: PluginButtonContentProps & { deps: Deps }) {
     {/* 2. Sign off, with "& next" beside it, then Later. Only for a flagged agent. */}
     {flagged && <View style={{ gap: 10, ...(askFirst ? { paddingTop: 12, borderTopWidth: 1, borderTopColor: c.border } : {}) }}>
       <View style={{ flexDirection: "row", gap: 8 }}>
-        <Button theme={props.theme} compact={touch} grow={touch} kind={askFirst ? "secondary" : "primary"} icon="Check" title="Sign off" accessibilityHint="Clears this agent from Needs you"
+        <Button testID={MOVE_TEST_IDS.signOff} theme={props.theme} compact={touch} grow={touch} kind={askFirst ? "secondary" : "primary"} icon="Check" title={tr("moves.signOff")} accessibilityHint={tr("moves.signOffHint")}
           onPress={() => done(() => void deps.inbox.signOff([agentId]))} />
-        <Button theme={props.theme} compact={touch} grow={touch} icon="ArrowRight" title="Sign off & next"
+        <Button theme={props.theme} compact={touch} grow={touch} icon="ArrowRight" testID={MOVE_TEST_IDS.signOffNext} title={tr("moves.signOffNext")}
           onPress={() => done(() => { void deps.inbox.signOff([agentId]); deps.openNext(agentId); })} />
       </View>
       {/* Later's choices wrap onto a second line where they don't fit (nothing-hides-past-the-edge), phones included. */}
-      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: touch ? 8 : 6 }}>
-        <Text style={[t.meta, { marginRight: 2 }]}>Later</Text>
-        {laterChoices(new Date()).map(([id, title]) => <Chip key={id} title={touch ? title.replace(/^In 1 hour$/, "1 hour") : title} theme={props.theme} compact={touch} onPress={() => done(() => void deps.inbox.snooze([agentId], snoozeUntil(id, new Date())))} />)}
+      <View testID={MOVE_TEST_IDS.later} style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: touch ? 8 : 6 }}>
+        <Text style={[t.meta, { marginRight: 2 }]}>{laterWord}</Text>
+        {laterChoices(new Date(), tr).map(([id, title]) => <Chip key={id} testID={`${MOVE_TEST_IDS.later}-${id}`} title={touch && id === "hour" ? tr("laterChoices.hourShort") : title} laterLabel={laterWord} theme={props.theme} compact={touch} onPress={() => done(() => void deps.inbox.snooze([agentId], snoozeUntil(id, new Date())))} />)}
       </View>
     </View>}
 

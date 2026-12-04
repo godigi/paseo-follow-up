@@ -17,7 +17,7 @@ import { testQueryClient } from "./support/query-client";
 import { Engine, type Gateway, type Runtime } from "../server/engine";
 import { Store } from "../server/store";
 import { dismissItem, dismissedNeeds, undoDismissItem } from "../server/dismiss";
-import { activeNeeds, allNeeds, needsYou, reviewersAskStands, type NeedItem } from "../shared/attention";
+import { activeNeeds, allNeeds, needsYou, reviewersAskStands, type NeedItem, seenOf } from "../shared/attention";
 import { agentActor, DEVELOPER } from "../shared/actor";
 import { briefStep, collapsedLine, outcomeLabel, type Brief } from "../shared/brief";
 import { DISMISSED_ASK_NOTE, newEntry, reduce, sameAsk } from "../shared/inbox";
@@ -63,7 +63,8 @@ for (const k of KINDS) test(`${k.kind}: dismiss hides it and every count drops; 
   const item = needsYou(w, clock).find(i => i.kind === k.kind);
   assert.ok(item, `the fixture shows a ${k.kind} item`);
   const before = needsYou(w, clock).length;
-  const r = dismissItem(w, item.key, DEVELOPER, clock);
+  // An answer and an undelivered message are removed only as the screen saw them (a-stale-remove-or-retry-is-declined).
+  const r = dismissItem(w, item.key, DEVELOPER, clock, seenOf(item));
   assert.ok(r.name.length > 0);
   assert.ok(!needsYou(w, clock).some(i => i.key === item.key), "gone from Needs you");
   assert.equal(needsYou(w, clock).length, before - 1, "the count drops");
@@ -74,7 +75,7 @@ for (const k of KINDS) test(`${k.kind}: dismiss hides it and every count drops; 
   assert.throws(() => dismissItem(w, item.key, DEVELOPER, clock), /already dismissed/);
   undoDismissItem(w, item.key, DEVELOPER);
   assert.ok(needsYou(w, clock).some(i => i.key === item.key), "Undo brings it back");
-  dismissItem(w, item.key, DEVELOPER, clock);
+  dismissItem(w, item.key, DEVELOPER, clock, seenOf(item));
   k.change(w);
   assert.ok(needsYou(w, clock).some(i => i.kind === k.kind), "a real change is news: it comes back");
   assert.deepEqual(dismissedNeeds(w, clock), [], "and workspace_status no longer calls it dismissed");
@@ -199,7 +200,9 @@ test("the row: every kind draws the x top right, and it sends only follow.dismis
     const armed = r.root.findAll(n => typeof n.props.onPress === "function" && n.props.accessibilityLabel === name);
     assert.ok(armed.length > 0, `${k.kind}: armed, Remove is named for the item`);
     await act(async () => { armed[0].props.onPress(); await new Promise(res => setTimeout(res, 20)); });
-    assert.deepEqual(rpcCalls.map(x => [x.name, x.input]), [["follow.dismiss", { workspaceId: "workspace", key: items[0].key }]], `${k.kind}: nothing but the dismiss`);
+    // An outside ask or a delivery failure says which occurrence its x showed (a-stale-remove-or-retry-is-declined).
+    const seen = seenOf(items[0]);
+    assert.deepEqual(rpcCalls.map(x => [x.name, x.input]), [["follow.dismiss", { workspaceId: "workspace", key: items[0].key, ...(seen ? { seen } : {}) }]], `${k.kind}: nothing but the dismiss`);
     assert.equal(moved, 1, `${k.kind}: the surface moves on (Catch up settles the card)`);
     r.unmount();
   }

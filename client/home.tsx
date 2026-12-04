@@ -1,3 +1,5 @@
+import { useText } from "./i18n";
+import { MOVE_TEST_IDS } from "./move-testids";
 import { allQuestions } from "../shared/outside-run";
 import { useKept } from "./kept";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -17,9 +19,9 @@ import { Icon, Modal, useToast } from "@getpaseo/plugin/client/ui";
 import { ScrollView } from "./keyboard";
 import { useQuery } from "@tanstack/react-query";
 import { browserStatusRpc, controlRpc, inboxBriefRpc, sendRpc } from "../shared/contracts";
-import { needsYou, workspaceSnoozed } from "../shared/attention";
+import { isDeveloperAsk, laterNeeds, needsYou, workspaceSnoozed } from "../shared/attention";
 import { briefAsks, briefCardShown, liveBrief } from "../shared/brief";
-import { briefPane, followUpLog, lastWorkdayEnd, nextNeeds, paneButtons, prChipSpoken, sameText, sinceLabel, type HomeGroupId, type HomeModel, type LogLine, type Workstream } from "../shared/home";
+import { addedRow, briefPane, flagAgentOf, paneNeeds, rowFor, followUpLog, lastWorkdayEnd, nextNeeds, paneButtons, prChipSpoken, sameText, sinceLabel, type HomeGroupId, type HomeModel, type LogLine, type Workstream } from "../shared/home";
 import { age, backLabel, snoozeUntil, type InboxRow } from "../shared/inbox";
 import { errorText } from "../shared/errors";
 import { prLinksByNumber } from "../shared/presentation";
@@ -176,7 +178,10 @@ function HomeBody(props: PluginScreenProps & { deps: HomeDeps; onboarding: Onboa
     if (compact) deps.openPanel(workspaceId); else setTimeout(() => deps.openPanel(workspaceId), 900);
   } : undefined, [navigation, compact, deps]);
   const archivedIds = useCallback(() => new Set(deps.sources.live.archived().map(w => w.id)), [deps.sources.live]);
-  useNextRelay(inbox, params, openAgentRow, openWorkspaceRelay, archivedIds);
+  // Home's Needs-you rows, for a "next" asked from outside Home (nextAgent).
+  const needsRows = useRef<Workstream[]>([]); needsRows.current = model.groups.find(g => g.id === "needs")?.items ?? [];
+  const homeNeeds = useCallback(() => needsRows.current, []);
+  useNextRelay(inbox, params, openAgentRow, openWorkspaceRelay, archivedIds, homeNeeds);
   useEffect(() => { if (params.select) setSelected(`agent:${params.select}`); }, [params.select]);
   // An already-open Home asked to show an item (the sidebar view's Overseer row: Start and Restart live here). `at` makes
   // the same item twice a second request.
@@ -186,7 +191,7 @@ function HomeBody(props: PluginScreenProps & { deps: HomeDeps; onboarding: Onboa
   const route = compact && deps.openItem ? deps.openItem : null;
   const onSelect = useCallback((key: string) => { if (route) route(key); else setSelected(key === BRIEF_KEY ? null : key); }, [route]);
   // A key names a row (`ws:…`, an agent row) or, from a ⌘K or chat link, an agent (`agent:<id>`): one lookup for both.
-  const resolve = (key: string | null) => key ? model.byKey.get(key) ?? (key.startsWith("agent:") ? [...model.byKey.values()].find(x => x.agentId === key.slice(6)) ?? null : null) : null;
+  const resolve = (key: string | null) => key ? rowFor(model, key) ?? (key.startsWith("agent:") ? [...model.byKey.values()].find(x => x.agentId === key.slice(6) && x.purpose !== "rest") ?? null : null) : null;
   const current = resolve(selected);
   const tracked = useSyncExternalStore(deps.sources.live.subscribe, deps.sources.live.version, deps.sources.live.version);
   const rows = useInbox(inbox, () => inbox.rows());
@@ -501,21 +506,24 @@ function DetailPane({ s, model, theme, compact, deps, openFull, signOffNext, ask
   /** The row menu's Answer: open this question's card (n changes on every pick, so the same question reopens). */
   ask?: { id: string; n: number } | null;
 }) {
+  const tr = useText();
   const c = theme.colors; const t = text(c, compact);
   const toast = useToast();
   const { inbox, live } = deps.sources;
-  const row = useInbox(inbox, () => s.agentId ? inbox.rows().find(r => r.agentId === s.agentId) ?? null : null);
+  // A row added beside a workspace's others shows no agent's flag, brief, permissions or sign-off (flagAgentOf).
+  const flagAgent = flagAgentOf(s);
+  const row = useInbox(inbox, () => flagAgent ? inbox.rows().find(r => r.agentId === flagAgent) ?? null : null);
   // The open row paints from the list form at once; its PR sheet and question sheet draw detail the list leaves out,
   // so they wait for the full workspace, read once (useWorkspace). Until it answers, the list form draws the rest.
   const { workspace: full, failure, shown, partial } = useWorkspace(live, s.workspaceId ?? "");
   const listed = useSyncExternalStore(live.subscribe, () => s.workspaceId ? live.get(s.workspaceId) : undefined, () => undefined);
   const w: ListWorkspace | undefined = openRowCopy<ListWorkspace>(listed, full);
-  const agent = useAgentLive(s.agentId);
+  const agent = useAgentLive(flagAgent);
   // This pane draws the agent's Chat section, so its row doesn't peek (shared/peek.ts timelineOnScreen).
   useMarkTimelineOnScreen(s.agentId);
   const readBrief = useRpc(inboxBriefRpc);
   const control = useRpc(controlRpc);
-  const brief = useQuery({ queryKey: ["follow-up", "home-brief", s.agentId, row?.seq ?? 0], queryFn: () => readBrief({ agentId: s.agentId! }), enabled: !!s.agentId && !!row?.brief });
+  const brief = useQuery({ queryKey: ["follow-up", "home-brief", flagAgent, row?.seq ?? 0], queryFn: () => readBrief({ agentId: flagAgent! }), enabled: !!flagAgent && !!row?.brief });
   const browserRead = useRpc(browserStatusRpc);
   const [sheet, setSheet] = useKept<{ key: string; intent: "merge" | "reviewers" } | null>(`home:${s.key}:sheet`, null);
   const browser = useQuery({ queryKey: browserKey, queryFn: () => browserRead({}), enabled: !!sheet, staleTime: 0, refetchOnMount: "always" });
@@ -526,8 +534,12 @@ function DetailPane({ s, model, theme, compact, deps, openFull, signOffNext, ask
   useQuestionOpener(w?.id, setQuestion);
   const [laterOpen, setLaterOpen] = useKept(`home:${s.key}:later`, false);
   const [busy, setBusy] = useState<string | null>(null);
-  const b = liveBrief(brief.data?.brief);
-  const asks = w ? needsYou(w) : [];
+  const b = flagAgent ? liveBrief(brief.data?.brief) : null;
+  // The pane shows the workspace's needs, an added row's pane only its own (paneNeeds).
+  const needs = w ? needsYou(w) : [];
+  const asks = paneNeeds(needs, s);
+  // Questions or unsent answers beside the flag: Later says it moves the flag only (no-snooze-hides-a-question).
+  const mixed = needs.some(isDeveloperAsk);
   const items = asks.map(i => i.kind);
   // Say it once: when a Needs-you row already carries the row's line (a question's title or detail), skip the headline.
   const echoed = !!s.line && asks.some(i => sameText(i.title, s.line) || ("detail" in i && sameText(i.detail, s.line)));
@@ -548,16 +560,27 @@ function DetailPane({ s, model, theme, compact, deps, openFull, signOffNext, ask
   };
   const respond = (p: Permission, response: { behavior: "allow" | "deny"; selectedActionId?: string; message?: string }) =>
     run(`perm:${p.id}`, () => agent.handle!.respondToPermission({ requestId: p.id, response: response as never }), response.behavior === "allow" ? "Allowed" : "Denied");
+  // The reply goes to the row's agent. A row added beside the workspace's others has no flag's handle (`agent`), and
+  // a reply from it clears nothing.
+  const paseo = usePaseo();
+  const reply = async (words: string, images?: { data: string; mimeType: string }[]) => {
+    await paseo.agents.ref(s.agentId!).send(words, images?.length ? { images } : undefined);
+    inbox.refresh();
+  };
+  // "Sending clears Needs you" isn't true where questions stay or the row holds no flag.
+  const replyHint = addedRow(s) || mixed ? null : undefined;
   const color = glyphColor(s, c, compact);
 
   // A snoozed row says when it comes back and offers Bring back now, on every width.
-  // The workspace's own Later (a workspace-only Needs-you row) reads the same and comes back the same way.
-  const wsSnooze = !row?.needs && w && s.key === `ws:${w.id}` && w.snooze && workspaceSnoozed(w, asks, Date.now()) ? w.snooze : null;
+  // The workspace's own Later (its row, or the one beside it holding what was put off) reads the same and comes back
+  // the same way.
+  const putOff = w ? laterNeeds(w, needs, Date.now()) : [];
+  const wsSnooze = !row?.needs && w && w.snooze && (s.purpose === "rest" && putOff.length || s.key === `ws:${w.id}` && s.purpose !== "asks" && workspaceSnoozed(w, needs, Date.now())) ? w.snooze : null;
   const later = row?.needs && row.snooze ? { until: row.snooze.until, back: () => inbox.unsnooze([s.agentId!]) }
     : wsSnooze && w ? { until: wsSnooze.until, back: async () => { await control({ workspaceId: w.id, snooze: null }); live.refresh(); } } : null;
   // Workspace Later under an agent flag: the agent's row shows, and the workspace's own items stay put off until their
   // time (the developer chose that; a new item still breaks it). Said in the pane so it isn't hidden (docs/needs-you.md).
-  const wsUnder = row?.needs && w && w.snooze && s.key !== `ws:${w.id}` && workspaceSnoozed(w, asks, Date.now()) ? w.snooze : null;
+  const wsUnder = row?.needs && w && w.snooze && s.key !== `ws:${w.id}` && putOff.length ? w.snooze : null;
   const laterText = later ? `Later ${laterLabel(later.until, Date.now())}` : "";
   const ago = s.at ? age(s.at, Date.now()) : "";
   const metaRest = [laterText, ago === "now" ? "just now" : ago, s.project].filter(Boolean).join(" · ");
@@ -598,17 +621,18 @@ function DetailPane({ s, model, theme, compact, deps, openFull, signOffNext, ask
     </View>
   </View>;
 
+  const laterOpenTitle = tr(mixed ? "moves.snoozeFlagOpen" : "moves.laterOpen");
   const canMove = plan.buttons.includes("sign_off") || plan.buttons.includes("later");
   const actionBar = !compact && (plan.buttons.includes("sign_off") || plan.buttons.includes("later")) && <View style={{ gap: 8 }}>
     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-      <Button nativeID={PANE_PRIMARY} theme={theme} compact={compact} kind={plan.primary === "sign_off" ? "primary" : "secondary"} icon={signOffIcon} title="Sign off" loading={busy === "sign_off"}
+      <Button nativeID={PANE_PRIMARY} theme={theme} compact={compact} kind={plan.primary === "sign_off" ? "primary" : "secondary"} icon={signOffIcon} testID={MOVE_TEST_IDS.signOff} title={tr("moves.signOff")} loading={busy === "sign_off"}
         onPress={() => void run("sign_off", () => inbox.signOff([s.agentId!]))} />
-      <Button theme={theme} compact={compact} icon="ArrowRight" title="Sign off & next" onPress={() => signOffNext(s)} />
-      <Button theme={theme} compact={compact} icon="AlarmClock" title="Later…" onPress={() => setLaterOpen(v => !v)} />
+      <Button theme={theme} compact={compact} icon="ArrowRight" testID={MOVE_TEST_IDS.signOffNext} title={tr("moves.signOffNext")} onPress={() => signOffNext(s)} />
+      <Button theme={theme} compact={compact} icon="AlarmClock" testID={MOVE_TEST_IDS.later} title={laterOpenTitle} onPress={() => setLaterOpen(v => !v)} />
     </View>
     {laterOpen && <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-      {laterChoices(new Date()).map(([k, label]) =>
-        <Button key={k} theme={theme} compact={compact} kind="ghost" title={label} onPress={() => { setLaterOpen(false); void inbox.snooze([s.agentId!], snoozeUntil(k, new Date())); }} />)}
+      {laterChoices(new Date(), tr).map(([k, label]) =>
+        <Button key={k} testID={`${MOVE_TEST_IDS.later}-${k}`} theme={theme} compact={compact} kind="ghost" title={label} onPress={() => { setLaterOpen(false); void inbox.snooze([s.agentId!], snoozeUntil(k, new Date())); }} />)}
     </View>}
   </View>;
 
@@ -630,19 +654,19 @@ function DetailPane({ s, model, theme, compact, deps, openFull, signOffNext, ask
     </View>)}
   </View>;
 
-  const laterTimes = laterChoices(new Date());
+  const laterTimes = laterChoices(new Date(), tr);
   // Phones: the moves sit in the dock above the composer, in thumb reach, on one row: Sign off, Sign off & next, Later.
   const narrow = useWindowDimensions().width < 380;
   // The dock's extras step aside while a field in the pane has focus (DockedPane, a-focused-field-and-its-send-stay-in-view).
   const moves = compact && canMove && <View style={{ flexDirection: "row", gap: 8, paddingHorizontal: 12, paddingTop: 10 }}>
-    <View style={{ flex: 1 }}><Button nativeID={PANE_PRIMARY} theme={theme} compact grow kind={plan.primary === "sign_off" && !itemFirst ? "primary" : "secondary"} icon={narrow ? undefined : signOffIcon} title="Sign off" loading={busy === "sign_off"}
+    <View style={{ flex: 1 }}><Button nativeID={PANE_PRIMARY} theme={theme} compact grow kind={plan.primary === "sign_off" && !itemFirst ? "primary" : "secondary"} icon={narrow ? undefined : signOffIcon} testID={MOVE_TEST_IDS.signOff} title={tr("moves.signOff")} loading={busy === "sign_off"}
       onPress={() => void run("sign_off", () => inbox.signOff([s.agentId!]))} /></View>
-    <View style={{ flex: 1.3 }}><Button theme={theme} compact grow icon={narrow ? undefined : "ArrowRight"} title="Sign off & next" onPress={() => signOffNext(s)} /></View>
-    <Button theme={theme} compact icon={narrow ? undefined : "AlarmClock"} title="Later" accessibilityLabel="Later…" onPress={() => setLaterSheet(true)} />
+    <View style={{ flex: 1.3 }}><Button theme={theme} compact grow icon={narrow ? undefined : "ArrowRight"} testID={MOVE_TEST_IDS.signOffNext} title={tr("moves.signOffNext")} onPress={() => signOffNext(s)} /></View>
+    <Button theme={theme} compact icon={narrow ? undefined : "AlarmClock"} testID={MOVE_TEST_IDS.later} title={tr(mixed ? "moves.snoozeFlagShort" : "moves.later")} accessibilityLabel={laterOpenTitle} onPress={() => setLaterSheet(true)} />
   </View>;
-  const laterModal = compact && <Modal title="Remind me later" open={laterSheet} onOpenChange={setLaterSheet}>
+  const laterModal = compact && <Modal title={tr(mixed ? "moves.snoozeFlag" : "moves.laterSheet")} open={laterSheet} onOpenChange={setLaterSheet}>
     <Modal.Content contentContainerStyle={{ paddingVertical: 8 }}>
-      {laterTimes.map(([k, label]) => <Pressable key={k} accessibilityRole="button" onPress={() => { setLaterSheet(false); void inbox.snooze([s.agentId!], snoozeUntil(k, new Date())); }}
+      {laterTimes.map(([k, label]) => <Pressable key={k} testID={`${MOVE_TEST_IDS.later}-${k}`} accessibilityRole="button" onPress={() => { setLaterSheet(false); void inbox.snooze([s.agentId!], snoozeUntil(k, new Date())); }}
         style={({ pressed }) => ({ minHeight: 48, justifyContent: "center", paddingHorizontal: 16, backgroundColor: pressed ? c.surface2 : "transparent" })}>
         <Text style={t.body}>{label}</Text>
       </Pressable>)}
@@ -673,7 +697,7 @@ function DetailPane({ s, model, theme, compact, deps, openFull, signOffNext, ask
   // It draws at once from the list copy and fills detail in place when the read lands (the-view-draws-before-its-read).
   const viewed = full ?? shown;
   if (s.workspaceId && viewed) {
-    const view = <WorkspaceView theme={theme} layout={{ compact, platform: Platform.OS === "web" ? "web" : Platform.OS === "ios" ? "ios" : "android" }} host={NO_HOST} navigation={navigation}
+    const view = <WorkspaceView row={s} theme={theme} layout={{ compact, platform: Platform.OS === "web" ? "web" : Platform.OS === "ios" ? "ios" : "android" }} host={NO_HOST} navigation={navigation}
       workspace={viewed} partial={!full && partial} place="home" folds={folds} resize={null} openSettings={deps.openSettings} openOverview={deps.openHome} openView={deps.openPanel} dockSide={deps.dockSide} sources={deps.sources} inbox={inbox}
       ask={inBlock && b ? { brief: b, card: <BriefCard {...({ embedded: true, bare: true, item: { data: b }, theme, layout: { compact }, agentId: s.agentId, deps: deps.briefDeps } as unknown as Parameters<typeof BriefCard>[0])} /> } : null}
       onSent={() => inbox.refresh()}
@@ -686,25 +710,22 @@ function DetailPane({ s, model, theme, compact, deps, openFull, signOffNext, ask
       moves={() => compact ? null : <View style={{ gap: 8, marginTop: 4 }}>
         {(!row?.needs && s.sendNow) ? <DetailSendNow s={s} theme={theme} compact={compact} deps={deps} /> : null}
         {canMove && <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-          <Button nativeID={PANE_PRIMARY} theme={theme} compact={compact} kind={plan.primary === "sign_off" && !asks.length && !agent.permissions.length ? "primary" : "secondary"} icon={signOffIcon} title="Sign off" loading={busy === "sign_off"}
+          <Button nativeID={PANE_PRIMARY} theme={theme} compact={compact} kind={plan.primary === "sign_off" && !asks.length && !agent.permissions.length ? "primary" : "secondary"} icon={signOffIcon} testID={MOVE_TEST_IDS.signOff} title={tr("moves.signOff")} loading={busy === "sign_off"}
             onPress={() => void run("sign_off", () => inbox.signOff([s.agentId!]))} />
           {/* P2-8: named at every width (the row wraps when the pane is narrow), never a bare → and alarm. */}
-          <Button theme={theme} compact={compact} icon="ArrowRight" title="Sign off & next" onPress={() => signOffNext(s)} />
-          <Button theme={theme} compact={compact} icon="AlarmClock" title="Later…" onPress={() => setLaterOpen(v => !v)} />
+          <Button theme={theme} compact={compact} icon="ArrowRight" testID={MOVE_TEST_IDS.signOffNext} title={tr("moves.signOffNext")} onPress={() => signOffNext(s)} />
+          <Button theme={theme} compact={compact} icon="AlarmClock" testID={MOVE_TEST_IDS.later} title={laterOpenTitle} onPress={() => setLaterOpen(v => !v)} />
         </View>}
         {laterOpen && <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-          {laterChoices(new Date()).map(([k, label]) =>
-            <Button key={k} theme={theme} compact={compact} kind="ghost" title={label} onPress={() => { setLaterOpen(false); void inbox.snooze([s.agentId!], snoozeUntil(k, new Date())); }} />)}
+          {laterChoices(new Date(), tr).map(([k, label]) =>
+            <Button key={k} testID={`${MOVE_TEST_IDS.later}-${k}`} theme={theme} compact={compact} kind="ghost" title={label} onPress={() => { setLaterOpen(false); void inbox.snooze([s.agentId!], snoozeUntil(k, new Date())); }} />)}
         </View>}
         {laterBlock}
       </View>}
       dock={compact && s.agentId ? ({ yields, typingInContent }) => !typingInContent && <View nativeID={TOAST_ANCHOR} style={[{ borderTopWidth: 1, borderTopColor: c.border, backgroundColor: c.surface0 }, bottomInset(compact)]}>
         {!yields && moves}
         {!yields && laterBlock && <View style={{ paddingHorizontal: 12, paddingTop: 8 }}>{laterBlock}</View>}
-        <ReplyBox theme={theme} compact={compact} agentName={s.title} placeholder="Reply to the agent" target={{ kind: "agent", agentId: s.agentId! }} onSend={async (text, images) => {
-          await agent.handle!.send(text, images?.length ? { images } : undefined);
-          inbox.refresh();
-        }} />
+        <ReplyBox theme={theme} compact={compact} agentName={s.title} placeholder="Reply to the agent" hint={replyHint} target={{ kind: "agent", agentId: s.agentId! }} onSend={reply} />
       </View> : undefined} />;
     return <DismissReveal.Provider value="always">{view}{laterModal}</DismissReveal.Provider>;
   }
@@ -712,10 +733,7 @@ function DetailPane({ s, model, theme, compact, deps, openFull, signOffNext, ask
   return <DismissReveal.Provider value="always"><DockedPane compact={compact} header={header} style={{ backgroundColor: c.surface0 }} contentContainerStyle={{ padding: compact ? 16 : 20, gap: 16, paddingBottom: 24 }}
     dock={({ yields, typingInContent }) => s.agentId && !typingInContent && <View nativeID={compact ? TOAST_ANCHOR : undefined} style={[{ borderTopWidth: 1, borderTopColor: c.border, backgroundColor: c.surface0 }, bottomInset(compact)]}>
       {!yields && moves}
-      <ReplyBox theme={theme} compact={compact} agentName={s.title} placeholder={compact ? "Reply to the agent" : undefined} target={{ kind: "agent", agentId: s.agentId }} onSend={async (text, images) => {
-        await agent.handle!.send(text, images?.length ? { images } : undefined);
-        inbox.refresh();
-      }} />
+      <ReplyBox theme={theme} compact={compact} agentName={s.title} placeholder={compact ? "Reply to the agent" : undefined} hint={replyHint} target={{ kind: "agent", agentId: s.agentId }} onSend={reply} />
     </View>}>
       {agent.permissions.map(p => <PermissionBlock key={p.id} p={p} theme={theme} compact={compact} busy={busy === `perm:${p.id}`} primary={plan.primary === "allow"} onRespond={r => void respond(p, r)} />)}
       {showBrief ? inBlock ? null : <BriefCard {...({ embedded: true, snoozed: !!later, item: { data: b }, theme, layout: { compact }, agentId: s.agentId, deps: deps.briefDeps } as unknown as Parameters<typeof BriefCard>[0])} />
@@ -723,7 +741,7 @@ function DetailPane({ s, model, theme, compact, deps, openFull, signOffNext, ask
         : row?.needs && !agent.permissions.length && !b ? <Text style={compact ? t.ask : [t.body, { fontSize: 15, lineHeight: 21, fontWeight: "600" }]}>{s.line || s.word || "Needs you"}</Text>
         : !row?.needs && s.line ? <Text style={t.body}>{s.line}</Text> : null}
       {!row?.needs && s.sendNow && <DetailSendNow s={s} theme={theme} compact={compact} deps={deps} />}
-      {w && <NeedsYouBlock workspace={w} theme={theme} compact={compact} now={Date.now()} style={{ marginHorizontal: 0, marginTop: 0 }}
+      {w && <NeedsYouBlock workspace={w} only={addedRow(s) ? s.owns : undefined} theme={theme} compact={compact} now={Date.now()} style={{ marginHorizontal: 0, marginTop: 0 }}
         brief={inBlock ? b : null} briefCard={inBlock && <BriefCard {...({ embedded: true, bare: true, item: { data: b }, theme, layout: { compact }, agentId: s.agentId, deps: deps.briefDeps } as unknown as Parameters<typeof BriefCard>[0])} />}
         actions={{ openPr: (key, intent) => setSheet({ key, intent }), openQuestion: setQuestion, openAgent: () => openFull(s) }} />}
       {w && <YourQuestionsCard workspaceId={w.id} mainAgentId={w.mainAgentId} theme={theme} compact={compact} style={{ marginHorizontal: 0, marginTop: 0 }}

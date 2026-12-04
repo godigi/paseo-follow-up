@@ -28,10 +28,10 @@ import { briefAsks, liveBrief, type Brief } from "../shared/brief";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { controlRpc, refreshRpc, browserStatusRpc, recoverRpc, sendRpc, inboxBriefRpc } from "../shared/contracts";
 import { summary, type Workspace } from "../shared/model";
-import { recentMainChange } from "../shared/home";
+import { addedRow, paneNeeds, recentMainChange, rowNeeds, type Workstream } from "../shared/home";
 import { followUpObligations, recoveryBatch } from "../shared/follow-up";
 import { settledForDisplay } from "../shared/presentation";
-import { ago, needsYou } from "../shared/attention";
+import { activeNeeds, ago, needsYou } from "../shared/attention";
 import { unconfirmedNote } from "../shared/status";
 import { Button, Card, CardRow, FoldRow, IconButton, errorText, text, useNow, type Theme } from "./kit";
 import { VersionMark } from "./updates";
@@ -466,7 +466,13 @@ function AgentPermissions({ agentId, theme, compact }: { agentId: string; theme:
 export function WorkspaceView(props: Parameters<typeof WorkspaceViewBody>[0] & { partial?: boolean }) {
   return <DetailPending.Provider value={!!props.partial}><LinkWorkspaceProvider workspaceId={props.workspace.id}><WorkspaceViewBody {...props} /></LinkWorkspaceProvider></DetailPending.Provider>;
 }
-function WorkspaceViewBody({ theme, layout, workspace: w, navigation, loadError, openSettings, openOverview, openView, dockSide, folds: { isOpen, toggle }, resize, top, ask, sources, paseo, inbox, place, head, moves, dock, onSent }: PluginHostProps & Pick<PanelLinks, "openView" | "dockSide"> & {
+function WorkspaceViewBody({ theme, layout, workspace: w, row, navigation, loadError, openSettings, openOverview, openView, dockSide, folds: { isOpen, toggle }, resize, top, ask, sources, paseo, inbox, place, head, moves, dock, onSent }: PluginHostProps & Pick<PanelLinks, "openView" | "dockSide"> & {
+  /**
+   * Home's selected row, where the view is its pane. A row added beside the workspace's others (its asks, or what its
+   * Later holds) shows only its own items in Needs you and More, and no agent's permission. Otherwise, and in the side
+   * panel and the tab: the whole workspace.
+   */
+  row?: Workstream | null;
   /** The inbox rows' store, for each agent's line (client/now-lines.tsx). Absent: the lines read the record alone. */
   inbox?: InboxStore;
   navigation?: PluginWorkspacePanelProps["navigation"]; workspace: Workspace; loadError?: string | null; openSettings: (category?: SettingsCategory) => void; openOverview: () => void;
@@ -521,21 +527,22 @@ function WorkspaceViewBody({ theme, layout, workspace: w, navigation, loadError,
   const openAgent = navigation ? (agentId: string) => navigation.openAgent({ agentId }) : undefined;
   const done = summary(w, now).status === "done";
   const openPr = (key: string) => setSheet({ key, intent: null });
-  const header = <WorkspaceHeader workspace={w} theme={theme} compact={compact} now={now} onSettings={openSettings} onRefresh={() => update.mutate()} refreshing={update.isPending} onAuto={next => auto.mutate(next)} autoPending={auto.isPending} notice={loadError ?? null} onOpenPr={openPr}
+  const added = row && addedRow(row) ? row : null;
+  const header = <WorkspaceHeader needs={added ? rowNeeds(activeNeeds(w, now), added).length : undefined} workspace={w} theme={theme} compact={compact} now={now} onSettings={openSettings} onRefresh={() => update.mutate()} refreshing={update.isPending} onAuto={next => auto.mutate(next)} autoPending={auto.isPending} notice={loadError ?? null} onOpenPr={openPr}
     resize={resize} onHome={compact && place === "panel" ? openOverview : undefined} openAgent={openAgent} agentLines={!done}
     titleLead={head?.lead} titleTail={head?.tail} actions={head?.actions} forceTitle={place === "home"} moves={moves?.(lay)}
-    more={sources ? <PanelMore w={w} sources={sources} theme={theme} compact={compact} openChat={navigation ? row => openRowChat(row, compact, chatOpeners(navigation, { openView, dockSide })) : undefined} openQuestion={setQuestion} openSettings={() => openSettings()} showMenu={setMoreMenu} /> : undefined} />;
+    more={sources ? <PanelMore w={w} row={row} sources={sources} theme={theme} compact={compact} openChat={navigation ? row => openRowChat(row, compact, chatOpeners(navigation, { openView, dockSide })) : undefined} openQuestion={setQuestion} openSettings={() => openSettings()} showMenu={setMoreMenu} /> : undefined} />;
   const running = useWorkspaceRunning(sources?.paseo ?? paseo, w.id);
   const rows = useInbox(inbox ?? NO_INBOX, () => inbox?.rows() ?? NO_ROWS);
   // A pending permission is the developer's to answer: first in Needs you, with Allow and Deny; the agent's row says so.
-  const permitting = workspaceNow(w, rows, now).filter(n => n.state.kind === "permission").map(n => n.agentId);
+  const permitting = added ? [] : workspaceNow(w, rows, now).filter(n => n.state.kind === "permission").map(n => n.agentId);
   const permissions = permitting.length ? { count: permitting.length, node: <>{permitting.map(id => <AgentPermissions key={id} agentId={id} theme={theme} compact={compact} />)}</> } : null;
   // one-card-never-takes-the-view-down (invariant 189): a card that throws while drawing becomes one line; the rest stays.
   const guard = (name: string, node: ReactNode): ReactNode => node ? <CardBoundary key={name} theme={theme} compact={compact} name={name} resetKey={w.updatedAt}>{node}</CardBoundary> : node;
   const shipped = guard("shipped", <ShippedCard workspace={w} theme={theme} compact={compact} now={now} />);
   // The agent card: every agent's line, the Chat section and the reply box (the side panel draws none; a phone's Home docks it).
   const agentCard = guard("agent", <AgentCard workspace={w} inbox={inbox} theme={theme} compact={compact} steps={lay.steps} now={now} place={place} openAgent={openAgent} onSent={onSent} reply={place !== "panel" && !dock} />);
-  const needs = guard("needs", <NeedsYouBlock workspace={w} theme={theme} compact={compact} now={now} brief={ask?.brief ?? null} briefCard={ask?.card ?? null} permissions={permissions} actions={{ openAgent, openPr: (key, intent) => setSheet({ key, intent }), openQuestion: setQuestion }} fold />);
+  const needs = guard("needs", <NeedsYouBlock workspace={w} only={added?.owns} theme={theme} compact={compact} now={now} brief={ask?.brief ?? null} briefCard={ask?.card ?? null} permissions={permissions} actions={{ openAgent, openPr: (key, intent) => setSheet({ key, intent }), openQuestion: setQuestion }} fold />);
   // Your questions (docs/needs-you.md#your-questions): under the agent card in one column.
   const agentName = (id: string) => id === w.mainAgentId ? "Main agent" : w.taskAgents?.[id]?.title?.trim() || "Agent";
   const questions = guard("questions", <YourQuestionsCard workspaceId={w.id} mainAgentId={w.mainAgentId} theme={theme} compact={compact} openAgent={openAgent} running={running} fold />);
@@ -570,7 +577,7 @@ function WorkspaceViewBody({ theme, layout, workspace: w, navigation, loadError,
   // developer: it reads first, as in one column, and the agent card moves to the next column. In two columns the
   // decisions and PRs stay right and the record joins the shorter column; in three every other card goes to the
   // shorter of the two right columns.
-  const waiting = needsYou(w, now).length > 0 || !!permissions || !!ask?.card;
+  const waiting = paneNeeds(needsYou(w, now), row).length > 0 || !!permissions || !!ask?.card;
   const right = lay.columns === 2 ? 1 : undefined;
   const agentCol = waiting ? 1 : 0;
   const cards: PanelCard[] = [

@@ -1,5 +1,6 @@
+import { turnAutoSendOn } from "../shared/settings";
 import type { OutsideRunsStatus } from "./outside-runs";
-import { outsideQuestions, runOpen, runWork } from "../shared/outside-run";
+import { outsideQuestions, runOpen, runWork, isOutsideId, parseOutsideId } from "../shared/outside-run";
 import { checksState } from "../shared/pr-status";
 import { finishedPr } from "../shared/finished";
 import { searchRows } from "../shared/search";
@@ -12,9 +13,9 @@ import type { ActionPlan } from "../shared/pr-actions";
 import { mergeBlockers } from "../shared/pr-actions";
 import { recoveryBatch } from "../shared/follow-up";
 import { prLink, type PrLink } from "../shared/presentation";
-import { flagHeadline } from "../shared/headline";
+import { flagHeadline, workspaceHeadline } from "../shared/headline";
 import { resolveUntil, sectionOf, type InboxRow } from "../shared/inbox";
-import { needKey, needsYou } from "../shared/attention";
+import { activeNeeds, allNeeds, isDeveloperAsk, laterNeeds, needKey, needsYou, seenOf, type NeedItem, answerOccurrence, questionSeen } from "../shared/attention";
 import type { Pr, State, Workspace } from "../shared/model";
 import { configuredReviewers, reviewerLoginSchema, noReviewers, resolveReviewers, reviewerConfig, reviewerLabel, withoutAuthor, type ReviewerEntry } from "../shared/reviewers";
 import { findWorkspace } from "./engine";
@@ -29,6 +30,7 @@ import { base64Bytes, imagesPlanLine } from "../shared/images";
 import { waitNote, type WaitStatus } from "../shared/wait";
 import { reportInputSchema } from "./report-issue";
 import type { RenameStatus } from "../shared/rename";
+import { isLanguageChoice, LOCALES, SAME_AS_PASEO } from "../shared/i18n";
 import { DISPLAY_KEYS, displayPreferences, HOME_DETAIL_DEFAULT, CATCH_UP_RAIL_DEFAULT, DEFAULT_OPEN_WORKSPACE_ON, OPEN_WORKSPACE_ON } from "../shared/display";
 import { DEFAULT_SEARCH_SHORTCUT, NEW_SHORTCUTS, SEARCH_SHORTCUTS } from "../shared/search-key";
 import { DEFAULT_SORT, MENU_SORTS } from "../shared/sort";
@@ -76,6 +78,11 @@ export const SELF_PLANNED_TOOLS: readonly AgentTool[] = ["report_issue"];
 const RPC_TOOL = new Map<string, RpcTool>(RPC_TOOLS.map(t => [t.name, t]));
 void DISPLAY_TOOLS;
 
+/** One line of at most `max` characters. */
+const clip = (text: string, max: number) => text.length > max ? `${text.slice(0, max - 1)}…` : text;
+/** What a Later's reply names: how many needs, and the first few by title. */
+const named = (items: readonly NeedItem[]) => ({ count: items.length, titles: items.slice(0, 10).map(i => clip(i.title, 120)) });
+
 /** The developer's control panel switches (Auto-send, Resume, Retry). The button and the agent tool share it. */
 /** `timeZone`: where a snooze's "tonight"/"tomorrow" are (the developer's, from their client; the host's without one). */
 export function controlWorkspace(state: State, input: { workspaceId: string; enable_auto_sends?: boolean; clearHold?: boolean; retryBatchId?: string; retryTask?: string; taskAuto?: { key: string; auto: boolean }; mainAgentId?: string; snooze?: { until: string } | null }, now = Date.now(), timeZone?: string | null): Workspace {
@@ -85,7 +92,7 @@ export function controlWorkspace(state: State, input: { workspaceId: string; ena
     if (!w.contributorAgentIds?.includes(input.mainAgentId)) throw new Error("That agent isn't one of this workspace's root agents. Refresh and pick another.");
     setMainAgent(w, input.mainAgentId, "developer", now);
   }
-  if (input.enable_auto_sends !== undefined) w.enable_auto_sends = input.enable_auto_sends;
+  if (input.enable_auto_sends !== undefined) { if (input.enable_auto_sends) turnAutoSendOn(w, now); else w.enable_auto_sends = false; }
   // Later on a workspace-only Needs-you row, and Bring back now (null).
   if (input.snooze === null) w.snooze = null;
   else if (input.snooze) {
@@ -93,7 +100,9 @@ export function controlWorkspace(state: State, input: { workspaceId: string; ena
     if (!until || until.startsWith("pr:")) throw new Error("snooze: give until as next-event, 1h, tonight, tomorrow or an ISO time.");
     const items = needsYou(w, now);
     if (!items.length) throw new Error("Nothing needs you on this workspace, so there's nothing to put off.");
-    w.snooze = { until, at: new Date(now).toISOString(), keys: items.map(needKey) };
+    // no-snooze-hides-a-question: Later moves everything but questions and unsent or failed answers. With nothing else,
+    // nothing moves and no snooze is set. `keys` holds the whole list, so a need of any kind turning up still ends it.
+    if (items.some(i => !isDeveloperAsk(i))) w.snooze = { until, at: new Date(now).toISOString(), keys: items.map(needKey) };
   }
   if (input.clearHold) w.hold = null;
   if (input.retryTask) {
@@ -332,21 +341,55 @@ export class AgentActions {
     // Image paths become the uploads the RPC takes, checked now (the whole call is refused on a bad file).
     const images = await readImageFiles(given.images).catch((error: unknown) => { throw new Error(`${t.name}: ${error instanceof Error ? error.message : String(error)}`); });
     if (images) given.images = images;
-    const input = t.toRpc ? t.toRpc(given) : given;
+    const input = await this.seeing(t.name, (t.toRpc ? t.toRpc(given) : given) as Record<string, unknown>);
+    const rpc = t.rpcFor?.(given) ?? t.rpc;
     // Every RPC an agent tool runs carries the acting agent, so its handler never records the developer.
     const actor = agentActor(caller, await this.d.agentTitle?.(caller).catch(() => null));
-    if (t.kind === "read") { const out = await this.d.rpc.call(t.rpc, input, actor); return t.view ? t.view(out, given) : out; }
-    if (t.kind === "write") { const out = await this.d.rpc.call(t.rpc, input, actor); await this.note(caller, caller, t.name); return out; }
+    if (t.kind === "read") { const out = await this.d.rpc.call(rpc, input, actor); return t.view ? t.view(out, given) : out; }
+    if (t.kind === "write") { const out = await this.d.rpc.call(rpc, input, actor); await this.note(caller, caller, t.name); return out; }
     // Planned: the RPC's own contract checks the arguments now, so a bad call fails at the dry run.
-    const checked = await this.d.rpc.validate(t.rpc, input).catch((error: unknown) => { throw new Error(`${t.name}: ${error instanceof Error ? error.message : String(error)}`); });
+    const checked = await this.d.rpc.validate(rpc, input).catch((error: unknown) => { throw new Error(`${t.name}: ${error instanceof Error ? error.message : String(error)}`); });
     // `before` is what the read tool for the same RPC shows, bounded the same way (its view, first page).
     const reader = t.before ? RPC_TOOLS.find(r => r.kind === "read" && r.rpc === t.before!.rpc && r.view) : undefined;
     const before = t.before ? await this.d.rpc.call(t.before.rpc, t.before.input ? t.before.input(given) : {}).then(out => reader?.view ? reader.view(out, {}) : out).catch(() => null) : undefined;
-    const planId = this.plan(caller, t.name as AgentTool, async () => { const out = await this.d.rpc!.call(t.rpc, checked, actor); await this.note(caller, caller, t.name); return out; });
+    const planId = this.plan(caller, t.name as AgentTool, async () => { const out = await this.d.rpc!.call(rpc, checked, actor); await this.note(caller, caller, t.name); return out; });
     // The plan names the images by name and size, never their bytes.
     const shown = images ? { ...(checked as Record<string, unknown>), images: images.map(i => ({ name: i.name, mimeType: i.mimeType, bytes: base64Bytes(i.data) })) } : checked;
     return { dryRun: true, planId, tool: t.name, change: shown, ...(images ? { images: imagesPlanLine(images.map(i => ({ name: i.name, bytes: base64Bytes(i.data) }))) } : {}), ...(before !== undefined ? { before } : {}),
       next: `Only when the developer asked for this: call ${t.name} with confirm=true and planId=${planId} within 5 minutes.` };
+  }
+
+  /**
+   * a-stale-remove-or-retry-is-declined and an-outside-answer-names-the-ask-it-saw, for an agent's plan: what its dry
+   * run saw is what the confirm acts on, never a newer one. A Remove of an outside ask, an answer or an undelivered
+   * message needs the item in Needs you; so does answering an outside ask need it open. Undo targets what is gone, and
+   * a queued message's Retry and Cancel go by the queue item.
+   */
+  private async seeing(tool: string, input: Record<string, unknown>): Promise<Record<string, unknown>> {
+    if (tool === "answer_question") return this.seeingAsk(input);
+    const question = tool === "dismiss_question" && !!input.workspaceId && !!input.questionId && !input.undo;
+    const remove = question || tool === "dismiss_item" && !!input.workspaceId && !!input.key && !input.undo;
+    const retry = tool === "queue_action" && input.action === "retry" && !!input.itemId;
+    if (!remove && !retry) return input;
+    const key = question ? `question:${input.questionId}` : remove ? String(input.key) : `message:${input.itemId}`;
+    const state = await this.d.store.snapshot();
+    const w = state.workspaces.find(w => remove ? w.id === input.workspaceId : w.undelivered?.some(m => m.id === input.itemId));
+    const named = key.startsWith("answer:") || key.startsWith("message:") || isOutsideId(key.replace(/^question:/, ""));
+    const item = w ? (remove ? needsYou(w, this.now()) : allNeeds(w, this.now())).find(i => i.key === key) : undefined;
+    if (remove && named && !item) throw new Error(`${tool}: ${key} isn't in Needs you, so there is nothing to remove.`);
+    const seen = item ? seenOf(item) : undefined;
+    return seen === undefined ? input : { ...input, seen };
+  }
+  /** An outside ask's answer: the ask the dry run saw and, on a recorded answer, that record and its own pick. */
+  private async seeingAsk(input: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const id = parseOutsideId(String(input.questionId ?? ""));
+    if (!id || !input.workspaceId) return input;
+    const w = (await this.d.store.snapshot()).workspaces.find(w => w.id === input.workspaceId);
+    const q = w ? outsideQuestions(w).find(q => q.id === input.questionId) : undefined;
+    if (!q || q.outside.answeredThere) throw new Error(`answer_question: ${input.questionId} isn't open in ${id.plugin}, so there is nothing to answer.`);
+    if (input.action === "resend" && !q.answer) throw new Error(`answer_question: ${q.id} has nothing waiting to be resent.`);
+    const record = q.answer && (input.action === "resend" || q.answer.delivery.state === "copied" || q.answer.delivery.state === "in-chat") ? q.answer : null;
+    return { ...input, ask: questionSeen(q), ...(record ? { delivery: answerOccurrence({ ...q, answer: record }), choice: record.choice, words: record.words } : {}) };
   }
 
   /**
@@ -384,7 +427,7 @@ export class AgentActions {
   private async displayTool(caller: string, tool: "display_settings" | "set_display", args: Record<string, any>) {
     if (!this.d.display) throw new Error(`${tool} isn't available in this Follow-up.`);
     const current = await this.d.display.read();
-    if (tool === "display_settings") return { values: { home_sort: DEFAULT_SORT, sidebar_sort: current.values.home_sort ?? DEFAULT_SORT, home_view: DEFAULT_HOME_VIEW, home_detail_fraction: HOME_DETAIL_DEFAULT, catch_up_rail_fraction: CATCH_UP_RAIL_DEFAULT, search_shortcut: DEFAULT_SEARCH_SHORTCUT, open_workspace_on: DEFAULT_OPEN_WORKSPACE_ON, ...current.values }, sorts: MENU_SORTS, groupings: GROUPINGS, show_items: SHOW_ITEMS, open_workspace_on: OPEN_WORKSPACE_ON, search_shortcuts: SEARCH_SHORTCUTS, new_shortcuts: NEW_SHORTCUTS, change: "set_display changes these, only when the developer asked. home_sort orders Home and sidebar_sort the sidebar view (priority, recent, oldest, name); home_sort alone sets both, so give sidebar_sort too (or only it) to set them apart. home_view arranges both: grouping (status, project, none), title (title or branch), show (branch, project, pr, labels, time: true or false), projects and labels (filters; empty shows all) and show_background. home_detail_fraction is the share of Home's width its right pane takes (0.2 to 0.8, default 0.42). catch_up_rail_fraction is the share of the Catch up screen its queue rail takes on a desktop (0.16 to 0.5, default 0.28). search_shortcut is the key that opens Home's search from anywhere: mod-shift-k (the default), mod-shift-h or none. new_shortcut is the key that opens New from anywhere: mod-shift-n, mod-shift-o or none; unset, it is ⌘⇧N in Paseo's desktop app and ⌘⇧O in a browser tab (Chrome keeps Ctrl/Cmd+Shift+N). open_workspace_on is what opening a workspace from Follow-up's sidebar list and Home's Open shows: view (its workspace view as a tab, the default) or chat (its main agent's chat). notices_seen holds Home's one-time notices closed with Got it (notice key → when, e.g. { \"outside-runs:progress\": \"2026-11-28\" }); it merges." };
+    if (tool === "display_settings") return { values: { home_sort: DEFAULT_SORT, sidebar_sort: current.values.home_sort ?? DEFAULT_SORT, home_view: DEFAULT_HOME_VIEW, home_detail_fraction: HOME_DETAIL_DEFAULT, catch_up_rail_fraction: CATCH_UP_RAIL_DEFAULT, search_shortcut: DEFAULT_SEARCH_SHORTCUT, open_workspace_on: DEFAULT_OPEN_WORKSPACE_ON, language: SAME_AS_PASEO, ...current.values }, languages: [SAME_AS_PASEO, ...Object.keys(LOCALES)], sorts: MENU_SORTS, groupings: GROUPINGS, show_items: SHOW_ITEMS, open_workspace_on: OPEN_WORKSPACE_ON, search_shortcuts: SEARCH_SHORTCUTS, new_shortcuts: NEW_SHORTCUTS, change: "set_display changes these, only when the developer asked. home_sort orders Home and sidebar_sort the sidebar view (priority, recent, oldest, name); home_sort alone sets both, so give sidebar_sort too (or only it) to set them apart. home_view arranges both: grouping (status, project, none), title (title or branch), show (branch, project, pr, labels, time: true or false), projects and labels (filters; empty shows all) and show_background. home_detail_fraction is the share of Home's width its right pane takes (0.2 to 0.8, default 0.42). catch_up_rail_fraction is the share of the Catch up screen its queue rail takes on a desktop (0.16 to 0.5, default 0.28). search_shortcut is the key that opens Home's search from anywhere: mod-shift-k (the default), mod-shift-h or none. new_shortcut is the key that opens New from anywhere: mod-shift-n, mod-shift-o or none; unset, it is ⌘⇧N in Paseo's desktop app and ⌘⇧O in a browser tab (Chrome keeps Ctrl/Cmd+Shift+N). open_workspace_on is what opening a workspace from Follow-up's sidebar list and Home's Open shows: view (its workspace view as a tab, the default) or chat (its main agent's chat). language is Follow-up's own UI language: app (Same as Paseo, the default) or one of languages; it changes only Follow-up's screens, never what agents read. notices_seen holds Home's one-time notices closed with Got it (notice key → when, e.g. { \"outside-runs:progress\": \"2026-11-28\" }); it merges." };
     const values = args.values as Record<string, unknown> | undefined;
     if (!values || !Object.keys(values).length) throw new Error("set_display: give values, e.g. { enable_trust_bypass: false } or { home_sort: \"recent\" }. display_settings lists them.");
     // home_sort alone sets both surfaces' order (what it did before the sidebar had its own); sidebar_sort says otherwise.
@@ -393,11 +436,12 @@ export class AgentActions {
     if (values.home_view && typeof values.home_view === "object") { const was = parseHomeView(current.values.home_view), patch = values.home_view as Partial<typeof was>; values.home_view = { ...was, ...patch, show: { ...was.show, ...patch.show } }; }
     // notices_seen merges too: an agent's Got it on one notice keeps the others seen.
     if (values.notices_seen && typeof values.notices_seen === "object") values.notices_seen = { ...(current.values.notices_seen as object | undefined), ...values.notices_seen };
+    if (values.language !== undefined && !isLanguageChoice(values.language)) throw new Error(`set_display: language must be ${[SAME_AS_PASEO, ...Object.keys(LOCALES)].join(", ")} (Follow-up ships no other yet).`);
     const unknown = Object.keys(values).filter(k => !DISPLAY_KEYS.includes(k));
     if (unknown.length) throw new Error(`set_display: unknown setting ${unknown.join(", ")}. display_settings lists them.`);
     const parsed = displayPreferences.schema.safeParse({ ...current.values, ...values });
     if (!parsed.success) throw new Error(`set_display: ${parsed.error.issues.map(i => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
-    const was = (k: string) => current.values[k] ?? (k === "home_sort" ? DEFAULT_SORT : k === "sidebar_sort" ? current.values.home_sort ?? DEFAULT_SORT : k === "home_view" ? DEFAULT_HOME_VIEW : k === "home_detail_fraction" ? HOME_DETAIL_DEFAULT : k === "catch_up_rail_fraction" ? CATCH_UP_RAIL_DEFAULT : k === "search_shortcut" ? DEFAULT_SEARCH_SHORTCUT : k === "open_workspace_on" ? DEFAULT_OPEN_WORKSPACE_ON : undefined);
+    const was = (k: string) => current.values[k] ?? (k === "home_sort" ? DEFAULT_SORT : k === "sidebar_sort" ? current.values.home_sort ?? DEFAULT_SORT : k === "home_view" ? DEFAULT_HOME_VIEW : k === "home_detail_fraction" ? HOME_DETAIL_DEFAULT : k === "catch_up_rail_fraction" ? CATCH_UP_RAIL_DEFAULT : k === "search_shortcut" ? DEFAULT_SEARCH_SHORTCUT : k === "open_workspace_on" ? DEFAULT_OPEN_WORKSPACE_ON : k === "language" ? SAME_AS_PASEO : undefined);
     const changes = Object.entries(values).filter(([k, v]) => JSON.stringify(was(k)) !== JSON.stringify(v)).map(([key, to]) => ({ key, from: was(key), to }));
     const planId = changes.length ? this.plan(caller, "set_display", async () => {
       const now = await this.d.display!.read();
@@ -572,8 +616,20 @@ export class AgentActions {
     const snooze = args.bring_back ? null : { until: args.until! };
     // The dry run runs the mutator on a copy, so a bad until or a workspace with nothing to put off fails here.
     const preview = controlWorkspace(structuredClone(await this.d.store.snapshot()), { workspaceId: args.workspace, snooze }, this.now(), this.d.timeZone?.());
-    const planId = this.plan(caller, "snooze_workspace", () => this.control(caller, "snooze_workspace", { workspaceId: args.workspace!, snooze }));
-    return { dryRun: true, planId, workspaceId: preview.id, snooze: preview.snooze ?? null, next: `Only on the developer's request: call snooze_workspace with confirm=true and planId=${planId}.` };
+    // What this Later would move, and what stays whatever it says (no-snooze-hides-a-question).
+    const split = (w: Workspace) => { const all = needsYou(w, this.now()); return { moves: named(all.filter(i => !isDeveloperAsk(i))), stays: named(all.filter(isDeveloperAsk)) }; };
+    const planned = snooze ? split(preview) : null;
+    if (planned && !planned.moves.count) return { dryRun: true, planId: null, workspaceId: preview.id, snooze: preview.snooze ?? null, ...planned,
+      next: "Nothing would move: only questions or unsent answers need the developer here, and Later never hides those." };
+    const planId = this.plan(caller, "snooze_workspace", async () => {
+      const out = await this.control(caller, "snooze_workspace", { workspaceId: args.workspace!, snooze });
+      if (!snooze) return out;
+      const w = findWorkspace(await this.d.store.snapshot(), args.workspace!);
+      const all = needsYou(w, this.now());
+      return { ...out, moved: named(laterNeeds(w, all, this.now())), stays: named(all.filter(isDeveloperAsk)) };
+    });
+    return { dryRun: true, planId, workspaceId: preview.id, snooze: preview.snooze ?? null, ...(planned ?? {}),
+      next: `Only on the developer's request: call snooze_workspace with confirm=true and planId=${planId}.` };
   }
 
   private async inboxList(caller: string, args: { flagged_only?: boolean; offset?: number; limit?: number }) {
@@ -585,7 +641,15 @@ export class AgentActions {
     // Flagged, snoozed, running and signed-off-today rows (and your own) in full; quiet ones as the newest few and a count.
     const listed = rows.filter(r => !args.flagged_only || r.needs && !r.snooze);
     const bounded = boundDone(listed, r => r.agentId !== caller && sectionOf(r, now) === null, { newestFirst: newestFirst(listed, r => Date.parse(r.lastActivityAt ?? "") || 0), hint: "inbox_list offset/limit pages these (newest first)", offset: args.offset, limit: args.limit });
-    return { enabled, you: caller, quiet: bounded.done, rows: bounded.items.map(r => {
+    // every-open-question-keeps-its-workspace-in-needs-you: each workspace with a question or an unsent or failed answer
+    // has one entry beside the agent rows, whatever its agents are doing, naming each once. It is no agent's row: no
+    // agentId, not flagged, and no page of rows leaves it out.
+    const asking = this.tracked(state).flatMap(w => {
+      const items = activeNeeds(w, now).filter(isDeveloperAsk);
+      const head = workspaceHeadline(items);
+      return head ? [{ entry: "workspace_questions" as const, agentId: null, workspaceId: w.id, workspace: clip(w.title, 200), flagged: false, headline: head.label, ask: clip(head.line, 200), asks: items.map(i => i.key) }] : [];
+    });
+    return { enabled, you: caller, quiet: bounded.done, rows: [...bounded.items.map(r => {
       const head = flagHeadline(r, now);
       // Home's Sending row rides its workspace's main agent: queued or sent, when and why, and whether send_repairs would go through.
       const w = r.workspaceId ? tracked.get(r.workspaceId) : undefined;
@@ -595,7 +659,7 @@ export class AgentActions {
       const outsideRun = run ? { plugin: run.plugin, work: runWork(run), openAsks: outsideQuestions(w!).filter(q => !q.outside.answeredThere).map(q => q.id), stuck: runOpen(run) ? run.stuck.length : 0 } : undefined;
       return { agentId: r.agentId, title: r.title, workspace: r.workspaceTitle, workspaceId: r.workspaceId, status: r.status, flagged: !!head, headline: head?.label ?? null, ask: head?.line ?? null, prs: rowPrs(state, r, now), sending, ...(outsideRun ? { outsideRun } : {}),
         snoozedUntil: r.snooze ? (r.snooze as { until?: string }).until ?? "next-event" : null, enable_finish_flags: r.enable_finish_flags, self: r.agentId === caller };
-    }) };
+    }), ...asking] };
   }
 
   /** Sign off, snooze and finish flags, for other agents only. Seqs pin the flag that was shown, like the UI. */
@@ -606,10 +670,15 @@ export class AgentActions {
     const until = tool === "snooze" ? resolveUntil(args.until!, new Date(this.now()), this.d.timeZone?.()) : null;
     if (tool === "snooze" && !until) throw new Error(`snooze: until "${args.until}" isn't one of next-event, 1h, tonight, tomorrow, pr:<repo#n> or an ISO time.`);
     const { rows } = await this.d.inbox.list();
+    const state = tool === "snooze" ? await this.d.store.snapshot() : null;
     const plan = args.agentIds.map(agentId => {
       const r = rows.find(r => r.agentId === agentId);
       const blockers = !r ? ["Not in the inbox."] : tool === "sign_off" && !r.needs ? ["Nothing to sign off."] : tool === "snooze" && !r.needs ? ["Not flagged."] : [];
-      return { agentId, title: r?.title ?? null, workspace: r?.workspaceTitle ?? null, headline: r ? flagHeadline(r, this.now())?.label ?? null : null, seq: (r as { seq?: number } | undefined)?.seq, blockers };
+      // A Later moves the agent's flag and nothing else: its workspace's questions and unsent answers stay.
+      const w = state?.workspaces.find(w => w.id === r?.workspaceId);
+      const stays = w ? needsYou(w, this.now()).filter(isDeveloperAsk) : [];
+      return { agentId, title: r?.title ?? null, workspace: r?.workspaceTitle ?? null, headline: r ? flagHeadline(r, this.now())?.label ?? null : null, seq: (r as { seq?: number } | undefined)?.seq, blockers,
+        ...(tool === "snooze" && !blockers.length ? { moves: "the agent's flag only" } : {}), ...(stays.length ? { stays: named(stays) } : {}) };
     });
     const ready = plan.filter(p => !p.blockers.length);
     const planId = ready.length ? this.plan(caller, tool, async () => {

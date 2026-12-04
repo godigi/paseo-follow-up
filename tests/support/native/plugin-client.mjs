@@ -27,3 +27,16 @@ export const useTabState = (_tab, _schema, init) => [tabState.override ?? init, 
  */
 export let usePaseoDictation = undefined;
 export const dictationHost = { set(hook) { usePaseoDictation = hook; } };
+/**
+ * Paseo 0.16's translations: absent by default, as on Paseo 0.15. `translationHost.set("fr")` stands in for an app in
+ * that language (useTranslation's `locale`), `set(undefined)` removes it again (tests/i18n.test.ts).
+ */
+export let useTranslation = undefined;
+export const defineTranslations = definition => ({ resources: definition.resources, message: () => ({}) });
+export const translationHost = { set(locale) { useTranslation = locale === undefined ? undefined : () => ({ locale, t: () => "" }); } };
+/**
+ * Paseo 0.16's composers: absent by default, as on Paseo 0.15. `composersHost.set(hook)` adds a fake. Set it before the
+ * client modules are imported: whether the host has composers is read once (client/put-in-chat.ts).
+ */
+export let useComposers = undefined;
+export const composersHost = { set(hook) { useComposers = hook; } };

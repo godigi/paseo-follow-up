@@ -20,6 +20,8 @@ export function ghEnvironment(repo: string, environment = process.env): NodeJS.P
 
 const METHODS = { SQUASH: "squash", MERGE: "merge", REBASE: "rebase" } as const;
 /** The repository's merge settings from the same query. Missing fields (older fixtures, GHES) read as unknown/none. */
+/** GitHub permissions that can merge a PR (`RepositoryPermission`); READ and TRIAGE can't. */
+const CAN_MERGE = new Set(["ADMIN", "MAINTAIN", "WRITE"]);
 export function repoMerge(repository: Node): NonNullable<Snapshot["repoMerge"]> {
   const methods = ([["squash", repository.squashMergeAllowed], ["merge", repository.mergeCommitAllowed], ["rebase", repository.rebaseMergeAllowed]] as const).filter(([, on]) => on === true).map(([m]) => m);
   const preferred = METHODS[repository.viewerDefaultMergeMethod as keyof typeof METHODS] ?? null;
@@ -379,7 +381,7 @@ export class Github {
         // A probe (or an earlier chunk) that hit the limit stops the rest of this tick's reads on that account.
         if (budgetTier(this.budgets.get(owner), this.now()) === "critical") { for (const p of group) result.set(p.key, this.standIn(p, owner)); continue; }
         const [, name] = repo.split("/");
-        const query = `query($owner:String!,$name:String!){rateLimit{cost remaining resetAt limit} repository(owner:$owner,name:$name){defaultBranchRef{name branchProtectionRule{requiredStatusCheckContexts} ${RULES}} squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed autoMergeAllowed viewerDefaultMergeMethod mergeQueue{id} ${group.map((p, i) => `p${i}:pullRequest(number:${p.number}){${fields}}`).join(" ")}}}`;
+        const query = `query($owner:String!,$name:String!){rateLimit{cost remaining resetAt limit} repository(owner:$owner,name:$name){defaultBranchRef{name branchProtectionRule{requiredStatusCheckContexts} ${RULES}} squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed autoMergeAllowed viewerDefaultMergeMethod viewerPermission mergeQueue{id} ${group.map((p, i) => `p${i}:pullRequest(number:${p.number}){${fields}}`).join(" ")}}}`;
         try {
           this.stats.graphql++;
           const askedAt = new Date(this.now()).toISOString(); // asked, not answered (checks-belong-to-the-current-head)
@@ -423,6 +425,8 @@ export class Github {
             const print = fingerprint(data);
             if (print) this.fingerprints.set(p.key, print); else this.fingerprints.delete(p.key);
             this.fullAt.set(p.key, this.now());
+            // Below WRITE the developer can't merge here: the repository's maintainers do (no extra request).
+            if (typeof repository.viewerPermission === "string" && !CAN_MERGE.has(repository.viewerPermission)) snapshot.maintainersMerge = true;
             if (modes.get(repo) === "github") {
               // GitHub mode: merge-when-ready is GitHub's auto-merge, and the repository's merge settings travel with the PR.
               snapshot.prWorkflow = "github"; snapshot.repoMerge = repoMerge(repository);

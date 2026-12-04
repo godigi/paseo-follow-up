@@ -2,11 +2,11 @@ import { CHECKS_NOT_STARTED, PR_CHECKING_WORD, checksState } from "./pr-status";
 import { finishedTask } from "./finished";
 import type { ArchiveFacts } from "./row-menu";
 import { sendingOf, type Sending } from "./sending";
-import { liveLine, needsYou, prTone, stackOrder, workspaceSnoozed, type NeedItem, type PrTone } from "./attention";
+import { isDeveloperAsk, isDeveloperAskKey, laterNeeds, liveLine, needsYou, prTone, stackOrder, type NeedItem, type PrTone } from "./attention";
 import { activity, type Activity } from "./activity";
 import { followUpObligations, recoveryBatch } from "./follow-up";
 import { sayNew, rowWord, flagHeadline, HEADLINE_ICON, HEADLINE_TONE, HEADLINE_WORD, workspaceHeadline, withoutBriefQuestions, type Headline, type HeadlineKey, type HeadlineTone } from "./headline";
-import { flagFate, rowTitle, sectionOf, type InboxRow } from "./inbox";
+import { flagFate, nextAfter, rowTitle, sectionOf, type InboxRow } from "./inbox";
 import { settled, summary } from "./model";
 import type { ListPr as Pr, ListWorkspace as Workspace } from "./list";
 import { isOpen as questionOpen } from "./questions";
@@ -137,9 +137,44 @@ export type Workstream = {
   compass?: string | null;
   /** Sending rows: the Send now the server would take (never one that waits on the developer: that's in Needs you). */
   sendNow?: { batchId: string; count: number; what: string } | null;
+  /**
+   * What the row is: an agent's (its inbox flag or turn) or its workspace's own; or one added beside a workspace's
+   * other rows, for its questions and answers (`asks`) or for its items in Later while its own row asks (`rest`).
+   * An added row shows its own items and nothing of an agent's: no permission, brief or sign-off.
+   */
+  purpose?: RowPurpose;
+  /**
+   * The workspace's Needs-you items this row shows, by item key: what Catch up deals from it and its menu offers
+   * (every-open-question-keeps-its-workspace-in-needs-you: each question and answer has exactly one owner).
+   */
+  owns?: string[];
   /** Changes whenever anything shown on the row changes, so a memoised row re-renders only then. */
   sig: string;
 };
+
+export type RowPurpose = "agent" | "workspace" | "asks" | "rest";
+/** A row added beside a workspace's other rows (`asks` or `rest`). */
+export const addedRow = (s: Pick<Workstream, "purpose">): boolean => s.purpose === "asks" || s.purpose === "rest";
+/** The agent whose inbox flag, brief, permissions and sign-off a row shows: none on an added row. */
+export const flagAgentOf = (s: Pick<Workstream, "agentId" | "purpose">): string | null => addedRow(s) ? null : s.agentId;
+/** A row that owns a question or an answer of its workspace. */
+export const ownsAsks = (s: Pick<Workstream, "owns">): boolean => !!s.owns?.some(isDeveloperAskKey);
+/** The Needs-you items among these that a row owns. A row that says nothing about it (or none) has them all. */
+export function rowNeeds(items: readonly NeedItem[], s: Pick<Workstream, "owns"> | null | undefined): NeedItem[] {
+  if (!s?.owns) return [...items];
+  const own = new Set(s.owns);
+  return items.filter(i => own.has(i.key));
+}
+/** The Needs-you items a row's pane shows: an added row's own only; an agent's or a workspace's pane shows the whole workspace. */
+export const paneNeeds = (items: readonly NeedItem[], s: Pick<Workstream, "owns" | "purpose"> | null | undefined): NeedItem[] => s && addedRow(s) ? rowNeeds(items, s) : [...items];
+/**
+ * The row a selected key names now: what a workspace's `ws:<id>:later` row showed moves to `ws:<id>` once nothing asks
+ * beside it, and back, so a selection follows it.
+ */
+export function rowFor(model: Pick<HomeModel, "byKey">, key: string): Workstream | null {
+  const other = !key.startsWith("ws:") ? null : key.endsWith(":later") ? key.slice(0, -":later".length) : `${key}:later`;
+  return model.byKey.get(key) ?? (other ? model.byKey.get(other) ?? null : null);
+}
 
 export type HomeGroup = { id: HomeGroupId; title: string; items: Workstream[] };
 export type HomeModel = {
@@ -290,7 +325,7 @@ export function badges(input: { headline: Headline | null; row?: InboxRow; works
 }
 
 function sigOf(s: Omit<Workstream, "sig">): string {
-  return [s.group, s.tier, s.icon, s.tone, s.title, s.agent, s.lead ? `${s.lead.text}:${s.lead.position}` : "", s.line, s.word, s.at, s.wakeAt ?? "", s.readyToArchive, s.badges.map(b => b.text).join("|"), s.pr ? `${s.pr.label}:${s.pr.checks?.text}` : "",
+  return [s.group, s.tier, s.icon, s.tone, s.title, s.agent, s.lead ? `${s.lead.text}:${s.lead.position}` : "", s.line, s.word, s.at, s.wakeAt ?? "", s.readyToArchive, s.badges.map(b => b.text).join("|"), s.pr ? `${s.pr.label}:${s.pr.checks?.text}` : "", s.purpose ?? "", s.owns?.join("|") ?? "",
     s.priority ? `${s.priority.reason}:${s.priority.source?.label}` : "", s.compass ?? "", s.sendNow ? `send:${s.sendNow.batchId}` : ""].join("\u0001");
 }
 const sendNowOf = (s: Sending) => s.state === "queued" && s.canSendNow ? { batchId: s.batchId, count: s.count, what: s.what } : null;
@@ -311,10 +346,19 @@ function agentLine(w: Workspace | undefined, agentId: string, row: InboxRow | un
   return { lead: work ? { text: work.text, position: positionText(work) } : null, line: work && state ? lowerFirst(state) : state };
 }
 
+/** A workspace's needs for Home: all of them, those in Later (laterNeeds) and those that count now. */
+type Split = { all: NeedItem[]; put: NeedItem[]; active: NeedItem[] };
+function splitNeeds(w: Workspace, now: number): Split {
+  const all = needsYou(w, now);
+  const put = laterNeeds(w, all, now);
+  return { all, put, active: put.length ? all.filter(i => !put.includes(i)) : all };
+}
+const keysOf = (items: readonly NeedItem[]) => items.map(i => i.key);
+
 /** The Home group of a tracked workspace without an agent row: the order buildHome uses below. */
 export function trackedGroup(w: Workspace, now: number): HomeGroupId {
-  const items = needsYou(w, now);
-  if (items.length) return workspaceSnoozed(w, items, now) ? "later" : "needs";
+  const { all, active } = splitNeeds(w, now);
+  if (all.length) return active.length ? "needs" : "later";
   if (sendingOf(w, now)) return "sending";
   if (w.runtimeBusy) return "running";
   const state = summary(w, now);
@@ -346,10 +390,32 @@ export function buildHome(input: { rows: InboxRow[]; tracked: Workspace[]; paseo
   const tracked = new Map(input.tracked.filter(w => !w.archived && !hidden.has(w.id)).map(w => [w.id, w]));
   const paseo = new Map(input.paseo.filter(w => !hidden.has(w.id)).map(w => [w.id, w]));
   const project = (id: string | null) => id ? paseo.get(id)?.project ?? null : null;
+  const workspaceRow = (w: Workspace) => ({ key: `ws:${w.id}`, agentId: w.mainAgentId, workspaceId: w.id, title: paseo.get(w.id)?.name || w.title, agent: null, project: project(w.id) });
+  type RowBase = ReturnType<typeof workspaceRow> & { purpose: RowPurpose };
+  /** A workspace's Needs-you row over `items`; `facts` false: a row for its asks alone says nothing else about it. */
+  const needsRow = (w: Workspace, base: RowBase, items: NeedItem[], facts: boolean): Workstream => {
+    const h = workspaceHeadline(items)!;
+    return make({ ...base, group: "needs", tier: tierOf(h.key), icon: HEADLINE_ICON[h.key], tone: HEADLINE_TONE[h.key], word: rowWord(h), line: sayNew(h.line, { chip: prChip(w)?.label }),
+      badges: facts ? badges({ headline: h, workspace: w, items }) : [], pr: prChip(w), at: askedAt(h, items, w) ?? w.updatedAt, readyToArchive: false, owns: keysOf(items) });
+  };
+  /** A workspace's items in Later: they wait there until its time or a new need. */
+  const laterRow = (w: Workspace, base: RowBase, items: NeedItem[]): Workstream => {
+    const h = workspaceHeadline(items)!;
+    return make({ ...base, group: "later", tier: null, icon: "AlarmClock", tone: "muted", word: rowWord(h), line: sayNew(h.line, { chip: prChip(w)?.label }), badges: [], pr: prChip(w), at: w.updatedAt, wakeAt: w.snooze?.until ?? null, readyToArchive: false, owns: keysOf(items) });
+  };
   const out: Workstream[] = [];
   const covered = new Set<string>();
   /** Any root agent per workspace, so a workspace row can still show the agent's tail. */
   const anyAgent = new Map<string, string>();
+  // every-open-question-keeps-its-workspace-in-needs-you: each workspace's questions and answers have exactly one
+  // owner row, whatever order its rows come in and whatever its agents are doing: the main agent's Needs-you row, else
+  // the workspace's own Needs-you row, else a row added for them alone.
+  const splits = new Map<string, Split>();
+  const split = (w: Workspace) => { let s = splits.get(w.id); if (!s) splits.set(w.id, s = splitNeeds(w, now)); return s; };
+  /** Workspaces whose questions and answers a row above owns. */
+  const asked = new Set<string>();
+  /** Workspaces whose own row is in Needs you with other items of theirs in Later. */
+  const beside = new Set<Workspace>();
 
   const archived = new Set(input.tracked.filter(w => w.archived).map(w => w.id));
   // answering-is-optimistic: a brief whose questions are all answered resolves here as the worker resolves it, so the
@@ -365,28 +431,33 @@ export function buildHome(input: { rows: InboxRow[]; tracked: Workspace[]; paseo
     // Paseo's live workspace list names the workspace (a rename shows at once); the inbox's copy can be a minute old.
     const live = row.workspaceId && row.workspaceTitle ? paseo.get(row.workspaceId)?.name : undefined;
     const t = rowTitle(live ? { ...row, workspaceTitle: live } : row);
-    const base = { key: `agent:${row.agentId}`, agentId: row.agentId, workspaceId: row.workspaceId, title: t.primary, agent: t.agent, project: project(row.workspaceId), readyToArchive: false };
+    const base = { key: `agent:${row.agentId}`, agentId: row.agentId, workspaceId: row.workspaceId, title: t.primary, agent: t.agent, project: project(row.workspaceId), readyToArchive: false, purpose: "agent" as const };
+    const main = !!w && w.mainAgentId === row.agentId;
+    // The questions and answers are the main agent's Needs-you row's alone; no other agent's row owns them.
+    const others = () => w ? { owns: keysOf(split(w).all.filter(i => !isDeveloperAsk(i))) } : {};
     if (section === "needs") {
       // The workspace's items go with its main agent's flag; another root agent's flag stands on its own.
-      const items = w && w.mainAgentId === row.agentId ? withoutBriefQuestions(needsYou(w, now), row) : [];
-      const h = flagHeadline(row, now, items, w && w.mainAgentId === row.agentId ? w.outsideRun : null);
+      const items = main ? withoutBriefQuestions(split(w!).all, row) : [];
+      const h = flagHeadline(row, now, items, main ? w!.outsideRun : null);
       if (!h) continue;
       // a-headline-says-only-what-is-new: the row's chip names its PR, so the line drops that ref ("on #240").
       const chip = prChip(w); const line = sayNew(h.line, { chip: chip?.label });
       // An Older row never carries a live workspace item: with one, it stays in Needs you.
-      const group = fate === "older" && !(w && needsYou(w, now).length) ? "older" : "needs";
+      const group = fate === "older" && !(w && split(w).all.length) ? "older" : "needs";
       out.push(make({ ...base, group, tier: tierOf(h.key), icon: HEADLINE_ICON[h.key], tone: HEADLINE_TONE[h.key], word: rowWord(h),
-        line: line === rowWord(h) ? "" : line, badges: badges({ headline: h, row, workspace: w, items }), pr: chip, at: askedAt(h, items, w) ?? row.needs!.since }));
+        line: line === rowWord(h) ? "" : line, badges: badges({ headline: h, row, workspace: w, items }), pr: chip, at: askedAt(h, items, w) ?? row.needs!.since,
+        ...(main ? { owns: keysOf(split(w!).all) } : others()) }));
+      if (main && group === "needs") asked.add(w!.id);
       if (row.workspaceId) covered.add(row.workspaceId);
     } else if (section === "later") {
       const h = flagHeadline({ ...row, snooze: null }, now);
-      out.push(make({ ...base, group: "later", tier: null, icon: "AlarmClock", tone: "muted", word: h ? rowWord(h) : null,
+      out.push(make({ ...base, ...others(), group: "later", tier: null, icon: "AlarmClock", tone: "muted", word: h ? rowWord(h) : null,
         line: h && sayNew(h.line, { chip: prChip(w)?.label }) !== rowWord(h) ? sayNew(h.line, { chip: prChip(w)?.label }) : "", badges: [], pr: prChip(w), at: row.needs?.since ?? null, wakeAt: row.snooze?.until ?? null }));
       if (row.workspaceId) covered.add(row.workspaceId);
     } else if (section === "running") {
-      const sending = w && w.mainAgentId === row.agentId ? sendingOf(w, now, { held }) : null;
-      if (sending) out.push(make({ ...base, group: "sending", tier: null, icon: sendingIcon(sending), tone: "running", word: null, line: sending.line, badges: [], pr: prChip(w), at: sending.state === "sent" ? sending.when ?? row.lastActivityAt : row.lastActivityAt, sendNow: sendNowOf(sending) }));
-      else out.push(make({ ...base, group: "running", tier: null, icon: row.resumesAt ? "CirclePause" : "LoaderCircle", tone: "running",
+      const sending = main ? sendingOf(w!, now, { held }) : null;
+      if (sending) out.push(make({ ...base, ...others(), group: "sending", tier: null, icon: sendingIcon(sending), tone: "running", word: null, line: sending.line, badges: [], pr: prChip(w), at: sending.state === "sent" ? sending.when ?? row.lastActivityAt : row.lastActivityAt, sendNow: sendNowOf(sending) }));
+      else out.push(make({ ...base, ...others(), group: "running", tier: null, icon: row.resumesAt ? "CirclePause" : "LoaderCircle", tone: "running",
         word: null, ...(row.resumesAt ? { line: "Paused at the usage limit" } : agentLine(w, row.agentId, row, now, "Working")), badges: [], pr: prChip(w), at: row.lastActivityAt }));
       if (row.workspaceId) covered.add(row.workspaceId);
     }
@@ -395,18 +466,16 @@ export function buildHome(input: { rows: InboxRow[]; tracked: Workspace[]; paseo
   for (const w of tracked.values()) {
     if (covered.has(w.id) || !w.enable_tracking) continue;
     covered.add(w.id);
-    const base = { key: `ws:${w.id}`, agentId: w.mainAgentId, workspaceId: w.id, title: paseo.get(w.id)?.name || w.title, agent: null, project: project(w.id) };
-    const items = needsYou(w, now);
+    const base = { ...workspaceRow(w), purpose: "workspace" as const };
+    const p = split(w);
+    const items = p.all;
     const group = trackedGroup(w, now);
-    const h = workspaceHeadline(items);
     // Later on the workspace's own needs: it waits in Later until its time or a new need.
-    if (group === "later" && h) {
-      out.push(make({ ...base, group: "later", tier: null, icon: "AlarmClock", tone: "muted", word: rowWord(h), line: sayNew(h.line, { chip: prChip(w)?.label }), badges: [], pr: prChip(w), at: w.updatedAt, wakeAt: w.snooze?.until ?? null, readyToArchive: false }));
-      continue;
-    }
-    if (group === "needs" && h) {
-      out.push(make({ ...base, group: "needs", tier: tierOf(h.key), icon: HEADLINE_ICON[h.key], tone: HEADLINE_TONE[h.key], word: rowWord(h), line: sayNew(h.line, { chip: prChip(w)?.label }),
-        badges: badges({ headline: h, workspace: w, items }), pr: prChip(w), at: askedAt(h, items, w) ?? w.updatedAt, readyToArchive: false }));
+    if (group === "later") { out.push(laterRow(w, base, p.put)); continue; }
+    if (group === "needs") {
+      out.push(needsRow(w, base, p.active, true));
+      asked.add(w.id);
+      if (p.put.length) beside.add(w);
       continue;
     }
     const sending = group === "sending" ? sendingOf(w, now, { held }) : null;
@@ -418,6 +487,16 @@ export function buildHome(input: { rows: InboxRow[]; tracked: Workspace[]; paseo
     else if (group === "waiting") out.push(make({ ...base, group: "waiting", tier: null, icon: "Clock", tone: "muted", word: null, ...agentLine(w, w.mainAgentId, undefined, now, live.text, true), badges: badges({ headline: null, workspace: w, items }), pr: prChip(w), at: w.updatedAt, readyToArchive: false }));
     else out.push(make({ ...base, group: "quiet", tier: null, icon: "Circle", tone: "muted", word: null, line: live.text, badges: [], pr: prChip(w), at: w.updatedAt, readyToArchive: false }));
   }
+
+  // The questions and answers no row above owns: a row of their own in Needs you, carrying nothing else of the
+  // workspace and nothing of an agent's.
+  for (const w of tracked.values()) {
+    if (!w.enable_tracking || asked.has(w.id)) continue;
+    const asks = split(w).all.filter(isDeveloperAsk);
+    if (asks.length) out.push(needsRow(w, { ...workspaceRow(w), purpose: "asks" }, asks, false));
+  }
+  // What the workspace's own Later holds while its own row still asks: a row in Later beside it, with Bring back.
+  for (const w of beside) out.push(laterRow(w, { ...workspaceRow(w), key: `ws:${w.id}:later`, purpose: "rest" }, split(w).put));
 
   for (const p of paseo.values()) {
     if (covered.has(p.id)) continue;
@@ -431,13 +510,15 @@ export function buildHome(input: { rows: InboxRow[]; tracked: Workspace[]; paseo
     for (const [id, q] of questionsByWorkspace(input.questions)) {
       if (hidden.has(id)) continue;
       const w = tracked.get(id);
-      const i = out.findIndex(s => s.key === `ws:${id}`) >= 0 ? out.findIndex(s => s.key === `ws:${id}`)
-        : w ? out.findIndex(s => s.key === `agent:${w.mainAgentId}`) : -1;
-      const at = i >= 0 ? i : out.findIndex(s => s.workspaceId === id);
+      const own = (s: Workstream) => !addedRow(s);
+      const mine = out.findIndex(s => s.key === `ws:${id}` && own(s));
+      const i = mine >= 0 ? mine : w ? out.findIndex(s => s.key === `agent:${w.mainAgentId}`) : -1;
+      const at = i >= 0 ? i : out.findIndex(s => s.workspaceId === id && own(s));
       if (at < 0) continue;
       const row = out[at];
       if (row.group === "needs" || row.group === "later") continue;
-      const answer = q.unread[0];
+      // A row added for the workspace's asks is in Needs you already, and Catch up deals the answer from it.
+      const answer = out.some(s => s.workspaceId === id && s.purpose === "asks") ? undefined : q.unread[0];
       if (answer) out[at] = make({ ...stripSig(row), group: "needs", tier: ANSWER_TIER, icon: "MessageSquareReply", tone: "warning", word: "Answer", line: questionLine(answer.ask), at: answer.settledAt ?? answer.askedAt, readyToArchive: false });
       else if (q.asking[0]) out[at] = make({ ...stripSig(row), line: `Asking · ${questionLine(q.asking[0].ask)}` });
     }
@@ -451,7 +532,7 @@ export function buildHome(input: { rows: InboxRow[]; tracked: Workspace[]; paseo
   for (const w of tracked.values()) bump(w.id, w.updatedAt);
   // A priority is per workspace, its reason about one row: only that row shows it (`row-lines-own-row`).
   const rowsOf = new Map<string, Workstream[]>();
-  for (const s of out) if (s.workspaceId) rowsOf.set(s.workspaceId, [...rowsOf.get(s.workspaceId) ?? [], s]);
+  for (const s of out) if (s.workspaceId && s.purpose !== "rest") rowsOf.set(s.workspaceId, [...rowsOf.get(s.workspaceId) ?? [], s]);
   const owner = new Map([...fresh.byWorkspace].map(([id, p]) => [id, priorityRow(p, rowsOf.get(id) ?? [], tracked.get(id)?.mainAgentId ?? null)]));
   // A Compass line belongs to the row a whole-workspace reason would: the workspace's own row or its main agent's.
   const noteOwner = new Map(Object.keys(input.compass ?? {}).map(id => [id, owner.get(id) ?? priorityRow({ workspaceId: id }, rowsOf.get(id) ?? [], tracked.get(id)?.mainAgentId ?? null)]));
@@ -514,6 +595,19 @@ export function compareNeedsItems(a: Pick<Workstream, "tier" | "at" | "key">, b:
 /** "Sign off & next" inside Home: the top of Needs you that isn't the row just handled. */
 export function nextNeeds(model: HomeModel, after: string | null): Workstream | null {
   return model.groups.find(g => g.id === "needs")?.items.find(s => s.key !== after) ?? null;
+}
+
+/**
+ * "Sign off & next" and "Next needs-you" outside Home: the agent to open. Flagged agents keep the inbox's order
+ * (`nextAfter`); a workspace row that holds questions or answers, which no inbox row stands for, comes first when Home
+ * lists it above that agent. Never the agent just handled.
+ */
+export function nextAgent(rows: InboxRow[], needs: readonly Workstream[], from: string | null, now: number, archived: ReadonlySet<string> = new Set()): string | null {
+  const flagged = nextAfter(rows, from, now, archived)?.agentId ?? null;
+  const first = needs.findIndex(s => s.purpose !== "agent" && !!s.agentId && s.agentId !== from && ownsAsks(s));
+  if (first < 0) return flagged;
+  const at = flagged ? needs.findIndex(s => s.key === `agent:${flagged}`) : -1;
+  return flagged && (at < 0 || at <= first) ? flagged : needs[first]!.agentId;
 }
 
 /** Quiet, folded by project. Projects with the most recent activity first. */

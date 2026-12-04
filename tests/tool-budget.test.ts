@@ -42,6 +42,27 @@ test("each role's tool list stays inside its token budget", () => {
   assert.ok(listed("main").length <= 24, `main lists ${listed("main").length} tools`);
 });
 
+// Invariant 208 (agent-text-has-one-home): bytes Follow-up's tools add to every request of a tracked main agent, as
+// Claude Code sends each one (the mcp__paseo__follow_ name, the description and the input schema). Measured 2026-12-02
+// on the native attach, before → after: total 20,494 → 16,251 B over 22 tools; update_obligation 4,498 → 2,696,
+// ask_question 2,087 → 1,570, needs_you 1,949 → 1,616. Descriptions before: update_obligation 2,232 chars,
+// ask_question 1,148, acknowledge_batch 865, show_card 831, needs_you 806; after, the longest is show_card's 798 (its
+// block grammar). The per-tool cap is the largest tool after (update_obligation, two-thirds of it schema whose field
+// names can't change) with a little room; the description cap is the longest description after with a little room.
+// A budget is a ceiling, not a target; raising one is a decision: say why in the PR.
+const TOOL_BYTES = { total: 16_800, perTool: 2_800, description: 850 };
+const sent = (t: { name: string; description: string; inputSchema: unknown }) => JSON.stringify({ name: `mcp__paseo__follow_${t.name}`, description: t.description, input_schema: t.inputSchema }).length;
+
+test("agent-text-has-one-home: a main agent's tool definitions stay inside their byte budget", () => {
+  const shapes = schemas(attachableTools({ recovery: false, brief: true, root: true, overseer: false })) as { name: string; description: string; inputSchema: unknown }[];
+  const total = shapes.reduce((sum, t) => sum + sent(t), 0);
+  assert.ok(total <= TOOL_BYTES.total, `${shapes.length} tools: ${total} bytes, budget ${TOOL_BYTES.total}`);
+  const over = shapes.filter(t => sent(t) > TOOL_BYTES.perTool).map(t => `${t.name}: ${sent(t)} bytes`);
+  assert.deepEqual(over, [], `no tool over ${TOOL_BYTES.perTool} bytes`);
+  const long = shapes.filter(t => t.description.length > TOOL_BYTES.description).map(t => `${t.name}: ${t.description.length} chars`);
+  assert.deepEqual(long, [], `no description over ${TOOL_BYTES.description} chars: a rule that matters once a field is set goes in the reply`);
+});
+
 test("no role lists the action long tail; every action stays callable by the roles that had it", () => {
   for (const role of ["main", "untracked"] as const) {
     const list = names(listed(role));
@@ -158,12 +179,14 @@ for (const [name, s] of Object.entries(SCAN)) {
 //   contributor  start  837 →  837 · each Codex turn  278 → 0 · each compaction or resume  278 → 0 · Stop sync block  315 →  63
 //   untracked    start  784 →  784 · Stop nudge 88 (Codex: 0 → 88, the needs_you nudge it never got)
 //   Overseer     start  819 →  819 (its per-turn digest has its own bound: tests/overseer.test.ts)
+// 2026-12-02, invariant 208 (agent-text-has-one-home): each rule said once, start in chars before → after:
+//   main 8,134 → 3,645 (~2034 → ~911 tokens) · contributor 3,135 → 1,838 · untracked 2,760 → 1,183 · Overseer 2,900 → 1,390
 // A budget is a ceiling with a little room; raising one is a decision: say why in the PR.
 const TEXT_BUDGET = {
-  main: { start: 2300, perTurn: 0, resume: 0, stop: 200 },
-  contributor: { start: 900, perTurn: 0, resume: 0, stop: 100 },
-  untracked: { start: 850, perTurn: 0, resume: 0, stop: 120 },
-  overseer: { start: 900, perTurn: null, resume: 0, stop: 0 },
+  main: { start: 1000, perTurn: 0, resume: 0, stop: 200 },
+  contributor: { start: 520, perTurn: 0, resume: 0, stop: 100 },
+  untracked: { start: 350, perTurn: 0, resume: 0, stop: 120 },
+  overseer: { start: 400, perTurn: null, resume: 0, stop: 0 },
 } as const;
 const TEXT_ROLES: Record<keyof typeof TEXT_BUDGET, { env: Record<string, string>; scope?: { role: string; workspaceId: string; workflow?: object } }> = {
   main: { env: { FOLLOW_UP_TOOLS: "native", FOLLOW_UP_ROOT: "1", FOLLOW_UP_BRIEF: "", FOLLOW_UP_WAIT: "1" }, scope: { role: "main", workspaceId: "w1", workflow: { mode: "graphite", reviewFix: "/fix-pr" } } },

@@ -472,7 +472,7 @@ test("scopes.json carries each agent's workflow; the summary picks the action to
 test("Settings summaries: the glance lines count what each repository ships with and what's set by hand", async () => {
   const { shippingSummary, repoShippingSummary, reposShippingSummary } = await import("../shared/pr-workflow");
   const row = (repo: string, effective: "github" | "graphite", own: Partial<{ inherits: boolean; mergeMethod: "rebase" | null; setting: "auto" | "github" | "graphite" }> = {}) =>
-    ({ repo, setting: "auto" as const, detected: effective, effective, reason: "", path: null, inherits: true, mergeMethod: null, reviewFix: null, review: "team" as const, deploy: null, github: null, ...own });
+    ({ repo, setting: "auto" as const, detected: effective, effective, reason: "", path: null, inherits: true, mergeMethod: null, reviewFix: null, review: "team" as const, deploy: null, github: null, canMerge: null, ...own });
   const repos = [row("a/one", "github"), row("a/two", "github", { mergeMethod: "rebase" }), row("a/three", "graphite"), row("a/four", "github", { inherits: false, setting: "github" })];
   assert.equal(shippingSummary({ default: "auto", repos }), "Auto · GitHub in 3, Graphite in 1");
   assert.equal(shippingSummary({ default: "auto", repos: repos.filter(r => r.effective === "github") }), "Auto · GitHub everywhere");
@@ -538,4 +538,12 @@ test("workflow cleanup waits for a write already in fsync", async () => {
     await f.store.flush();
     await rm(f.dir, { recursive: true, force: true });
   }
+});
+
+test("a-pr-you-cant-merge-never-asks-you: pr_workflow reports canMerge per repository (agent parity), null until read", async () => {
+  const f = await storeWith(probe({ gt: false, auth: false, init: false }), { "example/app": "/src/app", "acme/registry": "/src/registry" });
+  try {
+    const view = await f.store.view(["example/app", "acme/registry", "acme/unread"], false, () => null, repo => repo === "acme/registry" ? false : repo === "example/app" ? true : null);
+    assert.deepEqual(view.repos.map(r => [r.repo, r.canMerge]), [["acme/registry", false], ["acme/unread", null], ["example/app", true]]);
+  } finally { await f.close(); }
 });

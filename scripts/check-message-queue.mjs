@@ -855,7 +855,7 @@ try {
   report.paseo = (await exec("paseo", ["--version"], { env })).stdout.trim();
   await cli("plugin", "install", fixture); await cli("plugin", "install", plugin);
   // This script's own client reaches a socket the way Follow-up's do (Node's built-in WebSocket refuses ws+unix).
-  const { daemonSocketFactory } = await import("../shared/daemon-url.mjs");
+  const { daemonSocketFactory } = await import("../server/daemon-url.mjs");
   const ws = createRequire(createRequire(import.meta.url).resolve("@getpaseo/client/internal/daemon-client"))("ws");
   client = new DaemonClient({ url, clientId: "follow-message-queue", clientType: "cli", reconnect: { enabled: false }, suppressSendErrors: true, ...(socketMode ? { webSocketFactory: daemonSocketFactory(ws.WebSocket ?? ws) } : {}) }); await client.connect();
   api = createPaseoApi(client);

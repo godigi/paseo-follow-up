@@ -9,6 +9,14 @@ import { followUpObligations, deployState, recoveryBatch } from "./follow-up";
 import { communicationSchema, replyRecorded } from "./communication";
 import { taskTriggerSchema } from "./task-trigger";
 import { blockedOnDeveloper, isOpen as questionOpen, questionSchema, waitsOnDeveloper } from "./questions";
+/** The most conditions an Auto-send baseline keeps (invariant 203); past it, the rest count as new. */
+export const AUTO_BASELINE_MAX = 2000;
+/**
+ * Invariant 203: how long after Auto-send turns on a PR's first complete read still joins the baseline. A fresh install
+ * follows its workspaces before their PRs are found or registered; without this the baseline closed empty and every PR
+ * found a minute later counted as new (harness, 2026-12-02: 6 backlog repairs went on their own, the rest queued).
+ */
+export const AUTO_BASELINE_SETTLE_MS = 30 * 60_000;
 export { blockedOnDeveloper, waitsOnDeveloper };
 import { artifactSchema, specSchema } from "./spec";
 import { CARD_LIMITS } from "./cards";
@@ -59,6 +67,9 @@ export const snapshotSchema = z.object({
   inMergeQueue: z.boolean().optional(),
   /** What the repository allows, read with the PR (no extra request): merge methods, auto-merge and a merge queue. */
   repoMerge: z.object({ methods: z.array(z.enum(["squash", "merge", "rebase"])), preferred: z.enum(["squash", "merge", "rebase"]).nullable(), autoMerge: z.boolean(), mergeQueue: z.boolean() }).optional(),
+  /** The developer's GitHub permission in the PR's repository is below WRITE (`viewerPermission`, read with the PR): only the
+   * repository's maintainers can merge it. Absent: the developer can merge (or it wasn't read yet). shared/pr-workflow.ts whoMerges. */
+  maintainersMerge: z.literal(true).optional(),
 });
 export const prObjectSchema = z.object({
   key: idSchema, repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/), number: z.number().int().positive(),
@@ -197,7 +208,8 @@ export const workspaceSchema = z.object({
   enable_tracking: z.boolean().default(false), enable_auto_sends: z.boolean().default(false), hold: z.string().nullable(), archived: z.boolean(),
   /**
    * Later on a workspace-only Needs-you row (no inbox flag to snooze): `until` an ISO time or "next-event", over the
-   * needs it was set on (`keys`, needKey). A new need or the time ends it (workspaceSnoozed). Null: not snoozed.
+   * needs it was set on (`keys`, needKey). A new need or the time ends it (laterNeeds). Null: not snoozed. It never
+   * hides a question or an unsent or failed answer.
    */
   snooze: z.object({ until: z.string(), at: z.string(), keys: z.array(z.string()) }).nullable().optional(),
   /**
@@ -216,7 +228,14 @@ export const workspaceSchema = z.object({
   /** The main agent declared Done while only Follow-up's own waits remained (a rollout, a refresh); recorded as Done once they clear. */
   declaration: z.object({ summary: textSchema, at: z.string() }).nullable().optional(),
   /** Why the worker holds queued repairs although nothing in this record blocks them (unloaded/long-idle agent, setup). */
-  sendWait: z.enum(["stale", "limit", "setup", "unloaded"]).nullable().optional(),
+  sendWait: z.enum(["stale", "limit", "setup", "unloaded", "paced"]).nullable().optional(),
+  /**
+   * Invariant 203: what was already wrong when Auto-send turned on for this workspace (an install, or the switch turned
+   * on). `keys` are the repair conditions ("<key>:<fingerprint>") the first complete PR read after `at` found; null
+   * until that read. Those wait for the developer's Send; Auto-send acts only on conditions that appear later.
+   * Removed when Auto-send turns off, so turning it on again takes a new baseline.
+   */
+  autoSendsBaseline: z.object({ at: z.string(), keys: z.array(z.string().max(400)).max(AUTO_BASELINE_MAX).nullable(), prs: z.array(z.string().max(400)).max(AUTO_BASELINE_MAX).optional() }).optional(),
   updatedAt: z.string(), managedDoneLabel: z.boolean(),
   runtimeReason: z.string().nullable(), runtimeBusy: z.boolean(), backgroundBusy: z.boolean().default(false),
   /**
@@ -264,7 +283,7 @@ export const workspaceSchema = z.object({
    * didn't go out: Failed, or Queued past MESSAGE_STUCK_MS. The message queue writes it (server/message-queue.ts) and
    * clears an entry once its item is sent or cancelled; Needs you shows each with Retry and Cancel.
    */
-  undelivered: z.array(z.object({ id: z.string().max(400), agentId: idSchema, agentTitle: z.string().nullable(), state: z.enum(["queued", "failed"]), reason: z.string().nullable(), since: z.string() })).max(20).optional(),
+  undelivered: z.array(z.object({ id: z.string().max(400), agentId: idSchema, agentTitle: z.string().nullable(), state: z.enum(["queued", "failed"]), reason: z.string().nullable(), since: z.string(), /** When it entered this state; absent on entries saved before this field. */ at: z.string().optional() })).max(20).optional(),
   /**
    * Follow-up is holding back its GitHub reads for this workspace's PRs until `until` (GitHub's reset): the account's
    * GraphQL budget is under the reserve Follow-up leaves for agents (shared/poll.ts). Null or absent: reads run.

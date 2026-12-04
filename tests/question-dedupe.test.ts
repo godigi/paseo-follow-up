@@ -134,8 +134,9 @@ test("migration: open duplicates collapse to the oldest; answered ones are untou
 });
 
 test("the agent-facing texts say to point at an open question instead of restating it", async () => {
-  assert.match(NEEDS_YOU_INSTRUCTION, /questions=\[\\?"Q18\\?"\]/); assert.match(NEEDS_YOU_NUDGE, /questions=\[/);
-  const [mcp, hook] = await Promise.all([readFile("server/mcp.mjs", "utf8"), readFile("shared/agent-text.mjs", "utf8")]);
-  assert.match(mcp, /Already open as Q18/); assert.match(mcp, /supersedes/); assert.match(mcp, /questions: \{ type: "array", maxItems: 3/);
+  assert.match(NEEDS_YOU_NUDGE, /questions=\[/);
+  const [mcp, hook, questions] = await Promise.all([readFile("server/mcp.mjs", "utf8"), readFile("shared/agent-text.mjs", "utf8"), readFile("server/questions.ts", "utf8")]);
+  // needs_you's description says it (what the field is for); ask_question's reply says a repeat is already open.
+  assert.match(mcp, /questions=\[\\"Q18\\"\], never restated/); assert.match(questions, /Already open as \$\{open\.id\}/); assert.match(mcp, /supersedes/); assert.match(mcp, /questions: \{ type: "array", maxItems: 3/);
   assert.match(hook, /Ask each decision once/);
 });

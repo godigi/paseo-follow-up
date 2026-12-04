@@ -6,10 +6,11 @@ import { queueEngine } from "./support/queue";
 import { Engine, type Gateway, type Runtime } from "../server/engine";
 import { Store } from "../server/store";
 import { ScheduledTasks } from "../server/scheduled-tasks";
-import { ACTIVE_SCOPE_MIGRATION } from "../shared/settings";
-import { DEFAULT_MAX_AUTO_SENDS, LIMIT_REASON, STALE_REASON, sendDecision } from "../shared/send-decision";
-import type { Obligation, Workspace } from "../shared/model";
+import { ACTIVE_SCOPE_MIGRATION, turnAutoSendOn } from "../shared/settings";
+import { autoTurnsPerHour, BASELINE_REASON, DEFAULT_MAX_AUTO_SENDS, LIMIT_REASON, PACED_REASON, STALE_REASON, sendDecision } from "../shared/send-decision";
+import { AUTO_BASELINE_SETTLE_MS, type Obligation, type Workspace } from "../shared/model";
 import { clock, pr, snapshot, workspace } from "./fixtures";
+import { activeNeeds } from "../shared/attention";
 
 // Q177: whether Paseo has an agent loaded is Paseo's detail, never Follow-up's gate. Auto-send goes to any main agent
 // the developer used within the active window (activeWindowDays), loaded or not, and at most maxAutoSends of the turns
@@ -156,4 +157,85 @@ test("invariant 133: a batch that waits on the developer never holds a turn (two
   const failed = (await f.get("w1")).batches[0];
   assert.equal(failed.state, "uncertain");
   assert.equal(failed.automatic, undefined);
+});
+
+// Invariant 203 (follow-up-model-use-is-bounded): a fresh install's backlog of repairs never bursts. Beside the turns at
+// once, Auto-send starts at most autoTurnsPerHour(maxAutoSends) turns in a rolling hour; the rest wait as "paced" and go
+// in the next hour. The developer's Send is never paced. 2026-12-02: a user installed Follow-up on a Claude subscription
+// and saw about 40% of a 5-hour window gone in minutes.
+test("a fresh install's backlog of repairs goes out paced per hour, never at once (invariant 203)", async t => {
+  const ws = Array.from({ length: 12 }, (_, i) => conflicted(`w${i}`));
+  const f = await fixture(t, ws, { max: 2 });
+  const perHour = autoTurnsPerHour(2);
+  // Every agent finishes its repair at once, so only the hourly pace can hold the rest. 20 minutes of refreshes.
+  for (let i = 0; i < 20; i++) { await f.pass(); for (const w of ws) f.end(w.id); }
+  assert.equal(f.sends.length, perHour, `at most ${perHour} Auto-send turns in the first hour`);
+  const waiting = (await Promise.all(ws.map(w => f.get(w.id)))).filter(w => w.batches.some(b => b.state === "pending"));
+  assert.ok(waiting.length > 0 && waiting.every(w => w.sendWait === "paced"), "the rest wait as paced");
+  assert.equal(sendDecision(waiting[0], f.at()).reason, PACED_REASON, "and say so");
+  f.advance(3_600_000);
+  for (let i = 0; i < 3; i++) { await f.pass(); for (const w of ws) f.end(w.id); }
+  assert.ok(f.sends.length > perHour && f.sends.length <= 2 * perHour, `the next hour sends more (${f.sends.length})`);
+});
+
+// Invariant 203: Auto-send's baseline. What is already wrong when Auto-send turns on (an install, or the switch) waits
+// for the developer's Send, on the existing Needs-you item; Auto-send acts only on what appears later. Without it a fresh
+// install sent a repair to every active workspace with red checks, a conflict or threads, all of it the user's backlog.
+test("the backlog that existed when Auto-send turned on waits for Send; a new problem goes on its own (invariant 203)", async t => {
+  const ws = [conflicted("w1", { enable_auto_sends: false }), conflicted("w2", { enable_auto_sends: false })];
+  const f = await fixture(t, ws);
+  await f.store.mutate(s => { for (const w of s.workspaces) turnAutoSendOn(w, f.at()); });
+  for (let i = 0; i < 3; i++) await f.pass();
+  assert.deepEqual(f.sends, [], "nothing that was already there goes on its own");
+  const w1 = await f.get("w1");
+  assert.deepEqual(w1.autoSendsBaseline?.keys?.length, 1, "the first complete read took the baseline");
+  const d = sendDecision(w1, f.at());
+  assert.equal(d.send, false); assert.equal(d.waitingOn, "you"); assert.equal(d.reason, BASELINE_REASON);
+  assert.ok(d.canSendNow, "the developer's Send still sends it");
+  // A problem that appears after the baseline is Auto-send's: failing checks on w2.
+  await f.store.mutateWorkspace("w2", w => { w.prs[0] = { ...w.prs[0], snapshot: { ...w.prs[0].snapshot!, failedChecks: ["test"] } }; });
+  for (let i = 0; i < 2; i++) await f.pass();
+  assert.deepEqual(f.sends, ["w2"], "the new condition goes, its backlog rides along");
+  // Off and on again takes a new baseline.
+  await f.store.mutateWorkspace("w1", w => { w.enable_auto_sends = false; });
+  await f.pass();
+  assert.equal((await f.get("w1")).autoSendsBaseline, undefined);
+});
+test("an idle agent's backlog says the agent is idle, not the baseline; it waits for Send either way (invariant 203)", async t => {
+  const ws = [conflicted("w1", { enable_auto_sends: false }), conflicted("w2", { enable_auto_sends: false })];
+  const f = await fixture(t, ws, { recent: id => id !== "w2" });
+  await f.store.mutate(s => { for (const w of s.workspaces) turnAutoSendOn(w, f.at()); });
+  for (let i = 0; i < 3; i++) await f.pass();
+  assert.deepEqual(f.sends, [], "neither goes on its own");
+  const title = async (id: string) => activeNeeds(await f.get(id), f.at()).find(n => n.kind === "send")?.title;
+  assert.equal(sendDecision(await f.get("w1"), f.at()).reason, BASELINE_REASON);
+  assert.equal(await title("w1"), BASELINE_REASON[0].toUpperCase() + BASELINE_REASON.slice(1));
+  assert.equal(sendDecision(await f.get("w2"), f.at()).reason, STALE_REASON, "the 2026-12-02 harness showed idle ones with the baseline line");
+  assert.equal(await title("w2"), STALE_REASON[0].toUpperCase() + STALE_REASON.slice(1));
+});
+
+// 2026-12-02 harness: a fresh install follows its workspaces before their PRs are found or registered. The baseline
+// closed empty, and every PR found a minute later counted as new: 6 backlog repairs went on their own.
+test("a PR found soon after Auto-send turned on joins the baseline; one found after the settle window is new (invariant 203)", async t => {
+  const ws = [workspace({ id: "w1", title: "acme w1", mainAgentId: "w1-main", enable_auto_sends: false, prs: [] })];
+  const f = await fixture(t, ws);
+  await f.store.mutate(s => { for (const w of s.workspaces) turnAutoSendOn(w, f.at()); });
+  await f.pass();
+  assert.deepEqual((await f.get("w1")).autoSendsBaseline?.keys, [], "no PRs yet: the baseline is empty");
+  f.advance(5 * 60_000);
+  await f.store.mutateWorkspace("w1", w => { w.prs.push(pr({ key: "acme/app#1", number: 1, snapshot: snapshot({ conflict: true }) })); });
+  for (let i = 0; i < 3; i++) await f.pass();
+  assert.deepEqual(f.sends, [], "a PR registered after setup shows what was already wrong: it waits for Send");
+  assert.equal(sendDecision(await f.get("w1"), f.at()).reason, BASELINE_REASON);
+  // Still inside the window: a check that turns red on that PR after its first read is new, so it goes on its own.
+  f.advance(60_000);
+  await f.store.mutateWorkspace("w1", w => { w.prs[0] = { ...w.prs[0], snapshot: { ...w.prs[0].snapshot!, failedChecks: ["lint"] } }; });
+  for (let i = 0; i < 2; i++) await f.pass();
+  assert.deepEqual(f.sends, ["w1"], "only what the PR showed at its first read is baseline; a later failure within the window is Auto-send's");
+  f.end("w1"); f.sends.length = 0;
+  f.advance(AUTO_BASELINE_SETTLE_MS);
+  await f.store.mutateWorkspace("w1", w => { w.prs.push(pr({ key: "acme/app#2", number: 2, snapshot: snapshot({ failedChecks: ["test"] }) })); });
+  for (let i = 0; i < 2; i++) await f.pass();
+  const sentFor2 = (await f.get("w1")).batches.some(b => b.automatic && b.sentAt && b.tasks.some(t => t.target === "acme/app#2"));
+  assert.ok((f.sends as string[]).includes("w1") && sentFor2, "a PR found after the settle window is new work: Auto-send's");
 });

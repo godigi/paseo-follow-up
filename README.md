@@ -24,39 +24,41 @@ your attention instead. The work comes to you, in one place, ranked.
 paseo plugin install npm:paseo-follow-up
 ```
 
-You need Paseo 0.15 or later and Node 22+ on the machine Paseo runs on; a signed-in GitHub CLI (`gh`) there is optional and turns on PR tracking. Then open
+You need Paseo 0.15 or later and Node 22+ on the machine Paseo runs on; a signed-in GitHub CLI (`gh`) there is optional and turns on PR tracking. It works with any agent Paseo runs. Then open
 Follow-up in Paseo's sidebar. A two-minute setup walks you through the rest.
 
 ## What it does
 
 ### Every workspace in one place
 
-All your workspaces, across every project, on one screen. Each shows its state, a one-line summary, and the Linear
-issues, Slack threads and docs it's about. It's on Home, or always open as Paseo's sidebar.
+All your workspaces, across every project, on one screen. Each shows its state, a one-line summary, what each agent
+is working on now, and the Linear issues, Slack threads and docs it's about. It's on Home, or always open as Paseo's
+sidebar, with your pinned workspaces on top and status counts you tap to filter.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/tomgrin10/paseo-follow-up/main/docs/screenshots/follow-up-frame-sidebar-dark.png">
-  <img alt="Follow-up as Paseo's sidebar: workspaces grouped by what they need from you, beside the selected workspace's chat" src="https://raw.githubusercontent.com/tomgrin10/paseo-follow-up/main/docs/screenshots/follow-up-frame-sidebar-light.png">
-</picture>
+<img alt="Follow-up as Paseo's sidebar: status counts under the filter, the Overseer and two pinned workspaces on top, then Needs you" src="https://raw.githubusercontent.com/tomgrin10/paseo-follow-up/main/docs/screenshots/follow-up-notes-260-sidebar.png" width="321">
+
+Click a workspace and its view has everything you need to run it: PRs and checks, what needs you, each agent's chat
+with a reply box, the questions you asked, tasks and activity. Rest the pointer on an agent's line for its latest
+steps.
+
+<img alt="The workspace view: the workspace's PRs and their progress, a question waiting in Needs you, and the main agent's chat" src="https://raw.githubusercontent.com/tomgrin10/paseo-follow-up/main/docs/screenshots/follow-up-notes-260-view.png">
 
 ### Automatic follow-ups, through merge, deploy and after
 
 Before the merge, failed checks, merge conflicts and review comments go back to the agent that made the PR by
-themselves. After it, the tasks an agent recorded come due when the PR merges, when it's deployed, or a set number of
-days later, and go back to the agent that owns them: verify it in production, reply in the Slack thread once it's
-live, check the numbers again next week. Work isn't done when the agent stops, or even when the PR merges. Merging
+themselves. After it, the tasks an agent recorded come due when the PR merges, when it's deployed, a set number of days
+later or at a time you pick, and go back to the agent that owns them: verify it in production, reply in the Slack
+thread once it's live, check the numbers again next week. Work isn't done when the agent stops, or even when the PR merges. Merging
 and answering stay yours: see [what it never does on its own](#what-it-never-does-on-its-own).
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/tomgrin10/paseo-follow-up/main/docs/screenshots/follow-up-frame-deploy-dark.png">
-  <img alt="Invoice PDFs: the chat shows the failed check Follow-up sent back to the agent, and the panel beside it shows that repair sent and the next task, sending a test receipt from staging, waiting until #188 deploys" src="https://raw.githubusercontent.com/tomgrin10/paseo-follow-up/main/docs/screenshots/follow-up-frame-deploy-light.png">
-</picture>
 
 ### One inbox of what needs you, ranked by AI
 
 Questions, failed checks, reviews and merges from every workspace, in one list. AI orders it by what your Linear
 issues, Slack mentions and review requests say matters most. Agents ask for decisions as cards with lettered options
 and a recommendation, so you answer in seconds without opening the chat or loading its context.
+
+Using the Progress plugin too? Its runs show on the agent's line, and its questions and stuck tickets land in Needs
+you, answerable right there.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/tomgrin10/paseo-follow-up/main/docs/screenshots/follow-up-frame-home-dark.png">
@@ -72,6 +74,14 @@ and it answers or passes your words to the agent doing the work. It can re-rank 
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/tomgrin10/paseo-follow-up/main/docs/screenshots/follow-up-frame-overseer-dark.png">
   <img alt="Home with the Overseer selected: asked what's blocked on review, it names the two workspaces waiting and why" src="https://raw.githubusercontent.com/tomgrin10/paseo-follow-up/main/docs/screenshots/follow-up-frame-overseer-light.png">
 </picture>
+
+### Agents show their work, and you can ask them
+
+Screenshots, benchmarks, tables or a report an agent wants you to see show up as cards in the workspace view, next to
+the question they're about. Ask any agent something from its workspace view, from Home, or with /ask in its chat; the
+answer stays in Your questions.
+
+<img alt="An agent's card in the workspace view: before and after latency as bars for p50, p95 and p99, a table of endpoints with the change, and a link to a flame graph" src="https://raw.githubusercontent.com/tomgrin10/paseo-follow-up/main/docs/screenshots/follow-up-notes-260-cards.png" width="550">
 
 ### Catch up
 
@@ -94,7 +104,7 @@ I built it for myself, to keep up with my own agents, and it made me a lot more 
 
 - Merge, request reviewers or archive. Those take your click, or an agent's plan that you confirmed.
 - Answer a question for you.
-- Wake a resting agent. It reads the transcript on disk instead.
+- Wake a resting agent just to read it. It reads the transcript on disk instead.
 
 It runs on your machine with your own GitHub sign-in. [Data and access](docs/data-access.md) says exactly what it reads and
 writes.
@@ -115,6 +125,7 @@ Follow-up can also switch Graphite's **Merge when ready** through it, after you 
 
 - [Using Follow-up](docs/guide.md): setup, Home, Catch up, the Overseer, the panel, the pill, settings, helper agents,
   updates, reporting a bug, upgrading from 1.x and memory on Linux.
+- [Using Follow-up with Progress](docs/progress.md): what shows where when you also run the Progress plugin.
 - [CHANGELOG.md](CHANGELOG.md): release notes.
 - [AGENTS.md](AGENTS.md): how it's built and how to work on it.
 

@@ -28,7 +28,7 @@ import { useCardsOn } from "./display";
  * What agents show the developer in the workspace view (docs/cards.md, the design's "Where cards live"): each card is the
  * agent's own title and its blocks, never a concept name. It folds like every section (panel-sections-fold, per device
  * and per card); a card not updated for 7 days starts folded with its date. Its ⋯ menu: Open large (the card's own
- * screen), Keep (never folds as old) and Remove (two clicks in place, then a toast with Undo). A card an open question
+ * screen), Keep (never folds as old) and Remove (gone on the click, then a toast with Undo: every-remove-is-instant). A card an open question
  * points at sits right under Needs you with an amber edge; opened large, it carries the question and its answers.
  * A ? beside the ⋯ says an agent made it to show its work and that ⋯ → Remove takes it away (`cardHint`).
  */
@@ -39,7 +39,7 @@ const dayOf = (iso: string) => { try { return new Date(iso).toLocaleDateString(u
 export type CardPlace = "view" | "large";
 
 export function ShownCard({ card, workspace: w, theme, compact, now, place = "view", pointed = false, openQuestion }: {
-  card: ViewCard; workspace: Pick<Workspace, "id" | "mainAgentId">; theme: Theme; compact: boolean; now: number;
+  card: ViewCard; workspace: Pick<Workspace, "id" | "mainAgentId" | "shownCards">; theme: Theme; compact: boolean; now: number;
   place?: CardPlace;
   /** An open question points at it: the amber edge (the question is the Needs you row right above). */
   pointed?: boolean;
@@ -77,9 +77,9 @@ export function ShownCard({ card, workspace: w, theme, compact, now, place = "vi
     ...(place !== "large" && canOpenLarge() ? [{ key: "open", action: "card_open" as const, label: "Open large", icon: "Maximize2" }] : []),
     card.keep ? { key: "unkeep", action: "card_keep" as const, label: "Let it fold when old", icon: "PinOff", hint: "Folds once it's a week old" }
       : { key: "keep", action: "card_keep" as const, label: "Keep", icon: "Pin", hint: "Never folds as old" },
-    { key: "remove", action: "card_remove" as const, label: "Remove", icon: "Trash2", confirm: "Remove this from the view? The agent isn't told. Undo brings it back." },
+    { key: "remove", action: "card_remove" as const, label: "Remove", icon: "Trash2", hint: "The agent isn't told; Undo brings it back" },
   ];
-  const pick = (item: RowMenuItem) => { void runCardAction(item, { workspaceId: w.id, id: card.id, title: card.title, keep: !!card.keep, act, openLarge: () => openCardLarge(w.id, card.id) }); };
+  const pick = (item: RowMenuItem) => { void runCardAction(item, { workspaceId: w.id, id: card.id, title: card.title, keep: !!card.keep, act, shown: w.shownCards, openLarge: () => openCardLarge(w.id, card.id) }); };
   const anchor = useRef<View>(null);
   const showMenu = () => {
     const node = anchor.current as unknown as DomNode | null;
@@ -154,8 +154,11 @@ export function useShownCards(w: Workspace, { theme, compact, now, openQuestion 
   const listed = on ? w.shownCards ?? [] : [];
   if (listed.length) order.current = stableOrder(order.current, listed);
   const byId = new Map(data.cards.map(cd => [cd.id, cd]));
+  // every-remove-is-instant: a card back from Undo draws from its last body at once, before the cards' read returns.
+  const lastBody = useRef(new Map<string, ViewCard>());
+  for (const cd of data.cards) lastBody.current.set(cd.id, cd);
   const node = (id: string, pointed: boolean) => {
-    const cd = byId.get(id);
+    const cd = byId.get(id) ?? lastBody.current.get(id);
     if (!cd) return data.pending ? <CardLoading key={id} title={listed.find(s => s.id === id)?.title ?? ""} theme={theme} compact={compact} /> : null;
     return <ShownCard key={id} card={cd} workspace={w} theme={theme} compact={compact} now={now} pointed={pointed} openQuestion={openQuestion} />;
   };
