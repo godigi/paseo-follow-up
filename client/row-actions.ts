@@ -97,9 +97,9 @@ export function useRowMenu(host: RowMenuHost) {
             if (b.state === "uncertain") return "Delivery wasn't confirmed. Check the agent before retrying.";
             throw new Error(b.result || "The repairs couldn't be sent.");
           } }, `send:${workspaceId}`);
-        case "retry_batch": { const before = w0(workspaceId); return runAction({ label: "Retry message", run: async () => { const w = await control({ workspaceId, retryBatchId: arg }); after(); return w; },
+        case "retry_batch": return runAction({ label: "Retry message", run: async () => { const w = await control({ workspaceId, retryBatchId: arg }); after(); return w; },
           // Asking again about the Done check sends it in the same click (controlAndSend).
-          success: w => askAgainWords(w, arg, before ?? w) ?? "Queued to send again" }, `retry:${workspaceId}`); }
+          success: w => askAgainWords(w, w.asked) ?? "Queued to send again" }, `retry:${workspaceId}`);
         case "clear_hold": return runAction({ label: "Resume follow-up", run: async () => { await control({ workspaceId, clearHold: true }); after(); }, success: "Follow-up resumed" }, `hold:${workspaceId}`);
         case "open_chat": return runAction({ label: "Open", run: async () => openFull(s), success: null });
         case "settings": return runAction({ label: "Follow-up settings", run: async () => deps().host.openSettings?.(), success: null });

@@ -1,2 +1,2 @@
 - Needs you no longer asks you to get an agent to confirm finished work. Until someone asks, such a workspace sits quietly as Not yet confirmed finished, and nothing is sent on its own.
-- Ask again sends in one click. If a request can't ever go out, a card says why and lets you ask again.
+- Ask again sends in one click. If your request isn't going out, a card says why and lets you ask again, and a click never sends repairs that arrived in the meantime.

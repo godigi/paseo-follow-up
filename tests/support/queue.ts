@@ -73,6 +73,7 @@ export async function queueEngine<E extends { attachQueue(q: MessageQueue): void
   engine.attachQueue(q.queue);
   // As at worker start: batches already on their way join the queue, and what is due goes now.
   await (engine as unknown as { adoptBatches?(): Promise<void> }).adoptBatches?.();
+  await (engine as unknown as { adoptAsks?(): Promise<void> }).adoptAsks?.();
   q.queue.start();
   for (const name of ["tick", "sendPending", "startRecovery", "recover"] as const) {
     const original = ((engine as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>)[name])?.bind(engine);

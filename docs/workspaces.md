@@ -276,16 +276,25 @@ all read it (`agentCard` stays as a pure helper for the invariants; the panel no
 - After a sent check settles without a declaration, the same completion condition stays delivered. **Ask to finish
   again** in the row menu sends a new check in that one click. An older acknowledgment saved without a send timestamp
   has no reason or Ask again action.
-- **Ask again** (that entry, a blocked or unconfirmed check's Retry, and `retry_batch`; `askToConfirm`,
-  `controlAndSend`) sends in one click. A newer pending check is sent instead of adding a copy, and a blocked or
+- **Ask again** (that entry, a blocked or unconfirmed check's Retry, the stopped request's card and `retry_batch`;
+  `askToConfirm`, `controlAndSend`) sends in one click, and the toast says what happened to the check it sent (the
+  reply's `asked`, `askAgainWords`). A newer pending check is sent instead of adding a copy, and a blocked or
   unconfirmed check keeps the three-attempt limit. A refusal (`askBlocker`: not following, a hold, a gone chat,
   another message queued or open) is raised before anything is written, so the card and its button stay.
-- A queued request is for the check only (`finish` on the queue item's ref): if repairs replace the check before it
-  goes out, it is dropped and the repairs follow the normal repair rules.
-- A request that merely waits (a busy agent, unread PRs, Paseo unreachable) stores nothing on the check. One refused
-  for good (a gone chat, "The workspace changed before it went out.") stores `refusal` on the batch (`refusedAsk`) and
-  shows "Not yet confirmed finished: the request didn't go out" with the reason and **Ask again**. A send nobody asked
-  for (a queued repair that cleared down to the check) and the developer's Cancel make no card.
+- **Who asked is stored** (`ask` on the pending check, never set by an automatic send). The click's own write marks the
+  check `stopped`, so a pause or restart before it is queued leaves its card. A developer's Send marks it `queued`
+  while its message waits (a busy agent, unread PRs, Paseo unreachable: no card). A message cancelled or failed for
+  good (a gone chat, "The workspace changed before it went out.", Cancel on the queue) marks it `stopped`. Sending
+  clears it.
+- **A stopped request has a card** (`stoppedAsk`): "Not yet confirmed finished: the request didn't go out", why, and
+  **Ask again**. Remove hides it until the next request; a new request clears an earlier Remove or Later of that card
+  (`askedFor`). A Remove or Later made on the card an older version showed for the same check still applies.
+- **A pending message never changes kind** (`a-pending-message-never-changes-kind`). When work takes the place of a
+  pending check, or a check takes the place of pending repairs, the old batch is cancelled and a new one starts with
+  its own ids and settle window. A Send, a queued message or a request made for one never delivers the other.
+- **Upgrading** (`adoptAsks`, at start before the queue sends): a pending check an older version stored without `ask`
+  gets it from the queue (a developer's Send still waiting: `queued`; failed: `stopped`). A check with no such message
+  asked nobody and stays hidden. A waiting message written for what its batch no longer holds is cancelled.
 - A queued batch never claims it "sends when the agent is idle". Repairs Auto won't send because the agent is idle
   and unloaded wait on you: Needs you offers Send (`waits-on-you-means-needs-you`).
 - The Done check uses one wording everywhere (`NOT_YET_CONFIRMED`, `CHECKING_FINISHED`, `NOT_CONFIRMED`) and its own

@@ -1,22 +1,24 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { controlAndSend } from "../server/agent-actions";
+import { controlAndSend, controlWorkspace } from "../server/agent-actions";
 import { ConversationGone } from "../server/delivery";
 import { Engine, repairItemId, type Gateway, type Runtime } from "../server/engine";
+import { batchPrompt } from "../server/tasks";
 import { Store } from "../server/store";
-import { activeNeeds, dismissPrint, headerLine, liveLine, needsYou } from "../shared/attention";
+import { activeNeeds, dismissPrint, headerLine, liveLine, needKey, needsYou } from "../shared/attention";
 import { activity } from "../shared/activity";
 import { deckCards } from "../shared/catch-up";
 import { flagHeadline, workspaceHeadline } from "../shared/headline";
 import { buildHome, homeCounts, trackedGroup } from "../shared/home";
 import type { InboxRow } from "../shared/inbox";
-import { completionCheck, summary, type Workspace } from "../shared/model";
+import { completionCheck, summary, type Batch, type State, type Workspace } from "../shared/model";
+import type { NewQueueItem } from "../shared/queue";
 import { digestLine, workstreams } from "../shared/overseer";
 import { questionSchema } from "../shared/questions";
 import { freshPriorities, withoutFinishReminder, type Priority } from "../shared/priorities";
 import { rowMenu } from "../shared/row-menu";
-import { CANCELLED_ON_REQUEST, DONE_CHECK_NOT_ASKED, SETTLE_MS } from "../shared/send-decision";
+import { CANCELLED_ON_REQUEST, CHAT_GONE, DONE_CHECK_NOT_ASKED, MAIN_GONE_REASON, OTHER_REQUEST, SETTLE_MS } from "../shared/send-decision";
 import { askAgainWords, batchView } from "../shared/status";
 import { violations } from "../shared/status-invariants";
 import { clock, pr, snapshot, workspace } from "./fixtures";
@@ -61,7 +63,7 @@ async function fixture(t: { after(fn: () => unknown): void }, o: { auto?: boolea
     /** The developer's request: Send on the queued check (the send_repairs action). */
     ask: async () => { const b = await f.check(); assert.ok(b, "a Done check is queued"); await f.engine.sendPending("workspace", b.id); return b.id; },
     /** Ask again: the panel's button, the row menu and retry_batch. */
-    again: async (id: string) => { await controlAndSend(f.store, f.engine, { workspaceId: "workspace", retryBatchId: id }, now); await f.engine.idle(); },
+    again: async (id: string) => { const reply = await controlAndSend(f.store, f.engine, { workspaceId: "workspace", retryBatchId: id }, now); await f.engine.idle(); return reply; },
     needs: async () => needsYou(await f.get(), now),
     /** A restart: the store and the queue are read again from disk. */
     restart: async () => { await f.queue.flush(); await f.store.flush(); f.queue.stop(); await f.engine.stop(); Object.assign(f, await boot()); await f.engine.idle(); },
@@ -137,8 +139,8 @@ test("no state of a never-requested check yields a finish item", async t => {
     const items = needsYou({ ...w, ...patch }, f.now());
     assert.ok(!items.some(i => i.kind === "send"), JSON.stringify(patch));
   }
-  // A refusal of a send nobody asked for says nothing either.
-  for (const reason of [DONE_CHECK_NOT_ASKED, "Auto-send was turned off.", CANCELLED_ON_REQUEST]) {
+  // A stored reason says nothing on its own, whatever it reads: only a recorded request makes a card.
+  for (const reason of [DONE_CHECK_NOT_ASKED, "Auto-send was turned off.", "Held by the developer", MAIN_GONE_REASON, CANCELLED_ON_REQUEST]) {
     const refused = { ...w, batches: w.batches.map(b => ({ ...b, refusal: { reason, at: new Date(clock).toISOString() } })) };
     assert.deepEqual(needsYou(refused, f.now()), [], reason);
   }
@@ -191,6 +193,7 @@ test("an upgrade: stored reminder text is dropped when read, an old brief and a 
   assert.equal(freshPriorities([old], clock).byWorkspace.get("workspace")?.reason, "");
   const mixed = priority("Ready to finish · Dana asked twice, demo tomorrow");
   assert.equal(freshPriorities([mixed], clock).byWorkspace.get("workspace")?.reason, "Dana asked twice, demo tomorrow");
+  assert.equal(withoutFinishReminder("Ready to finish · iOS release needs approval"), "iOS release needs approval", "what stays reads as written");
   for (const p of [old, mixed]) {
     const model = home(stored, [], clock, [p]);
     const s = model.byKey.get("ws:workspace")!;
@@ -232,11 +235,12 @@ test("a requested check that only waits shows no card, and goes once the agent i
   for (let i = 0; i < 3; i++) await f.refresh(121_000);
   assert.equal(f.sends.length, 0);
   assert.deepEqual((await f.needs()).filter(i => i.kind === "send"), []);
-  assert.equal((await f.get()).batches.find(b => b.id === id)?.refusal ?? null, null);
+  assert.equal((await f.get()).batches.find(b => b.id === id)?.ask, "queued");
   f.runtime.busy = false; f.runtime.mainBusy = null;
   await f.refresh();
   assert.equal(f.sends.length, 1);
   const w = await f.get();
+  assert.equal(w.batches.find(b => b.id === id)?.ask, undefined, "cleared once it is out");
   assert.equal(batchView(w, f.now())?.line, "An agent is checking the work is finished");
   assert.equal(homeRow(w, f.now()).group, "sending");
   plain(w, f.now());
@@ -266,14 +270,15 @@ for (const state of ["blocked", "uncertain"] as const) {
     if (state === "blocked") await f.engine.acknowledge("main-agent", id, "blocked", "The deployment record is unavailable.");
     else await f.change(w => { const b = w.batches.find(b => b.id === id)!; b.state = "uncertain"; b.result = "Delivery wasn't confirmed."; });
     await f.refresh();
-    await f.again(id);
+    const reply = await f.again(id);
     assert.equal(f.sends.length, 2);
     const w = await f.get();
     const next = w.batches.at(-1)!;
+    assert.equal(reply.asked, next.id, "the reply names the check it sent");
     assert.notEqual(next.id, id);
     assert.equal(next.attempts, 2);
     assert.equal(w.batches.filter(b => b.state === "pending").length, 0);
-    assert.equal(askAgainWords(w, id), "Asked an agent to confirm");
+    assert.equal(askAgainWords(w, reply.asked), "Asked an agent to confirm");
   });
 }
 
@@ -285,7 +290,7 @@ test("Ask again sends the newer pending check instead of adding a copy", async t
   await f.refresh();
   const newer = (await f.check())!;
   const count = (await f.get()).batches.length;
-  await f.again(id);
+  assert.equal((await f.again(id)).asked, newer.id);
   const w = await f.get();
   assert.equal(f.sends.length, 2);
   assert.equal(w.batches.length, count);
@@ -327,72 +332,135 @@ for (const [name, change, words] of REFUSALS) {
   });
 }
 
+const conflicted = () => snapshot({ state: "OPEN", conflict: true });
+/** No message about anything but the Done check ever carried a repair, or the other way round. */
+const doneText = (text: string) => /Verify the workspace is finished/.test(text);
+
 for (const auto of [true, false]) {
-  test(`a check that turns into repairs between the click and delivery sends no repair for it (Auto ${auto ? "on" : "off"})`, async t => {
+  test(`new work replacing a requested check cancels it; the repairs are a new message (Auto ${auto ? "on" : "off"})`, async t => {
     const f = await fixture(t, { auto });
     f.runtime.busy = true; f.runtime.mainBusy = "turn";
     const id = await f.ask();
     const queueId = repairItemId("workspace", id);
-    assert.equal(f.queue.get(queueId)?.ref.finish, "1");
-    await f.change(w => { w.prs[0]!.snapshot = snapshot({ state: "OPEN", conflict: true }); });
+    const messageId = (await f.get()).batches.find(b => b.id === id)!.messageId;
+    await f.change(w => { w.prs[0]!.snapshot = conflicted(); });
+    await f.refresh();
+    let w = await f.get();
+    assert.equal(w.batches.find(b => b.id === id)?.state, "cancelled");
+    let repair = w.batches.find(b => b.state === "pending")!;
+    assert.notEqual(repair.id, id);
+    assert.notEqual(repair.messageId, messageId);
+    assert.equal(repair.ask, undefined);
+    assert.equal(repair.refusal ?? null, null, "the repairs carry none of the request");
     f.runtime.busy = false; f.runtime.mainBusy = null;
-    // The queued request comes due before any engine pass has seen the agent free.
-    await f.change(w => { const b = w.batches.find(b => b.id === id)!; b.tasks = [{ key: "conflict:example/app#1", kind: "conflict", target: "example/app#1", title: "Resolve merge conflicts on example/app#1", fingerprint: "conflict-1" }]; });
-    await f.queue.retry(queueId);
+    await f.queue.retry(queueId).catch(() => undefined);
     await f.engine.idle();
-    assert.equal(f.sends.length, 0, "the request is dropped");
-    assert.equal(f.queue.get(queueId)?.state, "cancelled");
-    let repair = (await f.get()).batches.find(b => b.state === "pending")!;
-    assert.equal(repair.refusal ?? null, null, "the repairs carry none of it");
+    assert.equal(f.queue.get(queueId)?.state, "cancelled", "the request is dropped");
     await f.refresh(); await f.refresh(SETTLE_MS + 1); await f.refresh();
+    w = await f.get();
     if (auto) {
       assert.equal(f.sends.length, 1, "the repairs follow the normal rule");
-      repair = (await f.get()).batches.find(b => b.state === "sent")!;
+      assert.ok(!doneText(f.sends[0]!));
+      repair = w.batches.find(b => b.state === "sent")!;
       assert.equal(repair.automatic, true);
     } else {
       assert.equal(f.sends.length, 0);
-      repair = (await f.get()).batches.find(b => b.state === "pending")!;
+      repair = w.batches.find(b => b.state === "pending")!;
       assert.ok((await f.needs()).some(i => i.kind === "send" && !i.finish && i.batchId === repair.id && !i.blocker));
       await f.engine.sendPending("workspace", repair.id);
       assert.equal(f.sends.length, 1, "the developer's own Send of the repairs goes");
     }
+    assert.deepEqual(violations(await f.get(), f.now()), []);
   });
+}
 
+// Ask again with Auto off, the work changing after the click's write and after each read the send makes of the record.
+for (const reads of [0, 1, 2, 3]) {
+  test(`Ask again never queues repairs, wherever the work changes during the click (after ${reads} reads)`, async t => {
+    const f = await fixture(t, { auto: false });
+    const id = await f.ask();
+    await f.engine.acknowledge("main-agent", id, "blocked", "The deployment record is unavailable.");
+    await f.refresh();
+    const snapshotOf = f.store.snapshot.bind(f.store);
+    let left = -1;
+    const flip = () => f.store.mutate(s => { const w = s.workspaces[0]!; w.prs[0]!.snapshot = conflicted(); f.engine.settleTasks(w); });
+    f.store.snapshot = async () => { const state = await snapshotOf(); if (left > 0 && !--left) await flip(); return state; };
+    const store = { mutate: async <T,>(fn: (s: State) => T) => { const r = await f.store.mutate(fn); if (reads) left = reads; else await flip(); return r; } };
+    const reply = await controlAndSend(store, f.engine, { workspaceId: "workspace", retryBatchId: id }, f.now()).catch(() => null);
+    f.store.snapshot = snapshotOf;
+    await f.engine.idle();
+    await f.refresh(121_000); await f.refresh(121_000);
+    const w = await f.get();
+    assert.equal(f.sends.length, 1, "only the first request ever went");
+    assert.ok(f.queue.list().items.every(i => doneText(i.text)), "no repair was queued");
+    const repair = w.batches.find(b => b.state === "pending")!;
+    assert.ok(!completionCheck(repair));
+    assert.equal(f.queue.get(repairItemId("workspace", repair.id)), null);
+    if (reply) assert.equal(askAgainWords(w, reply.asked), "The work changed, so nothing was asked");
+    assert.deepEqual(violations(w, f.now()), []);
+  });
+}
+
+for (const auto of [true, false]) {
+  test(`a repair the developer sent never becomes a request for the check (Auto ${auto ? "on" : "off"})`, async t => {
+    const f = await fixture(t, { auto });
+    await f.change(w => { w.prs[0]!.snapshot = conflicted(); });
+    // The main agent's own wait holds the message while the workspace otherwise reads quiet.
+    f.runtime.mainBusy = "jobs";
+    await f.refresh();
+    const repair = (await f.get()).batches.find(b => b.state === "pending")!;
+    await f.engine.sendPending("workspace", repair.id);
+    await f.change(w => { w.prs[0]!.snapshot = merged(); });
+    await f.refresh();
+    const check = (await f.check())!;
+    assert.notEqual(check.id, repair.id);
+    f.runtime.mainBusy = null;
+    await f.queue.retry(repairItemId("workspace", repair.id)).catch(() => undefined);
+    await f.engine.idle();
+    await f.refresh(121_000); await f.refresh(121_000);
+    assert.equal(f.sends.length, 0);
+    assert.equal(f.queue.get(repairItemId("workspace", repair.id))?.state, "cancelled");
+    assert.equal((await f.check())!.ask, undefined);
+    quiet(await f.get(), f.now());
+  });
+}
+
+for (const auto of [true, false]) {
   test(`new repairs after a check queue and ${auto ? "send" : "show"} as before (Auto ${auto ? "on" : "off"})`, async t => {
     const f = await fixture(t, { auto });
     const id = (await f.check())!.id;
     await f.change(w => { w.prs[0]!.snapshot = snapshot({ state: "OPEN", conflict: true }); });
     await f.refresh(); await f.refresh(SETTLE_MS + 1); await f.refresh();
     const w = await f.get();
-    assert.equal(w.batches.find(b => b.id === id)?.tasks[0]?.kind, "conflict");
+    assert.equal(w.batches.find(b => b.id === id)?.state, "cancelled", "the check's message is never reused");
+    const repair = w.batches.find(b => b.tasks[0]?.kind === "conflict")!;
     assert.equal(f.sends.length, auto ? 1 : 0);
-    if (!auto) assert.ok((await f.needs()).some(i => i.kind === "send" && i.batchId === id && !i.finish));
+    if (!auto) assert.ok((await f.needs()).some(i => i.kind === "send" && i.batchId === repair.id && !i.finish));
   });
 }
 
 test("Ask again on repairs that replaced the check is refused, never sent", async t => {
   const f = await fixture(t, { auto: false });
   const id = (await f.check())!.id;
-  await f.change(w => { w.prs[0]!.snapshot = snapshot({ state: "OPEN", conflict: true }); });
+  await f.change(w => { w.prs[0]!.snapshot = conflicted(); });
   await f.refresh();
   await assert.rejects(f.again(id), /cannot be retried/);
   assert.equal(f.sends.length, 0);
 });
 
-test("a check that turns into repairs between Ask again's write and its send is dropped", async t => {
-  const f = await fixture(t, { auto: false });
-  const id = (await f.check())!.id;
-  await f.change(w => { w.batches.find(b => b.id === id)!.tasks = [{ key: "conflict:example/app#1", kind: "conflict", target: "example/app#1", title: "Resolve conflicts", fingerprint: "c" }]; });
-  await f.engine.sendPending("workspace", id, "finish");
-  assert.equal(f.sends.length, 0);
-  assert.equal(f.queue.get(repairItemId("workspace", id)), null);
-});
+/** A repair message as an older version queued it: no record of the request on the batch, only the message. */
+async function oldMessage(f: Fixture, patch: Partial<NewQueueItem> = {}, automatic = false): Promise<NewQueueItem> {
+  const w = await f.get();
+  const b = w.batches.find(b => b.state === "pending")!;
+  return { id: repairItemId("workspace", b.id), kind: "repair", key: "workspace", ref: { workspaceId: "workspace", batchId: b.id, ...(automatic ? { automatic: "1" } : {}) },
+    messageId: b.messageId, text: batchPrompt(w, b), priority: "idle", state: "queued", nextAt: new Date(f.now()).toISOString(), ...patch };
+}
 
 test("an explicit request replaces a queued automatic message for the same check", async t => {
   const f = await fixture(t);
   const id = (await f.check())!.id;
   f.runtime.busy = true; f.runtime.mainBusy = "turn";
-  f.queue.enqueue({ id: repairItemId("workspace", id), kind: "repair", key: "workspace", ref: { workspaceId: "workspace", batchId: id, automatic: "1" }, messageId: (await f.check())!.messageId, text: "x", priority: "idle", state: "queued" });
+  f.queue.enqueue(await oldMessage(f, {}, true));
   await f.engine.idle();
   await f.ask();
   f.runtime.busy = false; f.runtime.mainBusy = null;
@@ -405,7 +473,8 @@ test("a queued request survives a restart and goes once", async t => {
   f.runtime.busy = true; f.runtime.mainBusy = "turn";
   const id = await f.ask();
   await f.restart();
-  assert.equal(f.queue.get(repairItemId("workspace", id))?.ref.finish, "1");
+  assert.equal((await f.check())!.ask, "queued");
+  assert.deepEqual((await f.needs()).filter(i => i.kind === "send"), []);
   assert.equal(f.sends.length, 0);
   f.runtime.busy = false; f.runtime.mainBusy = null;
   await f.refresh(121_000); await f.refresh(121_000);
@@ -465,31 +534,40 @@ test("the workspace changed before the request went out: the card says so until 
   await f.refresh();
   const item = await refusedCard(f);
   assert.equal(item.detail, "The workspace changed before it went out.");
-  await f.change(w => { w.dismissed = [{ key: item.key, print: dismissPrint(item, w), title: item.title, at: new Date(clock).toISOString(), by: "developer" }]; });
+  await f.change(w => {
+    w.dismissed = [{ key: item.key, print: dismissPrint(item, w), title: item.title, at: new Date(clock).toISOString(), by: "developer" }];
+    w.snooze = { until: "next-event", at: new Date(clock).toISOString(), keys: [needKey(item), "hold|other"] };
+  });
   assert.deepEqual(await f.needs(), [], "Remove hides it");
   assert.deepEqual(violations(await f.get(), f.now()), []);
-  // The same request refused again is news.
-  const later = { ...await f.get(), batches: (await f.get()).batches.map(b => b.refusal ? { ...b, refusal: { ...b.refusal, at: new Date(clock + 60_000).toISOString() } } : b) };
-  assert.equal(needsYou(later, f.now()).length, 1);
+  // A new request, stopped again, is seen: the old Remove and Later were for the earlier one.
+  f.hooks.fresh = async () => { f.hooks.fresh = undefined; await f.change(w => { w.enable_tracking = false; }); };
+  await f.engine.sendPending("workspace", id);
+  await f.engine.idle();
+  await f.change(w => { w.enable_tracking = true; });
+  await refusedCard(f);
+  assert.deepEqual((await f.get()).dismissed, []);
+  assert.deepEqual((await f.get()).snooze?.keys, ["hold|other"]);
+  assert.equal(activeNeeds(await f.get(), f.now()).length, 1);
   await f.again(id);
   assert.equal(f.sends.length, 1);
   assert.deepEqual((await f.needs()).filter(i => i.kind === "send"), []);
 });
 
-test("cancelling a queued request is not a refusal", async t => {
-  assert.ok((await readFile(new URL("../index.server.ts", import.meta.url), "utf8")).includes(`queue.cancel(itemId, "${CANCELLED_ON_REQUEST}")`), "the queue's Cancel stores the reason that is excused");
+test("cancelling a queued request leaves its card, which says it was cancelled", async t => {
+  assert.ok((await readFile(new URL("../index.server.ts", import.meta.url), "utf8")).includes(`queue.cancel(itemId, "${CANCELLED_ON_REQUEST}")`), "the queue's Cancel stores the reason the card words");
   const f = await fixture(t);
   f.runtime.busy = true; f.runtime.mainBusy = "turn";
   const id = await f.ask();
   await f.queue.cancel(repairItemId("workspace", id), CANCELLED_ON_REQUEST);
-  assert.deepEqual((await f.needs()).filter(i => i.kind === "send"), []);
+  assert.equal((await refusedCard(f)).detail, "It was cancelled before it went out.");
 });
 
 test("a queued repair that cleared down to a check never makes a card", async t => {
   const f = await fixture(t);
   const id = (await f.check())!.id;
   f.runtime.busy = true; f.runtime.mainBusy = "turn";
-  f.queue.enqueue({ id: repairItemId("workspace", id), kind: "repair", key: "workspace", ref: { workspaceId: "workspace", batchId: id, automatic: "1" }, messageId: (await f.check())!.messageId, text: "x", priority: "idle", state: "queued" });
+  f.queue.enqueue(await oldMessage(f, {}, true));
   await f.engine.idle();
   f.runtime.busy = false; f.runtime.mainBusy = null;
   await f.queue.retry(repairItemId("workspace", id));
@@ -502,7 +580,202 @@ test("a queued repair that cleared down to a check never makes a card", async t 
 test("a Done workspace asks nothing about an old refusal", async t => {
   const f = await fixture(t);
   const w = await f.get();
-  const done = { ...w, completion: { summary: "Shipped", declaredAt: new Date(clock).toISOString() }, batches: w.batches.map(b => ({ ...b, refusal: { reason: "The workspace changed before it went out.", at: new Date(clock).toISOString() } })) };
+  const done = { ...w, completion: { summary: "Shipped", declaredAt: new Date(clock).toISOString() }, batches: w.batches.map(b => ({ ...b, ask: "stopped" as const })) };
   assert.deepEqual(needsYou(done, f.now()), []);
   assert.equal(summary(done, f.now()).status, "done");
+});
+
+// ---------- the click's own write ----------
+
+test("a pause between Ask again's write and its send keeps a card, and asking again after Resume sends once", async t => {
+  const f = await fixture(t);
+  const id = await f.ask();
+  await f.engine.acknowledge("main-agent", id, "blocked", "The deployment record is unavailable.");
+  await f.refresh();
+  const store = { mutate: async <T,>(fn: (s: State) => T) => { const r = await f.store.mutate(fn); await f.change(w => { w.hold = "Held by the developer"; }); return r; } };
+  await assert.rejects(controlAndSend(store, f.engine, { workspaceId: "workspace", retryBatchId: id }, f.now()), /paused/i);
+  const items = await f.needs();
+  assert.ok(items.some(i => i.kind === "hold"));
+  assert.ok(items.some(i => i.kind === "send" && i.finish && !!i.blocker), "the request's card stays beside the hold");
+  await f.change(w => { w.hold = null; });
+  await f.refresh(121_000);
+  const item = await refusedCard(f);
+  assert.equal(item.blocker, null);
+  await f.again(item.batchId);
+  assert.equal(f.sends.length, 2);
+  assert.deepEqual((await f.needs()).filter(i => i.kind === "send"), []);
+});
+
+for (const from of ["blocked", "settled", "newer"] as const) {
+  test(`a restart between Ask again's write and its send keeps a card (${from})`, async t => {
+    const f = await fixture(t);
+    const id = await f.ask();
+    await f.engine.acknowledge("main-agent", id, from === "settled" ? "completed" : "blocked", "The deployment record is unavailable.");
+    if (from === "newer") await f.change(w => { w.prs.push(pr({ key: "example/app#2", number: 2, snapshot: snapshot({ state: "MERGED", mergeCommit: "merge-2" }) })); });
+    await f.refresh();
+    // The click's write lands and the worker stops before anything is queued.
+    await f.store.mutate(s => { controlWorkspace(s, { workspaceId: "workspace", retryBatchId: id }, f.now()); });
+    await f.restart();
+    const item = await refusedCard(f);
+    assert.equal(item.detail, "It hasn't gone out.");
+    assert.equal(f.sends.length, 1);
+    await f.again(item.batchId);
+    assert.equal(f.sends.length, 2);
+  });
+}
+
+test("a request recorded as waiting whose message was lost keeps a card", async t => {
+  const f = await fixture(t);
+  await f.change(w => { w.batches.find(b => b.state === "pending")!.ask = "queued"; });
+  await f.restart();
+  await refusedCard(f);
+  assert.equal(f.sends.length, 0);
+});
+
+test("a request that went out before the record caught up reads as sent after a restart", async t => {
+  const f = await fixture(t);
+  const id = await f.ask();
+  assert.equal(f.sends.length, 1);
+  await f.change(w => { const b = w.batches.find(b => b.id === id)!; b.state = "pending"; b.sentAt = null; b.ask = "queued"; });
+  await f.restart();
+  assert.equal((await f.get()).batches.find(b => b.id === id)?.state, "sent");
+  assert.equal(f.sends.length, 1);
+});
+
+test("an automatic send never records a request", async t => {
+  const f = await fixture(t);
+  await f.change(w => { w.prs[0]!.snapshot = conflicted(); });
+  f.runtime.busy = true; f.runtime.mainBusy = "turn";
+  await f.refresh(); await f.refresh(SETTLE_MS + 1);
+  const b = (await f.get()).batches.find(b => b.state === "pending")!;
+  f.queue.enqueue(await oldMessage(f, {}, true));
+  await f.change(w => { w.hold = "Held by the developer"; });
+  await f.queue.retry(repairItemId("workspace", b.id));
+  await f.engine.idle();
+  assert.equal((await f.get()).batches.find(x => x.id === b.id)?.ask, undefined);
+});
+
+// ---------- upgrading from a version that stored no request ----------
+
+test("upgrade: a request still waiting is the developer's, shows nothing and goes once", async t => {
+  const f = await fixture(t);
+  f.runtime.busy = true; f.runtime.mainBusy = "turn";
+  await f.change(w => { w.batches.find(b => b.state === "pending")!.refusal = { reason: "waits until every agent in the workspace is done, so the check sees finished work", at: new Date(clock).toISOString() }; });
+  f.queue.enqueue(await oldMessage(f));
+  await f.restart();
+  assert.equal((await f.check())!.ask, "queued");
+  assert.deepEqual((await f.needs()).filter(i => i.kind === "send"), []);
+  f.runtime.busy = false; f.runtime.mainBusy = null;
+  await f.refresh(121_000); await f.refresh(121_000);
+  assert.equal(f.sends.length, 1);
+});
+
+/** A request an older version failed on a gone chat: a pending batch, the workspace's goneAgent, a failed message. */
+async function oldGoneChat(f: Fixture): Promise<string> {
+  const id = (await f.check())!.id;
+  const message = await oldMessage(f, { state: "failed", gone: "main-agent", reason: "The agent's conversation no longer exists.", nextAt: null });
+  await f.change(w => { w.goneAgent = { agentId: "main-agent", at: new Date(clock).toISOString(), reason: "no conversation" }; w.runtimeReason = MAIN_GONE_REASON; });
+  f.runtime.gone = "no conversation";
+  f.queue.enqueue(message);
+  return id;
+}
+
+test("upgrade: a request that failed on a gone chat keeps its card, and sends once a new agent is there", async t => {
+  const f = await fixture(t);
+  const id = await oldGoneChat(f);
+  await f.restart();
+  assert.equal((await refusedCard(f)).detail, CHAT_GONE);
+  f.runtime.gone = null;
+  await f.change(w => { w.mainAgentId = "next-agent"; w.goneAgent = null; w.runtimeReason = null; });
+  await f.again(id);
+  assert.equal(f.sends.length, 1);
+});
+
+test("upgrade: a Remove or Later made on the old card still applies, until a new request", async t => {
+  const f = await fixture(t);
+  const id = await oldGoneChat(f);
+  const w = await f.get();
+  const b = w.batches.find(b => b.id === id)!;
+  // Exactly what the older version saved for its card.
+  const print = `${id}|${b.tasks.map(t => `${t.key}:${t.fingerprint}`).sort().join(",")}`;
+  const snoozeKey = `send:${id}|Ready to finish · ask the main agent to check and declare Done`;
+  await f.change(w => { w.snooze = { until: "next-event", at: new Date(clock).toISOString(), keys: [snoozeKey] }; });
+  await f.restart();
+  assert.equal((await f.needs()).filter(i => i.kind === "send").length, 1);
+  assert.deepEqual(activeNeeds(await f.get(), f.now()), [], "Later still holds");
+  await f.change(w => { w.snooze = null; w.dismissed = [{ key: `send:${id}`, print, title: "Ready to finish · ask the main agent to check and declare Done", at: new Date(clock).toISOString(), by: "developer" }]; });
+  await f.restart();
+  assert.deepEqual(await f.needs(), [], "Remove still holds");
+  assert.deepEqual(violations(await f.get(), f.now()), []);
+  f.runtime.gone = null;
+  await f.change(w => { w.mainAgentId = "next-agent"; w.goneAgent = null; w.runtimeReason = null; w.snooze = { until: "next-event", at: new Date(clock).toISOString(), keys: [snoozeKey] }; });
+  f.runtime.busy = true; f.runtime.mainBusy = "turn";
+  await f.engine.sendPending("workspace", id);
+  await f.queue.cancel(repairItemId("workspace", id), CANCELLED_ON_REQUEST);
+  await refusedCard(f);
+  assert.equal(activeNeeds(await f.get(), f.now()).length, 1, "a new request is never hidden by them");
+});
+
+test("upgrade: an automatic repair that cleared down to a check stays hidden, whatever reason it left", async t => {
+  for (const waiting of [false, true]) {
+    const f = await fixture(t);
+    await f.change(w => { w.batches.find(b => b.state === "pending")!.refusal = { reason: "Held by the developer", at: new Date(clock).toISOString() }; });
+    if (waiting) f.queue.enqueue(await oldMessage(f, {}, true));
+    await f.restart();
+    await f.refresh(121_000);
+    assert.equal(f.sends.length, 0);
+    assert.equal((await f.check())!.ask, undefined);
+    quiet(await f.get(), f.now());
+  }
+});
+
+for (const state of ["queued", "failed"] as const) {
+  test(`upgrade: a ${state} request for the check never delivers the repairs that took its batch`, async t => {
+    const f = await fixture(t, { auto: false });
+    const id = (await f.check())!.id;
+    const message = await oldMessage(f, state === "failed" ? { state, gone: "main-agent", nextAt: null } : {});
+    // The older version changed the pending batch in place, keeping its ids.
+    await f.change(w => { w.prs[0]!.snapshot = conflicted(); w.batches.find(b => b.id === id)!.tasks = [{ key: "conflict:example/app#1", kind: "conflict", target: "example/app#1", title: "Resolve merge conflicts on example/app#1", fingerprint: "c" }]; });
+    f.queue.enqueue(message);
+    await f.restart();
+    const item = f.queue.get(repairItemId("workspace", id))!;
+    assert.equal(item.state, "cancelled");
+    assert.equal(item.reason, OTHER_REQUEST);
+    await f.refresh(121_000); await f.refresh(121_000);
+    assert.equal(f.sends.length, 0);
+    const repair = (await f.get()).batches.find(b => b.state === "pending")!;
+    assert.equal(repair.refusal ?? null, null);
+    assert.equal(repair.ask, undefined);
+  });
+
+  test(`upgrade: a ${state} repair send whose batch cleared down to a check asks nobody`, async t => {
+    const f = await fixture(t);
+    const id = (await f.check())!.id;
+    const message = await oldMessage(f, { text: `Follow-up batch ${id}\n\n1. Resolve merge conflicts on example/app#1`, ...(state === "failed" ? { state, gone: "main-agent", nextAt: null } : {}) });
+    f.queue.enqueue(message);
+    await f.restart();
+    await f.refresh(121_000); await f.refresh(121_000);
+    assert.equal(f.sends.length, 0);
+    assert.equal(f.queue.get(repairItemId("workspace", id))?.state, "cancelled");
+    assert.equal((await f.check())!.ask, undefined);
+    quiet(await f.get(), f.now());
+  });
+}
+
+test("a message that no longer matches its batch is dropped when it comes due, even without the start-up pass", async t => {
+  const f = await fixture(t);
+  const id = (await f.check())!.id;
+  f.queue.enqueue(await oldMessage(f, { text: `Follow-up batch ${id}\n\n1. Resolve merge conflicts on example/app#1` }));
+  await f.engine.idle();
+  assert.equal(f.sends.length, 0);
+  assert.equal(f.queue.get(repairItemId("workspace", id))?.reason, OTHER_REQUEST);
+  quiet(await f.get(), f.now());
+});
+
+test("only a completed check may carry the mark of one asked about again", async t => {
+  const f = await fixture(t);
+  const id = await f.ask();
+  const w = await f.get();
+  const moved: Workspace = { ...w, batches: w.batches.map((b): Batch => b.id === id ? { ...b, movedOn: { at: new Date(clock).toISOString(), why: "retried", reason: "Asked again." } } : b) };
+  assert.ok(violations(moved, f.now()).some(v => v.id === "a-changed-review-updates-never-cancels"));
 });

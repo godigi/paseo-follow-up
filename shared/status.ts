@@ -3,7 +3,7 @@ import type { ListBatch as Batch, ListWorkspace as Workspace } from "./list";
 import { completionCheck, CANCEL_CAUSES } from "./model";
 import { GONE_REASON } from "./queue";
 import { recoveryBatch } from "./follow-up";
-import { CHANGED_BEFORE_SENT, CHAT_GONE, MAIN_GONE_REASON, SETTLE_MS, refusedAsk, sendDecision } from "./send-decision";
+import { CANCELLED_ON_REQUEST, CHANGED_BEFORE_SENT, CHAT_GONE, MAIN_GONE_REASON, SETTLE_MS, sendDecision } from "./send-decision";
 
 /**
  * The one status model for Follow-up's own work on a workspace. Home's bucket, the panel's agent card, the header's
@@ -116,28 +116,28 @@ export function doneCheckLine(w: Pick<Workspace, "enable_tracking"> & Partial<Pi
   const reason = w.doneCheckResult.reason.replace(/\s+/g, " ").trim();
   return reason ? `${NOT_CONFIRMED} · ${reason}` : NOT_CONFIRMED;
 }
-/** The card of a request refused for good (refusedAsk): the only time a Done check reaches Needs you. */
+/** The card of a request that isn't going out (stoppedAsk): the only time a pending Done check reaches Needs you. */
 export const REFUSED_ASK_TITLE = `${NOT_YET_CONFIRMED}: the request didn't go out`;
-/** Why it didn't, in plain words, from the sender's stored reason. */
-export function refusalWords(w: Pick<Workspace, "hold">, reason: string): string {
+/** Why it didn't, in plain words, from the sender's stored reason (null: none was stored). */
+export function refusalWords(w: Pick<Workspace, "hold">, reason: string | null): string {
   if (reason === MAIN_GONE_REASON || reason === GONE_REASON) return CHAT_GONE;
   if (reason === CHANGED_BEFORE_SENT) return reason;
-  if (reason.startsWith("Follow-up stopped following")) return "Follow-up stopped following this workspace before it went out.";
-  if (reason === w.hold || reason === interruptionHold("canceled") || reason === interruptionHold("failed")) return "Follow-up was paused before it went out.";
-  return "Follow-up couldn't send it.";
+  if (reason === CANCELLED_ON_REQUEST) return "It was cancelled before it went out.";
+  if (reason?.startsWith("Follow-up stopped following")) return "Follow-up stopped following this workspace before it went out.";
+  if (reason === null ? !!w.hold : reason === w.hold || reason === interruptionHold("canceled") || reason === interruptionHold("failed")) return "Follow-up was paused before it went out.";
+  return reason === null ? "It hasn't gone out." : "Follow-up couldn't send it.";
 }
 /**
- * The toast after Ask again: what happened to the request. `after` is the workspace the server answered with, `before`
- * the one the click was made on. Null: `batchId` isn't a Done check.
+ * The toast after Ask again: what happened to the check the click sent (`asked`, which the control reply names), never
+ * to the batch that was clicked. `after` is the workspace the server answered with. Null: nothing was asked about.
  */
-export function askAgainWords(after: Pick<Workspace, "batches" | "completion">, batchId: string, before: Pick<Workspace, "batches"> = after): string | null {
-  const asked = before.batches.find(b => b.id === batchId);
-  if (!asked || !completionCheck(asked)) return null;
-  const out = after.batches.findLast(b => completionCheck(b) && ["pending", "sending", "sent", "uncertain"].includes(b.state));
-  if (!out) return after.batches.some(b => b.id === batchId && !completionCheck(b)) ? "The work changed, so nothing was asked" : "Asked an agent to confirm";
-  if (out.state === "uncertain") return "Delivery wasn't confirmed. Follow-up reads the agent's chat before sending again.";
-  if (out.state !== "pending") return "Asked an agent to confirm";
-  return refusedAsk(after, out) ? REFUSED_ASK_TITLE : "Asked. It goes out when the agent is free.";
+export function askAgainWords(after: Pick<Workspace, "batches" | "completion" | "hold">, asked: string | undefined): string | null {
+  if (!asked) return null;
+  const b = after.batches.find(b => b.id === asked);
+  if (!b || b.state === "cancelled") return after.completion ? "An agent already confirmed it's finished" : "The work changed, so nothing was asked";
+  if (b.state === "uncertain") return "Delivery wasn't confirmed. Follow-up reads the agent's chat before sending again.";
+  if (b.state !== "pending") return "Asked an agent to confirm";
+  return b.ask === "stopped" ? `${REFUSED_ASK_TITLE}. ${refusalWords(after, b.refusal?.reason ?? null)}` : "Asked. It goes out when the agent is free.";
 }
 /** A blocked or unconfirmed batch, in its own words: the Done check is never called a repair. */
 export function stuckLine(b: Batch): string {

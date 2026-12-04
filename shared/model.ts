@@ -164,6 +164,13 @@ export const batchSchema = z.object({
   /** The last automatic send Follow-up refused for this queued batch (shared/send-decision.ts). Cleared on a send or a task change. */
   refusal: z.object({ reason: z.string(), at: z.string() }).nullable().optional(),
   /**
+   * Someone asked for this pending Done check (never set by an automatic send; only a completion check carries it).
+   * `queued`: the request is on the message queue and waits to go out. `stopped`: it isn't going out (refused,
+   * cancelled, the chat gone, or nothing queued yet after the click), so Needs you shows it with Ask again
+   * (a-done-check-is-never-asked-of-the-developer). Cleared once it is sending or sent.
+   */
+  ask: z.enum(["queued", "stopped"]).optional(),
+  /**
    * Auto-send put it on its way, so its turn counts against the limit (invariant 133, autoTurnRunning). Never set by the
    * developer's Send, a ride-along or a recovery; cleared when the developer sends it or the queue hands it back.
    */
@@ -367,6 +374,8 @@ export type BlockerOwner = "agent" | "developer" | "wait";
 export type Blocker = { text: string; owner: BlockerOwner; contrary?: true };
 export type CompletionGate = { blockers: Blocker[]; unconfirmed: string[] };
 export const DONE_CHECK_DECLARED = "The main agent declared Done.";
+/** The one task of a Done check, as its message says it to the agent (server/tasks.ts). */
+export const DONE_CHECK_TITLE = "Verify the workspace is finished and declare Done";
 /** A completion check is the nudge to declare Done; it never blocks Done itself. */
 export const completionCheck = (b: Pick<Batch, "tasks">): boolean => b.tasks.length > 0 && b.tasks.every(t => t.kind === "completion");
 export function completionGate(w: ListWorkspace, now = Date.now()): CompletionGate {

@@ -2870,15 +2870,21 @@ These are product rules. Each has tests, and breaking one is a bug even when the
 252. **A Done check is never asked of the developer** (`a-done-check-is-never-asked-of-the-developer`). A pending Done
    check makes no Needs-you item, pill, count or notification, and nothing sends it on its own: a workspace with nothing
    else is Quiet and reads “Not yet confirmed finished”. Only that contribution is gone: a flag, brief, permission,
-   question or another row stays as it was. Ask again (a blocked, unconfirmed or settled check) sends in one click,
-   sends a newer pending check instead of a copy, and refuses (`askBlocker`) before anything is written. A queued
-   request is for the check only: if repairs replaced it, it is dropped. The one card a pending check can make is a
-   request someone made that was refused for good (`refusedAsk`: `batch.refusal`, which a check stores only then, never
-   while a request waits), with the reason in plain words and Ask again. A priority reason stored with the old reminder
-   loses it when read (`withoutFinishReminder`), and no agent's brief is cleared by code. No finish-check string says
-   “main agent”, “declare Done” or “batch”. 2026-12-04: finish checks nobody sent sat in Needs you as “Ready to
-   finish”, including for work already declared Done. Guarded by `tests/done-check-quiet.test.ts`,
-   `tests/done-check.test.ts` and `INVARIANTS` ([docs/workspaces.md](docs/workspaces.md)).
+   question or another row stays as it was. Ask again (a blocked, unconfirmed, settled or stopped check) sends in one
+   click, sends a newer pending check instead of a copy, and refuses (`askBlocker`) before anything is written. Who
+   asked is stored on the batch (`ask`), never guessed from a refusal's words, and never set by an automatic send:
+   `queued` while the developer's request waits, `stopped` when it isn't going out. The click's own write marks it
+   `stopped`, so nothing between the click and the queue loses it. Only `stopped` makes a card, with why and Ask again;
+   a new request clears an earlier Remove or Later of that card, and one made on an older version's card still applies.
+   The toast says what happened to the check the click sent. **A pending message never changes kind**
+   (`a-pending-message-never-changes-kind`): when work replaces a pending check, or a check replaces pending repairs,
+   the old batch is cancelled and a new one made, and a queued message an older version wrote for the other is dropped.
+   A priority reason stored with the old reminder loses it when read (`withoutFinishReminder`), the rest verbatim; no
+   agent's brief is cleared by code. No finish-check string says “main agent”, “declare Done” or “batch”. 2026-12-04:
+   finish checks nobody sent sat in Needs you as “Ready to finish”, including for work already declared Done; review of
+   the fix then found a pending batch that became repairs under the same ids could send them on a click meant for the
+   check. Guarded by `tests/done-check-quiet.test.ts`, `tests/done-check.test.ts` and `INVARIANTS`
+   ([docs/workspaces.md](docs/workspaces.md)).
 
 ## Bugs
 

@@ -7,7 +7,7 @@ import { deliveryStatus } from "./queue";
 import { sentence } from "./errors";
 import { blockedOnDeveloper, completionCheck, liveWorkingTask, statusKnown, summary, type Task, type Status } from "./model";
 import type { ListBatch as Batch, ListPr as Pr, ListWorkspace as Workspace } from "./list";
-import { askBlocker, BASELINE_REASON, backlogOnly, STALE_REASON, MAIN_WAIT, NO_PROGRESS_CAP, holdsQueue, mainWait, personPart, refusedAsk, stuckBatch } from "./send-decision";
+import { askBlocker, BASELINE_REASON, backlogOnly, STALE_REASON, MAIN_WAIT, NO_PROGRESS_CAP, holdsQueue, mainWait, personPart, stoppedAsk, stuckBatch } from "./send-decision";
 import { waitingOn, workingLine } from "./task-status";
 import { owedTask } from "./task-view";
 import { taskDue } from "./task-due";
@@ -177,7 +177,7 @@ type NeedItemBase =
    * re-review (the PR sheet's reviewers). Send to agent hands it back (retryTask, the retry_batch tool).
    */
   | { kind: "person"; key: string; taskKey: string; prKey: string | null; review: boolean; /** Only part of the task (Batch.waitingOn): the agent goes on with the rest. */ part: boolean; title: string; detail: string }
-  /** `finish`: a requested Done check the sender refused for good (refusedAsk), with why in `detail`; its button asks again. */
+  /** `finish`: a requested Done check that isn't going out (stoppedAsk), with why in `detail`; its button asks again. */
   | { kind: "send"; key: string; batchId: string; title: string; detail?: string; tasks: string[]; /** "2 repairs": what the message holds, in the developer's words (send-words). */ what: string; blocker: string | null; finish?: true }
   | { kind: "decision"; key: string; obligationId: string; title: string; detail: string }
   | { kind: "question"; key: string; questionId: string; title: string; detail: string; state: QuestionState; big: string | null }
@@ -228,8 +228,14 @@ export function cappedTitle(t: Pick<Task, "kind" | "target" | "title">): string 
 }
 
 /** Everything waiting on the developer, most urgent first. Each item has exactly one action. */
+/**
+ * What a Later on a Done check's card was saved under when every pending check had a card. The card of a stopped request
+ * keeps that identity (and the dismissal print), so a Later or Remove already made still applies; a new request clears
+ * both (server/engine.ts askedFor).
+ */
+const FINISH_NEED = "Ready to finish · ask the main agent to check and declare Done";
 /** One need as a workspace snooze remembers it: its key plus what it says, so a different hold or blocker is news. */
-export const needKey = (i: NeedItem) => `${i.key}|${"detail" in i ? i.detail : i.title}`;
+export const needKey = (i: NeedItem) => `${i.key}|${i.kind === "send" && i.finish ? FINISH_NEED : "detail" in i ? i.detail : i.title}`;
 
 /** A workspace's Later still stands: its time hasn't come and every need it covers was already there when it was set. */
 export function workspaceSnoozed(w: Pick<Workspace, "snooze">, items: readonly NeedItem[], now: number): boolean {
@@ -274,8 +280,7 @@ export function dismissPrint(i: NeedItem, w: Workspace): string {
     case "hold": return `${w.hold ?? ""}`;
     case "retry": { const b = w.batches.find(b => b.id === i.batchId); return `${i.batchId}|${b?.state ?? ""}|${b?.attempts ?? 0}|${b?.result ?? ""}`; }
     case "capped": case "person": { const h = (w.heldTasks ?? []).find(h => h.task.key === i.taskKey); return `${i.taskKey}|${h?.task.fingerprint ?? ""}|${i.detail}`; }
-    // A refused request is news each time it is refused.
-    case "send": { const b = w.batches.find(b => b.id === i.batchId); return `${i.batchId}|${(b?.tasks ?? []).map(t => `${t.key}:${t.fingerprint}`).sort().join(",")}${i.finish ? `|${b?.refusal?.at ?? ""}` : ""}`; }
+    case "send": { const b = w.batches.find(b => b.id === i.batchId); return `${i.batchId}|${(b?.tasks ?? []).map(t => `${t.key}:${t.fingerprint}`).sort().join(",")}`; }
     case "decision": { const o = w.obligations.find(o => o.id === i.obligationId); return `${i.obligationId}|${o?.revision ?? ""}|${i.detail}`; }
     // An outside ask is keyed by when it was asked too: Remove hides that ask, and a re-ask (new askedAt) comes back.
     case "question": { const q = isOutsideId(i.questionId) ? outsideQuestions(w).find(q => q.id === i.questionId) : undefined; return q ? `${i.questionId}|${q.askedAt}` : i.questionId; }
@@ -382,12 +387,11 @@ function computeAllNeeds(w: Workspace, now: number): NeedItem[] {
   // Repairs Auto won't send (an agent the developer hasn't messaged within the active window) wait on you just like hand-sent ones (shared/status.ts).
   const view = batchView(w, now);
   const idleWait = (b: Batch) => view?.batch.id === b.id && view.phase === "queued" && view.waitingOn === "you" && !w.hold && !w.goneAgent && !w.dormant;
-  // A pending Done check is never asked of the developer, except a request for it that was refused for good
+  // A pending Done check is never asked of the developer, except a request for it that isn't going out
   // (a-done-check-is-never-asked-of-the-developer).
-  for (const b of pendingSends(w).filter(b => completionCheck(b) ? !!refusedAsk(w, b) : !w.enable_auto_sends || idleWait(b))) {
-    const refused = refusedAsk(w, b);
-    items.push(refused
-      ? { kind: "send", key: `send:${b.id}`, batchId: b.id, tasks: b.tasks.map(t => t.title), what: sendItems(b.tasks), blocker: askBlocker(w, b), title: REFUSED_ASK_TITLE, detail: refusalWords(w, refused.reason), finish: true }
+  for (const b of pendingSends(w).filter(b => completionCheck(b) ? stoppedAsk(w, b) : !w.enable_auto_sends || idleWait(b))) {
+    items.push(completionCheck(b)
+      ? { kind: "send", key: `send:${b.id}`, batchId: b.id, tasks: b.tasks.map(t => t.title), what: sendItems(b.tasks), blocker: askBlocker(w, b), title: REFUSED_ASK_TITLE, detail: refusalWords(w, b.refusal?.reason ?? null), finish: true }
       : { kind: "send", key: `send:${b.id}`, batchId: b.id, tasks: b.tasks.map(t => t.title), what: sendItems(b.tasks), blocker: sendBlocker(w, b),
       // Say it once: the tasks are rows in Tasks; the send item says only why it waits on you, and its button how many.
       title: w.enable_auto_sends ? capitalize(w.sendWait !== "stale" && w.sendWait !== "unloaded" && backlogOnly(w, b) ? BASELINE_REASON : STALE_REASON) : autoOffLine(b.tasks) });

@@ -16,8 +16,9 @@ export const holdsQueue = (b: Pick<Batch, "state" | "movedOn">) => OPEN_BATCH_ST
 
 /** Why the sender drops a queued message, where what a card says depends on which it was. */
 export const DONE_CHECK_NOT_ASKED = "The Done check waits for Ask to finish.";
-export const AUTO_SEND_OFF = "Auto-send was turned off.";
 export const CHANGED_BEFORE_SENT = "The workspace changed before it went out.";
+/** A message an older version queued for the Done check or for repairs, whose batch now holds the other. */
+export const OTHER_REQUEST = "The work changed since this was queued, so it wasn't sent.";
 /** The reason follow.queue-action stores on Cancel (index.server.ts; tests/done-check-quiet.test.ts holds the two equal). */
 export const CANCELLED_ON_REQUEST = "Cancelled; it won't be sent.";
 /** The main agent's provider conversation is gone (Workspace.goneAgent), as the workspace's runtime reason says it. */
@@ -26,14 +27,11 @@ export const MAIN_GONE_REASON = "The main agent's conversation no longer exists,
 export const CHAT_GONE = "This agent's chat is gone, so Follow-up can't send to it. Start a new agent in this workspace.";
 
 /**
- * a-done-check-is-never-asked-of-the-developer: a pending Done check is nobody's to-do until someone asked for it and
- * the send was refused for good. The worker stores `refusal` on a check only then (Engine.projectRepair): a request
- * that merely waits (a busy agent, unread PRs, Paseo unreachable) stores none. The reasons listed here are refusals of
- * sends nobody asked for, or the developer's own Cancel.
+ * a-done-check-is-never-asked-of-the-developer: a pending Done check is nobody's to-do, unless someone asked for it and
+ * the request isn't going out. The record says so (Batch.ask); it is never guessed from a refusal's words.
  */
-export function refusedAsk(w: Pick<Workspace, "completion">, b: Pick<Batch, "state" | "tasks" | "refusal">): { reason: string; at: string } | null {
-  if (w.completion || b.state !== "pending" || !completionCheck(b) || !b.refusal) return null;
-  return [DONE_CHECK_NOT_ASKED, AUTO_SEND_OFF, CANCELLED_ON_REQUEST].includes(b.refusal.reason) ? null : b.refusal;
+export function stoppedAsk(w: Pick<Workspace, "completion">, b: Pick<Batch, "state" | "tasks" | "ask">): boolean {
+  return !w.completion && b.state === "pending" && completionCheck(b) && b.ask === "stopped";
 }
 
 /**

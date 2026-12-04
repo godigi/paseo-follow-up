@@ -66,8 +66,8 @@ export function withoutFinishReminder(reason: string): string {
   for (const i of [...drop]) if (i >= 2 && parts[i - 2]!.trim().toLowerCase() === LEAD) drop.add(i - 2);
   let out = "";
   for (let i = 0; i < parts.length; i += 2) if (!drop.has(i) && parts[i]!.trim()) out += out ? `${parts[i - 1]}${parts[i]}` : parts[i];
-  out = out.trim();
-  return out ? out[0]!.toUpperCase() + out.slice(1) : "";
+  // What stays reads exactly as it was written.
+  return out.trim();
 }
 
 /** The fresh priorities by workspace, and when the newest was ranked. */

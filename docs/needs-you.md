@@ -609,7 +609,7 @@ Follow-up holds:
 | `merge` (approved, ready) | Hides the Merge ask; the PR sheet still offers Merge | A new head commit on the PR | `dismissedItems` |
 | `reviewers` | Hides the ask and withdraws the agent row's "Add reviewers" flag (`reviewersAskStands`) | A new head commit | `dismissedItems` |
 | `send` (repairs waiting on you) | Hides the ask; the batch stays queued on its Tasks rows and still goes with Send now or Auto | A new batch, or a task added or changed in it | `dismissedItems`; the batch is untouched |
-| `send` with `finish` (a request for the Done check refused for good) | Hides the card; the check stays pending and asks nothing | The next request being refused | `dismissedItems`; the batch is untouched |
+| `send` with `finish` (a request for the Done check that isn't going out) | Hides the card; the check stays pending and asks nothing | A new request for it, or the check changing | `dismissedItems`; the batch is untouched |
 | `retry` (a blocked or unconfirmed batch) | Hides the ask; the batch keeps its state | The batch's state, attempts or result changing (a new failure) | `dismissedItems` |
 | `capped`, `person` (a held task) | Hides the ask; the task stays held, out of the queue | The task's fingerprint (what GitHub shows) or its reason changing | `dismissedItems` |
 | `decision` (a blocked task not yet a question) | Hides the ask; the task stays blocked (its state is the agent's) | A new revision or ask on the task | `dismissedItems` |

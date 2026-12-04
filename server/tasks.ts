@@ -2,7 +2,7 @@ import { finishedTask } from "../shared/finished";
 import { BATCH_PREFIX, RECOVERY_TITLE } from "../shared/legacy";
 import { createHash } from "node:crypto";
 import type { Task, Workspace, Batch } from "../shared/model";
-import { settled } from "../shared/model";
+import { DONE_CHECK_TITLE, settled } from "../shared/model";
 import { deployState, followUpObligations, recoveryBatch } from "../shared/follow-up";
 import { clientEntry, paseoHome } from "./daemon";
 import { join } from "node:path";
@@ -56,7 +56,7 @@ export function tasksFor(w: Workspace, now = Date.now(), wording: TaskWording = 
       // Merged is permanent and a deploy is latched, so a status or probe hiccup never flips this (no create/cancel churn).
       w.prs.every(pr => pr.snapshot?.complete && settled(pr) && deployState(pr, now) !== "not-deployed") &&
       followUpObligations(w).every(o => finishedTask(o)))
-    add("completion", w.id, "Verify the workspace is finished and declare Done", [w.prs.map(pr => [pr.key, pr.snapshot?.head, pr.disposition]), w.obligations.map(o => [o.id, o.revision, o.status])]);
+    add("completion", w.id, DONE_CHECK_TITLE, [w.prs.map(pr => [pr.key, pr.snapshot?.head, pr.disposition]), w.obligations.map(o => [o.id, o.revision, o.status])]);
   return tasks;
 }
 
@@ -107,6 +107,12 @@ export function messageText(w: Workspace, batch: Pick<Batch, "tasks">): string {
     const update = taskUpdate(before, t);
     return `${i + 1}. ${t.title}${update ? ` (${update})` : ""}${part ? `. Leave this part for a person: "${part.text.replace(/\s+/g, " ").trim()}"` : ""}`;
   }).join("\n");
+}
+
+/** Whether a (non-recovery) message's text asks for the Done check and nothing else (batchPrompt of a completion check). */
+export function asksDoneCheck(text: string): boolean {
+  const tasks = text.slice(text.indexOf("\n\n") + 2);
+  return tasks.startsWith(`1. ${DONE_CHECK_TITLE}`) && !/\n\d+\. /.test(tasks);
 }
 
 export function batchPrompt(w: Workspace, batch: Batch): string {

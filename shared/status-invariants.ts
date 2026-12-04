@@ -13,11 +13,11 @@ import { askExpired, briefAnswer, briefAnswers, briefAsks, briefStep, pickBrief,
 import { workspaceHeadline, sayNew, repeatsRow, flagHeadline, HEADLINE_WORD, FYI_KEYS, isAsk } from "./headline";
 import { endedPrs, finishOutlived, flagFate, newEntry, prEndEvent, REASONS, reduce, type InboxRow } from "./inbox";
 import { blockedOnDeveloper, completionCheck, liveWorkingTask, summary } from "./model";
-import { liveLine, needsYou, reviewersAskStands, type NeedItem } from "./attention";
+import { allNeeds, dismissPrint, isDismissedNeed, liveLine, needsYou, reviewersAskStands, type NeedItem } from "./attention";
 import { HOME_GROUPS, homeCounts, prChip, trackedGroup, type HomeModel } from "./home";
 import { freshPriorities, type Priority } from "./priorities";
 import { agentCard, automaticHold, batchView, holdSuperseded, NOT_YET_CONFIRMED } from "./status";
-import { conditionId, isCapped, mainWait, NO_PROGRESS_CAP, personHeld, personPart, refusedAsk, sendDecision, stuckRepair } from "./send-decision";
+import { conditionId, isCapped, mainWait, NO_PROGRESS_CAP, personHeld, personPart, sendDecision, stoppedAsk, stuckRepair } from "./send-decision";
 import { messageStrip, obligationDelivery, repairRows } from "./task-rows";
 import { followUpObligations } from "./follow-up";
 import { PRESENCE, claimsWorking, taskStatus, waitedAgent } from "./task-status";
@@ -364,7 +364,7 @@ export const INVARIANTS: Invariant[] = [
         if (recoveryBatch(b) || !b.sentAt) continue;
         if (b.state === "cancelled" && b.result.startsWith("No longer needed") && b.tasks.some(t => keys(i).has(t.key))) return `${b.id} says "No longer needed" though a later message carries the same task`;
         // A settled Done check the developer asked about again moves on too (a-settled-done-check-is-not-queued-again).
-        if (b.movedOn && b.state !== "blocked" && b.state !== "cancelled" && !(completionCheck(b) && b.movedOn.why === "retried")) return `${b.id} moved on but is ${b.state}`;
+        if (b.movedOn && b.state !== "blocked" && b.state !== "cancelled" && !(b.state === "completed" && completionCheck(b) && b.movedOn.why === "retried")) return `${b.id} moved on but is ${b.state}`;
       }
       const conditions = (b: Workspace["batches"][number]) => b.tasks.map(conditionId).sort().join("|");
       const standing = w.batches.filter(b => !recoveryBatch(b) && b.state === "blocked" && !b.movedOn && !!b.sentAt);
@@ -422,14 +422,17 @@ export const INVARIANTS: Invariant[] = [
   },
   {
     id: "a-done-check-is-never-asked-of-the-developer",
-    why: "2026-12-04: a Done check nobody sent sat in Needs you as the developer's chore (\"Ready to finish\"), including for work already declared Done. A pending check asks nothing; only a request someone made that was refused for good shows a card, so a click never disappears silently.",
+    why: "2026-12-04: a Done check nobody sent sat in Needs you as the developer's chore (\"Ready to finish\"), including for work already declared Done. A pending check asks nothing; only a request someone made that isn't going out shows a card, so a click never disappears silently, and a message only ever asks what it was queued to ask.",
     check: (w, now) => {
+      const mixed = w.batches.find(b => b.ask && !completionCheck(b));
+      if (mixed) return `${mixed.id} records a request for the Done check but holds other work`;
       if (!w.enable_tracking || w.archived) return null;
-      const asked = needsYou(w, now).flatMap(i => i.kind === "send" ? [i.batchId] : []);
+      const all = allNeeds(w, now), shown = new Set(needsYou(w, now).map(i => i.key));
       for (const b of w.batches.filter(b => b.state === "pending" && completionCheck(b))) {
-        const refused = !!refusedAsk(w, b);
-        if (refused && !asked.includes(b.id) && !w.dismissed?.some(d => d.key === `send:${b.id}`)) return "a refused request for the Done check is not in Needs you";
-        if (!refused && asked.includes(b.id)) return "a Done check nobody asked about is in Needs you";
+        const item = all.find(i => i.kind === "send" && i.batchId === b.id);
+        if (!stoppedAsk(w, b)) { if (item) return "a Done check nobody asked about, or still waiting to go, is in Needs you"; continue; }
+        // Only a Remove of the card as it reads now hides it: one saved for something else about this batch doesn't.
+        if (!item || !shown.has(item.key) && !isDismissedNeed(w, item.key, dismissPrint(item, w))) return "a request for the Done check that isn't going out is not in Needs you";
       }
       return batchView(w, now)?.kind === "finish" && batchView(w, now)?.phase === "queued" ? "a pending Done check reads as queued work" : null;
     },

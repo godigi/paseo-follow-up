@@ -713,6 +713,7 @@ export default function contribute(server: PluginServerContext) {
     await queue.load();
     await engine.adoptAnswers().catch(error => console.warn(`[follow-up] couldn't move answers onto the queue: ${error instanceof Error ? error.message : String(error)}`));
     await engine.adoptBatches().catch(error => console.warn(`[follow-up] couldn't move batches onto the queue: ${error instanceof Error ? error.message : String(error)}`));
+    await engine.adoptAsks().catch(error => console.warn(`[follow-up] couldn't read who asked for the Done checks: ${error instanceof Error ? error.message : String(error)}`));
     await inbox.adoptOutbox().catch(error => console.warn(`[follow-up] couldn't move the answer outbox onto the queue: ${error instanceof Error ? error.message : String(error)}`));
     queue.start();
     // An ask still open from before a restart is re-derived from the queue's record and the cached agent list: nothing
