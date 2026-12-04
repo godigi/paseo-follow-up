@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { answerOccurrence, questionSeen } from "../shared/attention";
+import { staleAnswer } from "../shared/errors";
 import type { Workspace } from "../shared/model";
 import { outsideAskId, outsideQuestions, parseOutsideId, runOpen, type OutsideAnswer, type OutsideQuestion, type OutsideRun } from "../shared/outside-run";
 import { progressAnswerText } from "../shared/progress-run.mjs";
@@ -35,6 +37,23 @@ export function applyOutsideRun(w: Workspace, run: OutsideRun | null): void {
 /** The open ask a question id names in this run, as its question record; null when the run doesn't show it open. */
 export function outsideAsk(w: Workspace, run: OutsideRun | null | undefined, questionId: string): OutsideQuestion | null {
   return outsideQuestions({ ...w, outsideRun: run ?? null }).find(q => q.id === questionId) ?? null;
+}
+
+/** An outside answer as a screen or plan asks for it (follow.answer-outside): `ask` and `delivery` are what it showed. */
+export type OutsideRequest = { action: AnswerAction; choice?: string; words?: string; ask: string; delivery?: string };
+
+/**
+ * an-outside-answer-names-the-ask-it-saw: the id comes round again, so the ask on screen must be the one open now, and
+ * Send or Retry on a recorded answer must name that record as it stands (a first answer names none). Throws without
+ * writing otherwise. Returns the pick to record: a Send on a record sends the record's own, never the request's.
+ */
+export function seenAnswer(w: Workspace, run: OutsideRun | null | undefined, questionId: string, r: OutsideRequest): { choice: string; words?: string } {
+  const q = outsideAsk(w, run, questionId);
+  const record = q?.answer ? answerOccurrence({ ...q, answer: q.answer }) : undefined;
+  // Copy and Put in chat on a record are refused below ("already answered"), whatever they name.
+  const names = !record || r.action === "send" || r.action === "resend";
+  if (!q || questionSeen(q) !== r.ask || names && r.delivery !== record) throw new Error(staleAnswer(questionId));
+  return q.answer && r.action === "send" ? { choice: q.answer.choice, words: q.answer.words } : { choice: r.choice ?? "", words: r.words };
 }
 
 /**

@@ -1,6 +1,6 @@
 import { turnAutoSendOn } from "../shared/settings";
 import type { OutsideRunsStatus } from "./outside-runs";
-import { outsideQuestions, runOpen, runWork } from "../shared/outside-run";
+import { outsideQuestions, runOpen, runWork, isOutsideId, parseOutsideId } from "../shared/outside-run";
 import { checksState } from "../shared/pr-status";
 import { finishedPr } from "../shared/finished";
 import { searchRows } from "../shared/search";
@@ -15,7 +15,7 @@ import { recoveryBatch } from "../shared/follow-up";
 import { prLink, type PrLink } from "../shared/presentation";
 import { flagHeadline, workspaceHeadline } from "../shared/headline";
 import { resolveUntil, sectionOf, type InboxRow } from "../shared/inbox";
-import { activeNeeds, allNeeds, isDeveloperAsk, laterNeeds, needKey, needsYou, seenOf, type NeedItem } from "../shared/attention";
+import { activeNeeds, allNeeds, isDeveloperAsk, laterNeeds, needKey, needsYou, seenOf, type NeedItem, answerOccurrence, questionSeen } from "../shared/attention";
 import type { Pr, State, Workspace } from "../shared/model";
 import { configuredReviewers, reviewerLoginSchema, noReviewers, resolveReviewers, reviewerConfig, reviewerLabel, withoutAuthor, type ReviewerEntry } from "../shared/reviewers";
 import { findWorkspace } from "./engine";
@@ -342,16 +342,17 @@ export class AgentActions {
     const images = await readImageFiles(given.images).catch((error: unknown) => { throw new Error(`${t.name}: ${error instanceof Error ? error.message : String(error)}`); });
     if (images) given.images = images;
     const input = await this.seeing(t.name, (t.toRpc ? t.toRpc(given) : given) as Record<string, unknown>);
+    const rpc = t.rpcFor?.(given) ?? t.rpc;
     // Every RPC an agent tool runs carries the acting agent, so its handler never records the developer.
     const actor = agentActor(caller, await this.d.agentTitle?.(caller).catch(() => null));
-    if (t.kind === "read") { const out = await this.d.rpc.call(t.rpc, input, actor); return t.view ? t.view(out, given) : out; }
-    if (t.kind === "write") { const out = await this.d.rpc.call(t.rpc, input, actor); await this.note(caller, caller, t.name); return out; }
+    if (t.kind === "read") { const out = await this.d.rpc.call(rpc, input, actor); return t.view ? t.view(out, given) : out; }
+    if (t.kind === "write") { const out = await this.d.rpc.call(rpc, input, actor); await this.note(caller, caller, t.name); return out; }
     // Planned: the RPC's own contract checks the arguments now, so a bad call fails at the dry run.
-    const checked = await this.d.rpc.validate(t.rpc, input).catch((error: unknown) => { throw new Error(`${t.name}: ${error instanceof Error ? error.message : String(error)}`); });
+    const checked = await this.d.rpc.validate(rpc, input).catch((error: unknown) => { throw new Error(`${t.name}: ${error instanceof Error ? error.message : String(error)}`); });
     // `before` is what the read tool for the same RPC shows, bounded the same way (its view, first page).
     const reader = t.before ? RPC_TOOLS.find(r => r.kind === "read" && r.rpc === t.before!.rpc && r.view) : undefined;
     const before = t.before ? await this.d.rpc.call(t.before.rpc, t.before.input ? t.before.input(given) : {}).then(out => reader?.view ? reader.view(out, {}) : out).catch(() => null) : undefined;
-    const planId = this.plan(caller, t.name as AgentTool, async () => { const out = await this.d.rpc!.call(t.rpc, checked, actor); await this.note(caller, caller, t.name); return out; });
+    const planId = this.plan(caller, t.name as AgentTool, async () => { const out = await this.d.rpc!.call(rpc, checked, actor); await this.note(caller, caller, t.name); return out; });
     // The plan names the images by name and size, never their bytes.
     const shown = images ? { ...(checked as Record<string, unknown>), images: images.map(i => ({ name: i.name, mimeType: i.mimeType, bytes: base64Bytes(i.data) })) } : checked;
     return { dryRun: true, planId, tool: t.name, change: shown, ...(images ? { images: imagesPlanLine(images.map(i => ({ name: i.name, bytes: base64Bytes(i.data) }))) } : {}), ...(before !== undefined ? { before } : {}),
@@ -359,11 +360,13 @@ export class AgentActions {
   }
 
   /**
-   * a-stale-remove-or-retry-is-declined, for an agent's plan: a Remove (dismiss_item, dismiss_question) or a Retry
-   * (queue_action) of an outside ask or a delivery failure is confirmed against the occurrence its dry run saw, never a
-   * newer one.
+   * a-stale-remove-or-retry-is-declined and an-outside-answer-names-the-ask-it-saw, for an agent's plan: what its dry
+   * run saw is what the confirm acts on, never a newer one. A Remove of an outside ask, an answer or an undelivered
+   * message needs the item in Needs you; so does answering an outside ask need it open. Undo targets what is gone, and
+   * a queued message's Retry and Cancel go by the queue item.
    */
   private async seeing(tool: string, input: Record<string, unknown>): Promise<Record<string, unknown>> {
+    if (tool === "answer_question") return this.seeingAsk(input);
     const question = tool === "dismiss_question" && !!input.workspaceId && !!input.questionId && !input.undo;
     const remove = question || tool === "dismiss_item" && !!input.workspaceId && !!input.key && !input.undo;
     const retry = tool === "queue_action" && input.action === "retry" && !!input.itemId;
@@ -371,9 +374,22 @@ export class AgentActions {
     const key = question ? `question:${input.questionId}` : remove ? String(input.key) : `message:${input.itemId}`;
     const state = await this.d.store.snapshot();
     const w = state.workspaces.find(w => remove ? w.id === input.workspaceId : w.undelivered?.some(m => m.id === input.itemId));
-    const item = w ? allNeeds(w, this.now()).find(i => i.key === key) : undefined;
+    const named = key.startsWith("answer:") || key.startsWith("message:") || isOutsideId(key.replace(/^question:/, ""));
+    const item = w ? (remove ? needsYou(w, this.now()) : allNeeds(w, this.now())).find(i => i.key === key) : undefined;
+    if (remove && named && !item) throw new Error(`${tool}: ${key} isn't in Needs you, so there is nothing to remove.`);
     const seen = item ? seenOf(item) : undefined;
     return seen === undefined ? input : { ...input, seen };
+  }
+  /** An outside ask's answer: the ask the dry run saw and, on a recorded answer, that record and its own pick. */
+  private async seeingAsk(input: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const id = parseOutsideId(String(input.questionId ?? ""));
+    if (!id || !input.workspaceId) return input;
+    const w = (await this.d.store.snapshot()).workspaces.find(w => w.id === input.workspaceId);
+    const q = w ? outsideQuestions(w).find(q => q.id === input.questionId) : undefined;
+    if (!q || q.outside.answeredThere) throw new Error(`answer_question: ${input.questionId} isn't open in ${id.plugin}, so there is nothing to answer.`);
+    if (input.action === "resend" && !q.answer) throw new Error(`answer_question: ${q.id} has nothing waiting to be resent.`);
+    const record = q.answer && (input.action === "resend" || q.answer.delivery.state === "copied" || q.answer.delivery.state === "in-chat") ? q.answer : null;
+    return { ...input, ask: questionSeen(q), ...(record ? { delivery: answerOccurrence({ ...q, answer: record }), choice: record.choice, words: record.words } : {}) };
   }
 
   /**

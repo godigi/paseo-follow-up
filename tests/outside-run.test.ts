@@ -73,7 +73,7 @@ test("Remove on a Progress question hides it in Follow-up only, keyed by when it
   const w = workspace({ prs: [], outsideRun: run({ asks: [ask()] }) });
   const item = allNeeds(w, clock)[0]!;
   assert.equal(dismissPrint(item, w), `Progress Q1|${at(5)}`);
-  dismissItem(w, "question:Progress Q1", DEVELOPER, clock);
+  dismissItem(w, "question:Progress Q1", DEVELOPER, clock, item.kind === "question" ? item.occurrence : undefined);
   assert.deepEqual(needsYou(w, clock), []);
   const reasked = { ...w, outsideRun: run({ asks: [ask({ askedAt: at(1) })] }) };
   assert.equal(needsYou(reasked, clock).length, 1, "a re-ask (new askedAt) comes back");
@@ -86,6 +86,9 @@ test("the answer RPC, answer_question and dismiss take \"Progress Q1\"", () => {
   assert.ok(tool.input.safeParse({ workspaceId: "workspace", questionId: "Progress Q1", choice: "A" }).success);
   assert.ok(dismissRpc.input.safeParse({ workspaceId: "workspace", key: "question:Progress Q1" }).success);
 });
+
+/** What a screen showing this ask sends: its id and when it was asked (at(5), the fixture's). */
+const asked = (id = "Q1") => `Progress ${id}|${at(5)}`;
 
 async function setup(t: { after(fn: () => unknown): void }, current: () => OutsideRun | null | undefined) {
   const root = await mkdtemp(join(tmpdir(), "follow-outside-"));
@@ -118,7 +121,7 @@ test("Send queues Progress's own message to the agent that asked; the run droppi
   let current: OutsideRun | null = run({ asks: [ask({ askedBy: "helper-agent" })] });
   const { engine, q, w } = await setup(t, () => current);
   await engine.tick();
-  const { question } = await engine.answer("workspace", "Progress Q1", "B", "only on weekdays", "send");
+  const { question } = await engine.answerOutside("workspace", "Progress Q1", { action: "send", choice: "B", words: "only on weekdays", ask: asked() });
   assert.equal(question.id, "Progress Q1");
   await engine.idle();
   assert.deepEqual(q.delivered.map(d => [d.text, d.to]), [["Q1 B\nonly on weekdays", "helper-agent"]]);
@@ -134,7 +137,7 @@ test("an answer given in Progress before the send goes out drops it: Answered in
   const { engine, q, w } = await setup(t, () => current);
   await engine.tick();
   q.queue.quietMs = 60_000; q.queue.capMs = 60_000;
-  await engine.answer("workspace", "Progress Q1", "A", undefined, "send");
+  await engine.answerOutside("workspace", "Progress Q1", { action: "send", choice: "A", ask: asked() });
   current = run({ asks: [ask({ answeredThere: { state: "queued" } })] });
   await q.timers.fire(); await engine.idle();
   assert.deepEqual(q.delivered, [], "nothing sent twice");
@@ -147,7 +150,7 @@ test("a delivered answer Progress still shows open comes back once per delivery"
   const current: OutsideRun | null = run({ asks: [ask()] });
   const { engine, q, w } = await setup(t, () => current);
   await engine.tick();
-  await engine.answer("workspace", "Progress Q1", "A", undefined, "send");
+  await engine.answerOutside("workspace", "Progress Q1", { action: "send", choice: "A", ask: asked() });
   await engine.idle();
   q.timers.now += 1_000;
   engine.outsideTurnStarted("main-agent");
@@ -155,7 +158,7 @@ test("a delivered answer Progress still shows open comes back once per delivery"
   const back = needsYou(await w(), q.queue.now());
   assert.deepEqual(back.map(i => i.title), ["Your Progress Q1 answer was sent; Progress still shows it open"]);
   // Send again: a new delivery, which may come back once more; the old one never loops.
-  await engine.answer("workspace", "Progress Q1", "A", undefined, "resend");
+  await engine.answerOutside("workspace", "Progress Q1", { action: "resend", ask: asked(), delivery: back[0]!.kind === "answer" ? back[0]!.occurrence : undefined });
   await engine.idle();
   assert.equal(q.delivered.length, 2);
   assert.deepEqual(needsYou(await w(), q.queue.now()), []);
@@ -167,7 +170,7 @@ test("a turn that started before the Send doesn't bring the answer back", async 
   const { engine, w } = await setup(t, () => run({ asks: [ask()] }));
   await engine.tick();
   engine.outsideTurnStarted("main-agent");
-  await engine.answer("workspace", "Progress Q1", "A", undefined, "send");
+  await engine.answerOutside("workspace", "Progress Q1", { action: "send", choice: "A", ask: asked() });
   await engine.idle();
   await engine.outsideTurnEnded("main-agent");
   assert.deepEqual(needsYou(await w(), clock), []);
@@ -176,8 +179,8 @@ test("a turn that started before the Send doesn't bring the answer back", async 
 test("an ask answered in Progress is refused here; one Progress no longer shows open too", async t => {
   const { engine } = await setup(t, () => run({ asks: [ask({ answeredThere: { state: "sent" } })] }));
   await engine.tick();
-  await assert.rejects(engine.answer("workspace", "Progress Q1", "A", undefined, "send"), /answered in Progress/);
-  await assert.rejects(engine.answer("workspace", "Progress Q9", "A", undefined, "send"), /no longer shows Q9 open/);
+  await assert.rejects(engine.answerOutside("workspace", "Progress Q1", { action: "send", choice: "A", ask: asked() }), /answered in Progress/);
+  await assert.rejects(engine.answerOutside("workspace", "Progress Q9", { action: "send", choice: "A", ask: asked("Q9") }), /Progress Q9 changed since you saw it/);
 });
 
 test("the outside questions are the open run's asks with Progress's own id kept", () => {

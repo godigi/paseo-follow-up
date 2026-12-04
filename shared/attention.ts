@@ -19,6 +19,7 @@ import { configuredReviewers, noReviewers, reviewersAsk, suggestedReviewers } fr
 import { developerMerges, maintainersWait, whoMerges } from "./pr-workflow";
 import { awaitingSend, isOpen as questionOpen, questionState, type QuestionState } from "./questions";
 import { allQuestions, isOutsideId, outsideQuestions, runOpen } from "./outside-run";
+import { answerKeyId } from "./question-draft";
 
 /** One colour language for the stack bar, rail nodes and overview bars. */
 export type PrTone = "merged" | "approved" | "danger" | "warning" | "pending" | "draft" | "closed" | "unknown";
@@ -251,8 +252,10 @@ export const seenOf = (i: NeedItem): string | undefined => i.kind === "question"
 type Asked = { id: string; askedAt: string };
 type Answered = Asked & { answer?: { at: string; delivery: { state: string; at: string; messageId: string | null } } | null };
 /** The ask, the answer and its delivery attempt: a re-ask, a new answer or another attempt is another occurrence. */
-const answerOccurrence = (q: Answered) => `${q.id}|v2|${q.answer!.delivery.state}|${q.answer!.at}|${q.answer!.delivery.at}|${q.answer!.delivery.messageId ?? ""}|${q.askedAt}`;
-const questionOccurrence = (q: Asked) => isOutsideId(q.id) ? `${q.id}|${q.askedAt}` : q.id;
+export const answerOccurrence = (q: Answered) => `${q.id}|v2|${q.answer!.delivery.state}|${q.answer!.at}|${q.answer!.delivery.at}|${q.answer!.delivery.messageId ?? ""}|${q.askedAt}`;
+/** The ask a delivery's occurrence belongs to, as questionSeen names it: its id and when it was asked. */
+export const askOfDelivery = (occurrence: string) => { const parts = occurrence.split("|"); return `${parts[0]}|${parts[parts.length - 1]}`; };
+const questionOccurrence = answerKeyId;
 /** seenOf, from the question a card draws: an outside ask's occurrence, nothing for Follow-up's own. */
 export const questionSeen = (q: Asked) => isOutsideId(q.id) ? questionOccurrence(q) : undefined;
 /** seenOf, from the question a card draws: its failed delivery, which a Retry or Remove names. */

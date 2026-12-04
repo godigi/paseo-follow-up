@@ -7,6 +7,8 @@
  * `words` is the one text field (`what-you-typed-is-what-gets-sent`): Something else's answer or a lettered pick's
  * note, read through `answerDraft` (shared/questions.ts). Pure: the store lives in client/question-draft.ts.
  */
+import { isOutsideId } from "./outside-run";
+
 export type QuestionDraft = {
   /** The picked letter, Something else, or null. */
   choice: string | null;
@@ -28,6 +30,12 @@ export const DRAFTS_KEPT = 100;
 export const DRAFT_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 export const draftExpired = (d: Pick<QuestionDraft, "at">, now: number) => now - d.at > DRAFT_MAX_AGE_MS;
 
+/**
+ * What the client keys a question's answer by: its draft, its answer in flight, that answer's unsent images and its
+ * "Not sent" line. An outside run's id comes round again ("Progress Q1" asked anew), so its key names the ask too, and
+ * nothing kept for an earlier ask fills a later one's card. Follow-up's own id is used once.
+ */
+export const answerKeyId = (q: { id: string; askedAt: string }) => isOutsideId(q.id) ? `${q.id}|${q.askedAt}` : q.id;
 /** Q numbers repeat across workspaces, so the workspace is part of the key: Q12 here never fills Q12 there. */
 export const questionDraftKey = (workspaceId: string, questionId: string) => `q:${workspaceId}:${questionId}`;
 /**

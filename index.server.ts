@@ -1172,6 +1172,10 @@ export default function contribute(server: PluginServerContext) {
     // Images go only with a send (Copy and Put in chat send nothing).
     return withImages(action === "send" || action === "resend" ? images : undefined, refs => engine.answer(workspaceId, questionId, choice, words, action, actorOf(context), refs, seen));
   });
+  handle(rpc.answerOutsideRpc, async ({ workspaceId, questionId, images, ...request }, context) => {
+    await requireReady();
+    return withImages(request.action === "send" || request.action === "resend" ? images : undefined, refs => engine.answerOutside(workspaceId, questionId, request, actorOf(context), refs));
+  });
   handle(rpc.declareDoneRpc, async ({ agentId, summary }, { paseo }) => { await requireReady(); return engine.declareDone(agentId, summary, await callerWorkspaceId(agentId, paseo, false)); });
   handle(rpc.acknowledgeRpc, async ({ agentId, batchId, outcome, result, humanOnly, waitingOn }, { paseo }) => {
     await requireReady();

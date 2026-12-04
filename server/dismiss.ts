@@ -1,7 +1,7 @@
 import { parseOutsideId } from "../shared/outside-run";
 import { actorBy, type Actor } from "../shared/actor";
 import { allNeeds, dismissalCovers, dismissPrint, isDismissedItem, seenOf, type NeedItem } from "../shared/attention";
-import { staleRemoval } from "../shared/errors";
+import { oldScreenRemoval, staleRemoval } from "../shared/errors";
 import type { Workspace } from "../shared/model";
 import { dismissQuestion, undoDismiss } from "./questions";
 
@@ -30,8 +30,9 @@ function refuseOwn(w: Workspace, actor: Actor): void {
 }
 
 /**
- * `seen`: which occurrence of an outside ask or a delivery failure the caller showed (seenOf). The key comes round
- * again for these, so a Remove that names an occurrence no longer there is declined (a-stale-remove-or-retry-is-declined).
+ * `seen`: which occurrence of an outside ask, an answer or an undelivered message the caller showed (seenOf). The key
+ * comes round again for these, so a Remove that names none (an earlier screen) or one no longer there is declined, and
+ * writes nothing (a-stale-remove-or-retry-is-declined).
  */
 export function dismissItem(w: Workspace, key: string, actor: Actor, now: number, seen?: string): { name: string; owner?: string } {
   const question = /^question:(Q\d+)$/.exec(key)?.[1];
@@ -40,7 +41,9 @@ export function dismissItem(w: Workspace, key: string, actor: Actor, now: number
   // Moot, not failed: the item left Needs you by itself (merged, sent, resumed) before the click landed.
   if (!item) throw new Error(`${key} is already gone from Needs you.`);
   if (isDismissedItem(w, item)) throw new Error(`${key} is already dismissed.`);
-  if (seen !== undefined && seenOf(item) !== seen) throw new Error(staleRemoval(dismissName(item)));
+  const there = seenOf(item);
+  if (there !== undefined && seen === undefined) throw new Error(oldScreenRemoval(dismissName(item)));
+  if (seen !== undefined && there !== seen) throw new Error(staleRemoval(dismissName(item)));
   const print = dismissPrint(item, w);
   refuseOwn(w, actor);
   // Keep only dismissals that still hold: a changed item's old print would never match again.

@@ -1,5 +1,5 @@
 import { queueViewSchema } from "./queue";
-import { QUESTION_REF } from "./outside-run";
+import { OUTSIDE_ID, QUESTION_REF } from "./outside-run";
 import type { Turn } from "./turn";
 import { briefPlanInputSchema, compassSetSchema, planChangeSchema, queueChangeSchema } from "./morning-brief";
 import { sourcesChangeSchema } from "./brief-sources";
@@ -218,12 +218,22 @@ export const dismissRpc = defineRpc({ name: "follow.dismiss", input: z.strictObj
   .refine(i => [!!i.agentId, !!(i.workspaceId && i.key), !!i.issue, !!i.compass].filter(Boolean).length === 1, "Give workspaceId and key for a Needs-you item, agentId for an agent's brief, issue for a Nobody's-on-it row, or compass for a Compass suggestion."),
   /** `owner`: an outside run's item was hidden in Follow-up only and its owner still shows it open ("Progress"). */
   output: z.object({ name: z.string(), owner: z.string().optional() }) });
-/** `questionId`: Follow-up's "Q1", or an outside run's ask, "Progress Q1" (server/outside-answers.ts). */
+/** `questionId`: Follow-up's "Q1". An outside run's ask is answered through follow.answer-outside; here it is declined. */
 export const answerQuestionRpc = defineRpc({ name: "follow.answer-question", input: z.object({ workspaceId: idSchema, questionId: z.string().regex(QUESTION_REF), choice: z.string().trim().min(1).max(200), words: z.string().trim().max(2000).optional(), action: z.enum(["send", "copy", "chat", "resend"]),
   /** Pasted images (shared/images.ts): they ride the answer's message, on Send only. */
   images: imageUploadsSchema.optional(),
   /** On a Retry (resend) of a failed delivery: the occurrence it showed; another attempt since declines it. */
   seen: z.string().max(2000).optional() }), output: z.object({ workspace: workspaceSchema, question: questionSchema }) });
+/**
+ * An outside run's ask answered ("Progress Q1", an-outside-answer-names-the-ask-it-saw). Its id comes round again, so
+ * the request names the ask on screen (`ask`, questionSeen) and, on a recorded answer, the record on screen
+ * (`delivery`, answerOccurrence): required for Send on a copied or in-chat answer and for every resend, which use the
+ * record's own pick. An RPC of its own, so an earlier worker, which would drop those and answer whatever is there now,
+ * rejects it instead.
+ */
+export const answerOutsideRpc = defineRpc({ name: "follow.answer-outside", input: z.strictObject({ workspaceId: idSchema, questionId: z.string().regex(OUTSIDE_ID), action: z.enum(["send", "copy", "chat", "resend"]),
+  choice: z.string().trim().min(1).max(200).optional(), words: z.string().trim().max(2000).optional(), images: imageUploadsSchema.optional(),
+  ask: z.string().min(1).max(2000), delivery: z.string().min(1).max(2000).optional() }), output: z.object({ workspace: workspaceSchema, question: questionSchema }) });
 // Cards an agent shows the developer (shared/cards.ts, docs/cards.md). show is the agent's; the rest the view's, with agent parity.
 const cardOut = cardSchema.extend({ freshness: z.object({ kind: z.enum(["live", "updated", "stale", "old"]), label: z.string() }), summary: z.string(), contents: z.string(), question: z.string().nullable() });
 export const showRpc = defineRpc({ name: "follow.show", input: z.object({ agentId: idSchema }).passthrough(), output: z.object({ workspaceId: idSchema, id: z.string(), shown: z.boolean(), removed: z.boolean().optional(), blocks: z.number(), bytes: z.number(), notes: z.array(z.string()) }) });

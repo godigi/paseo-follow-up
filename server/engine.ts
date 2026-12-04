@@ -28,8 +28,8 @@ import { isRepair } from "../shared/task-rows";
 import { outsideQuestions, parseOutsideId, type OutsideRun } from "../shared/outside-run";
 import { dismissItem, undoDismissItem } from "./dismiss";
 import { allNeeds, seenOf } from "../shared/attention";
-import { staleRetry } from "../shared/errors";
-import { applyOutsideRun, comebacks, outsideItemId, projectOutside, recordOutsideAnswer, resolveOutside } from "./outside-answers";
+import { staleRetry, oldScreenAnswer } from "../shared/errors";
+import { applyOutsideRun, comebacks, outsideItemId, projectOutside, recordOutsideAnswer, resolveOutside, seenAnswer, type OutsideRequest } from "./outside-answers";
 export { settleUnacknowledged, UNACKNOWLEDGED_MS, NO_PROGRESS_CAP, repairWait, QUIET_WAIT } from "../shared/send-decision";
 
 export interface Runtime {
@@ -532,7 +532,8 @@ export class Engine {
   }
   /** Records the developer's answer, then queues it unless they chose to copy it or put it in chat. */
   async answer(workspaceId: string, questionId: string, choice: string, words: string | undefined, action: AnswerAction, actor: Actor = DEVELOPER, images: ImageRef[] = [], seen?: string): Promise<{ workspace: Workspace; question: Question }> {
-    if (parseOutsideId(questionId)) return this.answerOutside(workspaceId, questionId, choice, words, action, actor, images, seen);
+    // follow.answer-question doesn't say which ask an outside id means: only an earlier screen sends one here.
+    if (parseOutsideId(questionId)) throw new Error(oldScreenAnswer(questionId));
     await this.store.mutateWorkspace(workspaceId, w => {
       if (!w.enable_tracking || w.archived) throw new Error("Follow-up isn't following this workspace. Turn it back on in Follow-up settings, under Workspace exceptions.");
       if (action === "resend") this.declineStaleRetry(w, questionId, seen);
@@ -578,10 +579,12 @@ export class Engine {
     return { workspace, question: workspace.questions.find(q => q.id === questionId)! };
   }
   /**
-   * An outside run's ask ("Progress Q1", server/outside-answers.ts): read the run fresh, record the answer, and queue
-   * the owner's own message to the agent that asked. The queue re-checks the owner's answers right before it goes.
+   * An outside run's ask ("Progress Q1", server/outside-answers.ts): read the run fresh, check it is what the request
+   * saw (seenAnswer), record the answer, and queue the owner's own message to the agent that asked. The queue re-checks
+   * the owner's answers right before it goes.
    */
-  private async answerOutside(workspaceId: string, questionId: string, choice: string, words: string | undefined, action: AnswerAction, actor: Actor, images: ImageRef[], seen?: string): Promise<{ workspace: Workspace; question: Question }> {
+  async answerOutside(workspaceId: string, questionId: string, request: OutsideRequest, actor: Actor = DEVELOPER, images: ImageRef[] = []): Promise<{ workspace: Workspace; question: Question }> {
+    const { action } = request;
     const before = findWorkspace(await this.store.snapshot(), workspaceId);
     if (!before.enable_tracking || before.archived) throw new Error("Follow-up isn't following this workspace. Turn it back on in Follow-up settings, under Workspace exceptions.");
     const fresh = this.gateway.outsideRun ? await this.gateway.outsideRun(before).catch(() => before.outsideRun) : before.outsideRun;
@@ -589,8 +592,8 @@ export class Engine {
     let item: NewQueueItem | null = null;
     await this.store.mutateWorkspace(workspaceId, w => {
       applyOutsideRun(w, run);
-      if (action === "resend") this.declineStaleRetry(w, questionId, seen);
-      item = recordOutsideAnswer(w, run, questionId, choice, words, action, actor, this.now());
+      const pick = seenAnswer(w, run, questionId, request);
+      item = recordOutsideAnswer(w, run, questionId, pick.choice, pick.words, action, actor, this.now());
     });
     if (item && this.queue) this.queue.enqueue({ ...(item as NewQueueItem), ...(images.length ? { images } : {}) });
     const workspace = findWorkspace(await this.store.snapshot(), workspaceId);

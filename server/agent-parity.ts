@@ -1,6 +1,6 @@
 import { CARDS_NOTE } from "../shared/cards";
 import { MAX_IMAGES } from "../shared/images";
-import { QUESTION_REF } from "../shared/outside-run";
+import { isOutsideId, QUESTION_REF } from "../shared/outside-run";
 import { z } from "zod";
 import { AGENT_ROLES, savedRoleSchema } from "../shared/agent-settings";
 import { ONBOARDING_ACTIONS, ONBOARDING_STEPS } from "../shared/onboarding";
@@ -36,6 +36,8 @@ export type RpcTool = {
   rpc: string;
   kind: "read" | "write" | "planned";
   input: z.ZodType;
+  /** The RPC these arguments go to, where it isn't always `rpc`. */
+  rpcFor?: (args: Record<string, any>) => string;
   /** The RPC input for these arguments (default: the arguments). */
   toRpc?: (args: Record<string, any>) => unknown;
   /** A read RPC whose answer the dry run shows as `before`. */
@@ -125,6 +127,8 @@ export const RPC_TOOLS: readonly RpcTool[] = [
     guard: (a, caller) => a.agentIds?.includes(caller) ? "inbox_act is for other agents' rows, not your own." : null },
   // Questions: the developer's answer to another agent's question
   { name: "answer_question", rpc: "follow.answer-question", kind: "planned",
+    // An outside run's ask has its own RPC, whose input names the ask the dry run saw (AgentActions.seeing).
+    rpcFor: a => isOutsideId(String(a.questionId ?? "")) ? "follow.answer-outside" : "follow.answer-question",
     input: z.strictObject({ workspaceId: id.optional(), questionId: z.string().regex(QUESTION_REF).optional(), choice: z.string().trim().min(1).max(200).optional(), words: z.string().trim().max(2000).optional(), images: imagePaths, ...confirm }),
     toRpc: a => ({ workspaceId: a.workspaceId, questionId: a.questionId, choice: a.choice, words: a.words, action: "send", ...(a.images ? { images: a.images } : {}) }) },
   // dismissing-anything-in-needs-you-sends-the-agent-nothing: the small x on every Needs-you item and brief.
@@ -287,6 +291,7 @@ export const PARITY: Record<string, { tools: readonly string[]; note?: string } 
   "follow.inbox-act": { tools: ["sign_off", "snooze", "set_finish_flags", "inbox_act"] },
   "follow.brief-action": { tools: ["brief_action"] },
   "follow.dismiss": { tools: ["dismiss_item", "dismiss_question"], note: "The small x on every Needs-you item and brief. The server refuses an agent's own brief, question or workspace; undo: true is the toast's Undo. dismiss_question (follow.dismiss-question, which the client no longer calls) stays as the question-only alias of dismiss_item with key question:Qn." },
+  "follow.answer-outside": { tools: ["answer_question"], note: "An outside run's ask (\"Progress Q1\"). The tool sends, naming the ask and any recorded answer its dry run saw, so a confirmed plan never answers a later ask under the same id." },
   "follow.answer-question": { tools: ["answer_question"], note: "The tool sends (action send). Copy and Put in chat (action copy, chat) only move the developer's own words into their clipboard or their composer for them to send; an agent answers by sending, so it has no Put in chat." },
   "follow.workspace-about": { tools: ["workspace_about"] },
   "follow.rename-status": { tools: ["ai_rename"], note: "The dry run shows the name now and the suggestion." },

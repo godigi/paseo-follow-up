@@ -55,7 +55,9 @@ const MOOT = [/^This brief was (replaced by a newer one|already answered or sign
   /^\S+ is already (gone from Needs you|dismissed)\./, /^This agent's ask is already gone from Needs you\./,
   // A shown card's Remove (follow.card-act): its agent or another surface removed it first.
   /^That card is already gone\./,
-  / changed since you saw it, so nothing was removed\.$/];
+  / changed since you saw it, so nothing was removed\.$/,
+  // An answer to an outside ask or record that isn't there any more (follow.answer-outside).
+  / changed since you saw it, so Follow-up didn't record or send this answer\.$/];
 
 /**
  * a-stale-remove-or-retry-is-declined: a Remove or Retry named an occurrence that is no longer there (the ask was made
@@ -64,6 +66,18 @@ const MOOT = [/^This brief was (replaced by a newer one|already answered or sign
 export const staleRemoval = (name: string) => `${name} changed since you saw it, so nothing was removed.`;
 export const staleRetry = (name: string) => `${name} changed since you saw it, so nothing was sent.`;
 export const isStaleRemoval = (error: unknown) => / changed since you saw it, so nothing was removed\.$/.test(errorText(error));
+/**
+ * an-outside-answer-names-the-ask-it-saw: the ask or the record the screen showed is no longer the one there (the ask
+ * was made again, the delivery changed), so nothing was recorded or sent and the newer one stays on screen.
+ */
+export const staleAnswer = (id: string) => `${id} changed since you saw it, so Follow-up didn't record or send this answer.`;
+export const isStaleAnswer = (error: unknown) => / changed since you saw it, so Follow-up didn't record or send this answer\.$/.test(errorText(error));
+/**
+ * A request in the shape an earlier Follow-up's screen sends, which doesn't say which ask or occurrence it showed, so
+ * the worker records, sends and removes nothing. Copy or Put in chat may already have acted on that screen.
+ */
+export const oldScreenAnswer = (id: string) => `This screen is from an earlier Follow-up, so it didn't record or send your ${id} answer. Reload it to answer.`;
+export const oldScreenRemoval = (name: string) => `This screen is from an earlier Follow-up, so ${name} wasn't removed. Reload it to remove it.`;
 
 /**
  * A refusal that means the action is moot, not failed: what it acts on was already answered, replaced or withdrawn
@@ -85,6 +99,7 @@ export function mootKind(error: unknown): "answered" | "withdrawn" | "replaced" 
 
 /** The note a surface shows when an answer turned out moot: what happened, and that nothing was sent. */
 export function mootNote(error: unknown, typed = false): string {
+  if (isStaleAnswer(error)) return errorText(error);
   const kept = typed ? "Your answer wasn't sent." : "Your pick wasn't sent.";
   switch (mootKind(error)) {
     case "withdrawn": return `The agent withdrew this question. ${kept}`;
