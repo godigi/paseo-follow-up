@@ -223,7 +223,7 @@ test("only a person can move it: the whole task, a part, a reviewer, and the hel
 
 test("automatic pauses read plainly, a hold of your own is untouched, and lifting still works", () => {
   assert.deepEqual(shown(CHORES.pausedFailed(), "hold"), { title: "Follow-up is paused", detail: "Paused: an agent stopped with an error. Check its chat before resuming." });
-  assert.deepEqual(shown(CHORES.pausedStopped(), "hold"), { title: "Follow-up is paused", detail: "Paused: you stopped an agent. Resume when ready." });
+  assert.deepEqual(shown(CHORES.pausedStopped(), "hold"), { title: "Follow-up is paused", detail: "Paused: you stopped an agent. Resume when you're ready." });
   assert.equal(shown(CHORES.pausedOwn(), "hold").detail, "Waiting for the batch window to close");
   assert.equal(head(CHORES.pausedFailed())[2], "Paused: an agent stopped with an error. Check its chat before resuming.");
   for (const name of ["pausedFailed", "pausedStopped"] as const) assert.equal(holdSuperseded(CHORES[name](), { agentId: "main-agent", turnId: "t2" }), true, `${name} still lifts on a newer turn`);
