@@ -1,24 +1,26 @@
 // The question dialog and its answer form. The layout of options with a recommendation, the
 import { LinkWorkspaceProvider } from "./open-link";
 import { clearDraft, useDraft } from "./question-draft";
-import { questionDraftKey, seedDraft } from "../shared/question-draft";
+import { answerKeyId, questionDraftKey, seedDraft } from "../shared/question-draft";
 // "what the agent does meanwhile" line and Copy are adapted from Progress
 // (@stevecastaneda/paseo-progress, MIT, © 2026 Steve Castaneda); see THIRD_PARTY_NOTICES.md.
-import { allQuestions, answerTextOf } from "../shared/outside-run";
+import { allQuestions, answerTextOf, isOutsideId } from "../shared/outside-run";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { View } from "react-native";
 import { Pressable, Text, copyable } from "./text";
 import { useRpc } from "@getpaseo/plugin/client";
+import type { RpcInput } from "@getpaseo/plugin";
 import { Icon, Modal, ScrollView, copyText, useToast } from "@getpaseo/plugin/client/ui";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { activityRpc, answerQuestionRpc } from "../shared/contracts";
+import { activityRpc, answerOutsideRpc, answerQuestionRpc } from "../shared/contracts";
+import type { ImageUpload } from "../shared/images";
 import { ImageField, useImageAttachments } from "./image-attach";
 import type { Workspace } from "../shared/model";
 import type { ListQuestion, ListWorkspace } from "../shared/list";
 import { OTHER, OTHER_LABEL, closedLine, isDismissed, answerDraft, answerHeading, answerLabel, answerStatus, answerHasActions, resendTitle, isOpen, isOther, isDoneOnly, questionState, TASK_DONE, type Question } from "../shared/questions";
-import { ago, failedAnswerSeen, questionSeen } from "../shared/attention";
+import { ago, answerOccurrence, askOfDelivery, failedAnswerSeen, questionSeen } from "../shared/attention";
 import { RETRYING_DETAIL, deliveryStatus, receiptNote } from "../shared/queue";
-import { mootNote, sentence } from "../shared/errors";
+import { isStaleAnswer, mootNote, sentence } from "../shared/errors";
 import { type ActivityTone } from "../shared/activity";
 import { activityPage, type ActivityTab } from "../shared/history";
 import { PAGE, pageInfo } from "../shared/paged";
@@ -120,11 +122,36 @@ export type SendReady = { send: () => void; busy: boolean };
  * (the dialog, Needs you on Home and in the panel, the pill, phones): what its field means comes from answerDraft
  * (`one-answer-flow-for-every-question`), never from the surface.
  */
+/** The question a request is built from: the one a card draws, or the delivery a Needs-you row shows. */
+export type AnswerOn = Pick<ListQuestion, "id" | "askedAt" | "answer"> | { id: string; occurrence: string };
+type AnswerPayload = { choice?: string; words?: string; images?: ImageUpload[] };
+export type AnswerCall = { outside: false; input: RpcInput<typeof answerQuestionRpc> } | { outside: true; input: RpcInput<typeof answerOutsideRpc> };
+/**
+ * One answer request, as the screen shows the question at this moment: build it at the click, so a Retry replays it.
+ * An outside run's id comes round again, so its request goes to follow.answer-outside naming the ask and, on a recorded
+ * answer, the record on screen (an-outside-answer-names-the-ask-it-saw). A Retry of one of Follow-up's own failed
+ * deliveries names the attempt shown (a-stale-remove-or-retry-is-declined).
+ */
+export function answerCall(w: { id: string }, q: AnswerOn, action: "send" | "copy" | "chat" | "resend", { choice, words, images }: AnswerPayload): AnswerCall {
+  const row = "occurrence" in q ? q.occurrence : null;
+  const common = { workspaceId: w.id, questionId: q.id, action, words, ...(images ? { images } : {}) };
+  if (!isOutsideId(q.id)) return { outside: false, input: { ...common, choice: choice!, ...(action === "resend" ? { seen: row ?? failedAnswerSeen(q as Extract<AnswerOn, { askedAt: string }>) } : {}) } };
+  const card = row === null ? q as Extract<AnswerOn, { askedAt: string }> : null;
+  const delivery = row ?? (card!.answer ? answerOccurrence(card!) : undefined);
+  return { outside: true, input: { ...common, ...(choice ? { choice } : {}), ask: row ? askOfDelivery(row) : questionSeen(card!)!, ...(delivery ? { delivery } : {}) } };
+}
+/** The one way this client sends an answer: the RPC the call names. */
+export function useAnswerRpc() {
+  const own = useRpc(answerQuestionRpc); const outside = useRpc(answerOutsideRpc);
+  return (call: AnswerCall) => call.outside ? outside(call.input) : own(call.input);
+}
+
 /** The DOM id of a card's Not sent line, so a failure toast can tell whether the card already says it. */
 const notSentId = (workspaceId: string, questionId: string) => `fu-not-sent-${workspaceId}-${questionId}`;
 
 export function QuestionBody(props: Parameters<typeof QuestionBodyBody>[0]) {
-  return <LinkWorkspaceProvider workspaceId={props.workspace.id}><QuestionBodyBody {...props} /></LinkWorkspaceProvider>;
+  // Another ask under the same outside id is another card: nothing the form holds carries over (answerKeyId).
+  return <LinkWorkspaceProvider workspaceId={props.workspace.id}><QuestionBodyBody key={answerKeyId(props.question)} {...props} /></LinkWorkspaceProvider>;
 }
 function QuestionBodyBody({ workspace: w, question: q, theme, compact, now = Date.now(), dense = false, bodyMaxHeight, openAgent, onAnswered, onDetails, onClose, inline = false, onSendReady, dictate = false, moreContext = true, dismissAt = inline ? "host" : "top", afterAsk }: {
   /** What the host card says about the ask (the brief's context, what the agent does meanwhile), right under the ask: the ask reads first on every surface. */
@@ -155,24 +182,26 @@ function QuestionBodyBody({ workspace: w, question: q, theme, compact, now = Dat
 }) {
   const c = theme.colors; const t = text(c);
   const toast = useToast(); const cache = useQueryClient();
-  const answerRpc = useRpc(answerQuestionRpc);
+  const sendAnswer = useAnswerRpc();
+  // What this question's draft, answer in flight, unsent images and Not sent line are kept under.
+  const keyId = answerKeyId(q);
   const open = isOpen(q);
   // Paseo 0.16: the asking agent's composer, for Put in chat. Null on 0.15, or when the app doesn't know that agent.
   const asker = q.askedBy ?? w.mainAgentId ?? null;
   const composer = useChatComposer(open || q.answer?.delivery.state === "in-chat" ? asker : null);
   // Pasted images (every-agent-field-takes-images) ride the answer's message to the asking agent, on Send only.
   // A failed send keeps them under the answer's key (pending-answers), so the card's Retry sends them again.
-  const img = useImageAttachments({ target: asker ? { kind: "agent", agentId: asker } : { kind: "workspace", workspaceId: w.id }, keep: answerImagesKey(w.id, q.id), draft: questionDraftKey(w.id, q.id) });
+  const img = useImageAttachments({ target: asker ? { kind: "agent", agentId: asker } : { kind: "workspace", workspaceId: w.id }, keep: answerImagesKey(w.id, keyId), draft: questionDraftKey(w.id, keyId) });
   // An answer that didn't reach the server comes back filled in ("Not sent · Retry"), so nothing typed is lost: the pick,
   // the words (a lettered pick's words open as its note, answerDraft) and, through the kept key above, the images.
   // Answered or withdrawn elsewhere meanwhile, the stores settle the entry from the server's copy (settlePendingAnswers):
   // this card reads the overlaid question (answering-is-optimistic), so it can't tell an in-flight answer from a landed one.
-  const pending = usePendingAnswer(w.id, q.id);
+  const pending = usePendingAnswer(w.id, keyId);
   const unsent = open && pending?.error ? pending : undefined;
   // an-answer-in-progress-is-never-lost: the pick, the words and the open note live in the one draft store, keyed by the
   // question (client/question-draft.ts), so every surface showing this question shows the same draft and a remount, a
   // closed and reopened panel or a reload finds it. Nothing drafted: a failed send's payload, else the recorded answer.
-  const draftKey = questionDraftKey(w.id, q.id);
+  const draftKey = questionDraftKey(w.id, keyId);
   const [kept, setKept] = useDraft(draftKey);
   const seed = seedDraft(unsent ?? q.answer);
   const choice = open && kept ? kept.choice : seed.choice;
@@ -205,21 +234,19 @@ function QuestionBodyBody({ workspace: w, question: q, theme, compact, now = Dat
   const [rowWidth, setRowWidth] = useState(0);
   const done = () => quick("send", { choice: TASK_DONE.letter, words: choice === TASK_DONE.letter ? sentWords : undefined });
   const run = useMutation({
-    mutationFn: async (action: "send" | "copy" | "resend") => {
-      if (action === "copy") await copyText(answerTextOf(q, q.answer?.choice ?? answer!, q.answer?.words ?? sentWords) ?? "");
-      // A Retry of a failed delivery names the attempt this card shows (a-stale-remove-or-retry-is-declined).
-      return answerRpc({ workspaceId: w.id, questionId: q.id, choice: q.answer?.choice ?? answer!, words: q.answer?.words ?? sentWords, action, ...(action === "resend" ? { seen: failedAnswerSeen(q) } : {}) });
-    },
-    onSuccess: (result, action) => {
+    mutationFn: sendAnswer,
+    onSuccess: result => {
       const d = result.question.answer?.delivery;
-      if (action === "copy") toast.show(`Copied the ${q.id} answer. Paste it into the agent's chat.`, { variant: "success" });
-      else if (d?.state === "sent") toast.show(`Sent your ${q.id} answer to the agent`, { variant: "success" });
+      if (d?.state === "sent") toast.show(`Sent your ${q.id} answer to the agent`, { variant: "success" });
       else if (d?.state === "failed" || d?.state === "cancelled") toast.show(deliveryStatus({ state: d.state, reason: d.reason }).detail, { variant: "warning" });
       else toast.show(`Answer saved. Follow-up delivers it and retries on its own.`, { variant: "info" });
       refresh();
     },
-    onError: error => { toast.error(errorText(error)); refresh(); },
+    // The ask or record on this card is gone: nothing failed, the newer one is read and drawn.
+    onError: error => { if (isStaleAnswer(error)) notice(errorText(error), toast); else toast.error(errorText(error)); refresh(); },
   });
+  /** Send or Retry on a recorded answer, naming the record on screen. */
+  const onRecord = (action: "send" | "resend") => run.mutate(answerCall(w, q, action, { choice: q.answer?.choice ?? answer!, words: q.answer?.words ?? sentWords }));
   /**
    * Send (or Copy) from an open question closes the dialog or moves the pill on at once; the server call runs in
    * the background and its outcome is a toast. The answer is kept in pending-answers until the server has it.
@@ -242,20 +269,20 @@ function QuestionBodyBody({ workspace: w, question: q, theme, compact, now = Dat
     const chosen = pick?.choice ?? answer; const said = pick ? pick.words : sentWords;
     if (!chosen) return;
     const images = action === "send" ? img.uploads() : undefined;
-    const input = { workspaceId: w.id, questionId: q.id, choice: chosen, words: said, action, ...(images ? { images } : {}) };
+    const call = answerCall(w, q, action, { choice: chosen, words: said, images });
     if (action === "copy") void copyText(answerTextOf(q, chosen, said) ?? "").catch(() => undefined);
     // answering-is-optimistic: from this line the question reads as answered on every surface (the stores overlay the
     // entry, shared/optimistic-answers.ts), so it leaves Needs you and every count before the server replies. The entry
     // keeps exactly what was sent, so a failure brings the card back as it was and Retry sends it again.
-    setPendingAnswer(w.id, q.id, { choice: chosen, words: said, images, action });
+    setPendingAnswer(w.id, keyId, { choice: chosen, words: said, images, action });
     // From here the pending answer holds what was sent (Retry brings it back): the draft goes.
     clearDraft(draftKey);
-    markSentHere(w.id, q.id);
+    markSentHere(w.id, keyId);
     const agent = who(w, q.askedBy);
     void runAction({
       label: `Answer to ${q.id}`, toast,
       // The toast's Retry runs this again: the answer is in flight (hidden) again until the server replies.
-      run: () => { retryPendingAnswer(w.id, q.id); markSentHere(w.id, q.id); return answerRpc(input); },
+      run: () => { retryPendingAnswer(w.id, keyId); markSentHere(w.id, keyId); return sendAnswer(call); },
       success: result => {
         const d = result.question.answer?.delivery;
         if (action === "copy") return { message: `Copied the ${q.id} answer. Paste it into the agent's chat.` };
@@ -266,14 +293,14 @@ function QuestionBodyBody({ workspace: w, question: q, theme, compact, now = Dat
         return { message: `Sending to ${agent}` };
       },
       // Confirmed: kept overlaid until this client's copy shows the recorded answer, so the card never flickers back.
-      onSuccess: () => { confirmPendingAnswer(w.id, q.id); img.clear(); refresh(); },
-      onError: error => { failPendingAnswer(w.id, q.id, errorText(error)); refresh(); },
+      onSuccess: () => { confirmPendingAnswer(w.id, keyId); img.clear(); refresh(); },
+      onError: error => { failPendingAnswer(w.id, keyId, errorText(error)); refresh(); },
       // Answered or withdrawn elsewhere first: nothing to retry. Drop the unsent copy; the card shows the recorded answer.
-      reconcile: e => { clearPendingAnswer(w.id, q.id); refresh(); notice(mootNote(e, free || isOther(answer)), toast); },
+      reconcile: e => { clearPendingAnswer(w.id, keyId); refresh(); notice(mootNote(e, free || isOther(answer)), toast); },
       // Short, so a phone's toast shows it whole beside Retry and Open; the card says why.
       failure: `${q.id} not sent`, open: () => openQuestion(w.id, q.id),
       // The card that says it (Not sent · Retry) is on screen: no toast over it repeating the same thing.
-      shownBy: notSentId(w.id, q.id),
+      shownBy: notSentId(w.id, keyId),
     });
     onClose?.(); onAnswered?.();
   };
@@ -352,7 +379,7 @@ function QuestionBodyBody({ workspace: w, question: q, theme, compact, now = Dat
         <Text style={[t.meta, { flex: 1, color: deliveryColor }]}>{delivery.text}</Text>
       </View>}
     </View>}
-    {unsent && <View nativeID={notSentId(w.id, q.id)} accessibilityRole="alert" style={{ flexDirection: "row", gap: 6 }}>
+    {unsent && <View nativeID={notSentId(w.id, keyId)} accessibilityRole="alert" style={{ flexDirection: "row", gap: 6 }}>
       <View style={{ paddingTop: 2 }}><Icon name="CircleAlert" size={12} color={c.statusDanger} /></View>
       <Text style={[t.meta, { flex: 1, color: c.statusDanger }]}>Not sent · {unsent.error}</Text>
       <Pressable accessibilityRole="button" accessibilityLabel={`Retry sending your ${q.id} answer`} hitSlop={6} disabled={!answer} onPress={() => quick("send")}>
@@ -375,8 +402,8 @@ function QuestionBodyBody({ workspace: w, question: q, theme, compact, now = Dat
       {/* Paseo 0.16: Copy steps back to an icon beside Put in chat (both move the words without sending). 0.15 keeps the label. */}
       {open && !doneOnly && !composer && <Button theme={theme} compact={compact} icon="Copy" title="Copy" accessibilityLabel={`Copy your ${q.id} answer instead of sending it`} disabled={!answer || run.isPending} onPress={() => quick("copy")} />}
       {open && !doneOnly && composer && <IconButton theme={theme} compact={compact} icon="Copy" label="Copy answer" tooltip disabled={!answer || run.isPending} onPress={() => quick("copy")} />}
-      {(q.answer?.delivery.state === "copied" || q.answer?.delivery.state === "in-chat") && <Button shortcut theme={theme} compact={compact} kind="primary" icon="Send" title="Send to agent" accessibilityLabel={`Send your ${q.id} answer to the agent`} loading={run.isPending} onPress={() => run.mutate("send")} />}
-      {q.answer && resendTitle(q.answer.delivery) && <Button theme={theme} compact={compact} kind={q.answer.delivery.state === "failed" ? "primary" : undefined} icon="RotateCcw" title={resendTitle(q.answer.delivery)!} accessibilityLabel={q.answer.delivery.state === "failed" ? `Send the ${q.id} answer again` : `Try sending the ${q.id} answer now`} loading={run.isPending} onPress={() => run.mutate("resend")} />}
+      {(q.answer?.delivery.state === "copied" || q.answer?.delivery.state === "in-chat") && <Button shortcut theme={theme} compact={compact} kind="primary" icon="Send" title="Send to agent" accessibilityLabel={`Send your ${q.id} answer to the agent`} loading={run.isPending} onPress={() => onRecord("send")} />}
+      {q.answer && resendTitle(q.answer.delivery) && <Button theme={theme} compact={compact} kind={q.answer.delivery.state === "failed" ? "primary" : undefined} icon="RotateCcw" title={resendTitle(q.answer.delivery)!} accessibilityLabel={q.answer.delivery.state === "failed" ? `Send the ${q.id} answer again` : `Try sending the ${q.id} answer now`} loading={run.isPending} onPress={() => onRecord("resend")} />}
       {q.answer && (q.answer.delivery.state === "failed" || q.answer.delivery.state === "cancelled") && <Button theme={theme} compact={compact} kind="ghost" icon="Copy" title="Copy" accessibilityLabel={`Copy the ${q.id} answer`} onPress={() => { void copyText(answerTextOf(q, q.answer!.choice, q.answer!.words) ?? "").then(() => toast.show("Copied", { variant: "success" }), () => toast.error("Couldn't copy here")); }} />}
       {q.answer?.delivery.state === "in-chat" && composer && <Button theme={theme} compact={compact} kind="ghost" icon="MessageSquareText" title="Open chat" accessibilityLabel={`Open the chat your ${q.id} answer is in`} onPress={() => { onClose?.(); void composer.focus().catch(() => undefined); }} />}
       {(q.answer?.delivery.state === "failed" || q.answer?.delivery.state === "unconfirmed") && openAgent && <Button theme={theme} compact={compact} kind="ghost" icon="MessageSquare" title="Open agent" onPress={() => openAgent(q.askedBy ?? w.mainAgentId)} />}
@@ -391,7 +418,7 @@ function QuestionBodyBody({ workspace: w, question: q, theme, compact, now = Dat
   // In the pill popover the question scrolls and the answer field and actions stay put, so Send is never cut off.
   if (pinned) {
     const showInput = open && !!draft.field;
-    return <SubmitScope message compact={compact} enabled={submittable} onSubmit={() => doneOnly ? done() : open ? quick("send") : run.mutate("send")} style={{ gap: 10 }}>
+    return <SubmitScope message compact={compact} enabled={submittable} onSubmit={() => doneOnly ? done() : open ? quick("send") : onRecord("send")} style={{ gap: 10 }}>
       <View>
         <ScrollView style={{ maxHeight: bodyMaxHeight! - (showInput ? 62 : 0), flexGrow: 0 }} contentContainerStyle={{ paddingRight: 2 }} scrollEventThrottle={32}
           onLayout={e => { const view = e.nativeEvent.layout.height; setScroll(s => ({ ...s, view })); }}
@@ -409,7 +436,7 @@ function QuestionBodyBody({ workspace: w, question: q, theme, compact, now = Dat
       </View>
     </SubmitScope>;
   }
-  return <SubmitScope message compact={compact} enabled={submittable} onSubmit={() => doneOnly ? done() : open ? quick("send") : run.mutate("send")} style={{ gap: dense ? 10 : 14 }}>
+  return <SubmitScope message compact={compact} enabled={submittable} onSubmit={() => doneOnly ? done() : open ? quick("send") : onRecord("send")} style={{ gap: dense ? 10 : 14 }}>
     {body}
     {/* The field with its Send: kept on screen together while typing (a-focused-field-and-its-send-stay-in-view). */}
     <View {...PRIMARY_FORM} style={{ gap: dense ? 10 : 14 }}>

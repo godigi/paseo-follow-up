@@ -1,4 +1,4 @@
-import { allQuestions } from "../shared/outside-run";
+import { allQuestions, isOutsideId } from "../shared/outside-run";
 import { PagedRows } from "./paged-list";
 import { LinkWorkspaceProvider, openLinkQuietly } from "./open-link";
 import { sendButton } from "../shared/send-words";
@@ -8,14 +8,18 @@ import { Pressable, Text } from "./text";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useRpc } from "@getpaseo/plugin/client";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { answerQuestionRpc, checkPrActionRpc, controlRpc, queueActionRpc, sendRpc } from "../shared/contracts";
-import { agentName, laterNeeds, needsYou, seenOf, workspaceSnoozed, type NeedItem } from "../shared/attention";
+import { checkPrActionRpc, controlRpc, queueActionRpc, sendRpc } from "../shared/contracts";
+import type { How } from "../shared/catch-up";
+import { answerKeyId } from "../shared/question-draft";
+import { isStaleAnswer } from "../shared/errors";
+import { notice } from "./toast-store";
+import { agentName, answerOccurrence, askOfDelivery, laterNeeds, needsYou, seenOf, workspaceSnoozed, type NeedItem } from "../shared/attention";
 import { laterLabel } from "./inbox";
 import { rowNeeds, sameText } from "../shared/home";
 import type { ListWorkspace as Workspace } from "../shared/list";
 import { Button, Card, CardRow, Chip, PrLinkButton, errorText, text, type Theme } from "./kit";
 import type { Colors } from "./theme";
-import { QuestionBody, QuestionDismissX, meanwhile } from "./questions";
+import { QuestionBody, QuestionDismissX, answerCall, meanwhile, useAnswerRpc } from "./questions";
 import { needsYouBlock } from "../shared/needs-block";
 import { age } from "../shared/inbox";
 import { isDoneOnly, questionState } from "../shared/questions";
@@ -58,8 +62,11 @@ export type NeedActions = {
   openAgent?: (agentId: string) => void;
   openPr?: (prKey: string, intent: "merge" | "reviewers") => void;
   openQuestion?: (questionId: string) => void;
-  /** After a move. `occurrence`: the instance of the item it acted on (occurrenceOf), where the report comes later. */
-  after?: (occurrence?: string) => void;
+  /**
+   * After a move. `occurrence`: the instance of the item it acted on (occurrenceOf), where the report comes later.
+   * `how`: "store" when it is reported at the click, the move held in a store of what is on its way (shared/catch-up.ts).
+   */
+  after?: (occurrence?: string, how?: How) => void;
 };
 
 /** The developer's queue: one row per decision, each with its single action inline. `rows`: the block's rows (no questions); default every item. */
@@ -68,7 +75,7 @@ export function NeedsYouList({ workspace: w, theme, compact, actions, now = Date
   useReviewerSettings();
   const toast = useToast();
   const cache = useQueryClient();
-  const control = useRpc(controlRpc); const send = useRpc(sendRpc); const check = useRpc(checkPrActionRpc); const answer = useRpc(answerQuestionRpc); const queueAction = useRpc(queueActionRpc);
+  const control = useRpc(controlRpc); const send = useRpc(sendRpc); const check = useRpc(checkPrActionRpc); const answer = useAnswerRpc(); const queueAction = useRpc(queueActionRpc);
   const refresh = () => { void cache.invalidateQueries({ queryKey: workspaceKey(w.id) }); void cache.invalidateQueries({ queryKey: overviewKey }); };
   const fail = (error: Error) => { toast.error(errorText(error)); refresh(); };
   const resume = useMutation({ mutationFn: () => control({ workspaceId: w.id, clearHold: true }), onSuccess: () => { toast.show("Follow-up resumed", { variant: "success" }); refresh(); actions.after?.(); }, onError: fail });
@@ -86,26 +93,34 @@ export function NeedsYouList({ workspace: w, theme, compact, actions, now = Date
   // A waiting answer (copied or put in the agent's chat) is already decided: Send delivers the recorded pick and note
   // in one click, then reads like any other Send (sent, queued for the agent, or unconfirmed).
   // answering-is-optimistic: the row reads as sending (and leaves Needs you) the moment Send is pressed; a failure puts it back.
-  const sendAnswer = useMutation({ mutationFn: async ({ questionId }: AnswerMove) => {
-    const a = allQuestions(w).find(q => q.id === questionId)?.answer;
-    if (!a) throw new Error(`${questionId} has no recorded answer`);
-    setPendingAnswer(w.id, questionId, { choice: a.choice, words: a.words ?? undefined }); markSentHere(w.id, questionId);
-    try { const out = await answer({ workspaceId: w.id, questionId, choice: a.choice, words: a.words ?? undefined, action: "send" }); confirmPendingAnswer(w.id, questionId); return out; }
-    catch (e) { clearPendingAnswer(w.id, questionId); throw e; }
+  // an-outside-answer-names-the-ask-it-saw: an outside ask's request is built from the occurrence the row shows, never
+  // from a lookup by id, which may find a later ask or record by now.
+  const rowAnswer = ({ questionId, seen }: AnswerMove) => {
+    const outside = isOutsideId(questionId);
+    const q = allQuestions(w).find(q => q.id === questionId && (!outside || !!q.answer && answerOccurrence({ ...q, answer: q.answer }) === seen));
+    if (!outside && !q?.answer) throw new Error(`${questionId} has no recorded answer`);
+    const on = outside ? { id: questionId, occurrence: seen } : q!;
+    return { on, keyId: outside ? askOfDelivery(seen) : questionId, recorded: q?.answer ? { choice: q.answer.choice, words: q.answer.words ?? undefined } : null };
+  };
+  const answerFailed = (error: Error) => { if (!isStaleAnswer(error)) return fail(error); notice(errorText(error), toast); refresh(); };
+  const sendAnswer = useMutation({ mutationFn: async (move: AnswerMove) => {
+    const { on, keyId, recorded } = rowAnswer(move);
+    if (recorded) { setPendingAnswer(w.id, keyId, recorded); markSentHere(w.id, keyId); }
+    try { const out = await answer(answerCall(w, on, "send", recorded ?? {})); confirmPendingAnswer(w.id, keyId); return out; }
+    catch (e) { clearPendingAnswer(w.id, keyId); throw e; }
   }, onSuccess: (result, { questionId, seen }) => {
     const d = result.question.answer?.delivery;
     if (d?.state === "sent") toast.show(`Sent your ${questionId} answer to ${agentName(w)}`, { variant: "success" });
     else if (d?.state === "failed" || d?.state === "cancelled") toast.show(deliveryStatus({ state: d.state, reason: d.reason }).detail, { variant: "warning" });
     else toast.show(`Sending your ${questionId} answer to ${agentName(w)}`, { variant: "info" });
     refresh(); actions.after?.(seen);
-  }, onError: fail });
+  }, onError: answerFailed });
   // Retry on a failed answer: the developer checked the chat, so the queue resends it now (shared/queue.ts). It names
   // the attempt it showed, so a newer failure is never resent unseen (a-stale-remove-or-retry-is-declined).
-  const resendAnswer = useMutation({ mutationFn: ({ questionId, seen }: AnswerMove) => {
-    const a = allQuestions(w).find(q => q.id === questionId)?.answer;
-    if (!a) throw new Error(`${questionId} has no recorded answer`);
-    return answer({ workspaceId: w.id, questionId, choice: a.choice, words: a.words ?? undefined, action: "resend", seen });
-  }, onSuccess: (_result, { questionId, seen }) => { toast.show(`Sending your ${questionId} answer again`, { variant: "info" }); refresh(); actions.after?.(seen); }, onError: fail });
+  const resendAnswer = useMutation({ mutationFn: async (move: AnswerMove) => {
+    const { on, recorded } = rowAnswer(move);
+    return answer(answerCall(w, on, "resend", recorded ?? {}));
+  }, onSuccess: (_result, { questionId, seen }) => { toast.show(`Sending your ${questionId} answer again`, { variant: "info" }); refresh(); actions.after?.(seen); }, onError: answerFailed });
   // A forward or report that didn't go out (Workspace.undelivered): Retry or Cancel its queue item, the queue tools' path.
   const queueAct = useMutation({ mutationFn: (input: { itemId: string; action: "retry" | "cancel"; seen?: string }) => queueAction(input),
     onSuccess: (_r, input) => { toast.show(input.action === "retry" ? "Sending it again" : "Cancelled; it won't be sent", { variant: "info" }); refresh(); actions.after?.(input.seen); }, onError: fail });
@@ -195,7 +210,7 @@ export function NeedsYouList({ workspace: w, theme, compact, actions, now = Date
       const titleStyle = (base: object) => receipt ? [base, { color: c.foregroundMuted }] : base;
       // The small x, top right, on every kind (dismissing-anything-in-needs-you-sends-the-agent-nothing).
       const x = receipt ? null : <DismissX theme={theme} compact={compact} label={`Remove ${item.kind === "question" ? item.questionId : item.title}`}
-        onPress={() => { const seen = seenOf(item); dismiss({ workspaceId: w.id, key: item.key, ...(seen ? { seen } : {}) }, { onDismissed: () => actions.after?.() }); }} />;
+        onPress={() => { const seen = seenOf(item); dismiss({ workspaceId: w.id, key: item.key, ...(seen ? { seen } : {}) }, { onDismissed: () => actions.after?.(undefined, "store") }); }} />;
       // Phones: the action sits at the row's right edge so rows never grow a second line of controls. A send batch
       // (the primary, with its task list) and Retry's pair keep their buttons full width under the row.
       // A stack's scope line and a blocker need the row's full width, so those rows put their button under the text.
@@ -239,8 +254,8 @@ export function NeedsYouList({ workspace: w, theme, compact, actions, now = Date
 
 function QuestionState({ workspace: w, questionId, theme }: { workspace: Workspace; questionId: string; theme: Theme }) {
   const c = theme.colors;
-  const pending = usePendingAnswer(w.id, questionId);
   const q = allQuestions(w).find(x => x.id === questionId);
+  const pending = usePendingAnswer(w.id, q ? answerKeyId(q) : questionId);
   if (!q) return null;
   const state = meanwhile(w, q, pending);
   return <View style={{ flexDirection: "row", gap: 5 }}>
@@ -326,10 +341,10 @@ export const NARROW_ASK_PX = 400;
 
 function QuestionAsk({ workspace: w, questionId, context, theme, compact, now, open, onToggle, openAgent }: { workspace: Workspace; questionId: string; context: string | null; theme: Theme; compact: boolean; now: number; open: boolean; onToggle: () => void; openAgent?: (agentId: string) => void }) {
   const c = theme.colors; const t = text(c, compact);
-  const pending = usePendingAnswer(w.id, questionId);
+  const q = allQuestions(w).find(x => x.id === questionId);
+  const pending = usePendingAnswer(w.id, q ? answerKeyId(q) : questionId);
   const dismiss = useDismiss();
   const [width, setWidth] = useState(0);
-  const q = allQuestions(w).find(x => x.id === questionId);
   if (!q) return null;
   // The open card's body says a failed send itself (Not sent · Retry, by the answer): the line above it stays on what
   // the agent does, so the failure is said once (answering-is-optimistic renders).
