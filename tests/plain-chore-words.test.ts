@@ -12,7 +12,8 @@ import { drawn, plainAgentCardLine, plainDoneLine, plainFinishLine, plainSending
 import { briefPane, buildHome, drawnRow, rowFlagHeadline } from "../shared/home";
 import { dailyBrief } from "../shared/daily-brief";
 import { listEntry, provisionalWorkspace, type ListWorkspace } from "../shared/list";
-import { homeSearchDocs } from "../shared/search";
+import { homeSearchDocs, homeSearchResults, indexDocs } from "../shared/search";
+import { listEntries } from "../shared/list-entries";
 import { needLook, needsEntries, sectionSummary } from "../shared/view-r";
 import { activity } from "../shared/activity";
 import { messageSender, senderLabel } from "../shared/message-sender";
@@ -26,13 +27,14 @@ import { browserWorkspaceState } from "../server/pr-owner";
 import { dismissItem, undoDismissItem } from "../server/dismiss";
 import { DEVELOPER } from "../shared/actor";
 import { followUpEvents } from "../server/inbox";
-import { newEntry, reduce, type InboxRow } from "../shared/inbox";
+import { reduce, type Entry, type InboxRow } from "../shared/inbox";
 import { clock } from "./fixtures";
-import { ago, answered, base, batch, CHORES, finishTask, merged, QUOTE, refusal, type Chore } from "./support/chore-words";
+import { ago, answered, base, batch, CHORES, conflictTask, finishTask, merged, QUOTE, refusal, type Chore } from "./support/chore-words";
 
 type Base = {
   headlines: Record<string, [string, string | null, string] | null>; homeRows: Record<string, [string, string | null, string]>;
   events: [string, string, string][]; items: Record<string, [string, string, string][]>; digest: { hash: string; rows: Record<string, string> };
+  snoozedInbox: Entry;
 };
 const was = JSON.parse(await readFile(join(import.meta.dirname, "fixtures/chore-words-base.json"), "utf8")) as Base;
 const chores = Object.keys(CHORES) as Chore[];
@@ -98,13 +100,14 @@ test("identity: remove, the list copy, the first frame and Undo round-trip a pen
   }
 });
 
-test("identity: a primed inbox keeps its PR flags, flag sequence and Later across the upgrade", () => {
-  const w = CHORES.finishQueued();
-  const events = followUpEvents({ version: 1, workspaces: [w] }, true);
-  let entry = newEntry("main-agent");
-  for (const e of events) entry = reduce(entry, { ...e.event, quiet: false } as never, ago(10_000));
-  const again = followUpEvents({ version: 1, workspaces: [w] }, true).reduce((x, e) => reduce(x, { ...e.event, quiet: false } as never, ago(1000)), entry);
-  assert.deepEqual([again.notified, again.needs, again.snooze], [entry.notified, entry.needs, entry.snooze], "nothing new is flagged or counted");
+test("identity: an inbox entry flagged and put off before the upgrade keeps its sequence and its Later", () => {
+  // The entry is the base's own (fixture): flagged by its PR event, then put off until the next event.
+  const stored = was.snoozedInbox;
+  assert.deepEqual([stored.seq, stored.snooze?.until, stored.needs?.reasons.map(r => r.reason)], [2, "next-event", ["pr_merged"]], "the fixture is really snoozed");
+  const events = followUpEvents({ version: 1, workspaces: [CHORES.finishQueued()] }, true);
+  assert.ok(events.length, "the head still has the PR event to repeat");
+  const after = events.reduce((x, e) => reduce(x, { ...e.event, quiet: false } as never, ago(1000)), stored);
+  assert.deepEqual([after.seq, after.snooze, after.needs, after.notified], [stored.seq, stored.snooze, stored.needs, stored.notified], "nothing new is flagged, counted or woken");
 });
 
 // ---------- the exact words, per state ----------
@@ -347,6 +350,94 @@ test("Overseer: raw hashes and routing are the base's; the digest and inbox read
   assert.equal(page.some(r => "plain" in r), false);
 });
 
+// ---------- quoted, unproven and the developer's own words ----------
+
+const finishedRow = (): InboxRow => ({ agentId: "main-agent", workspaceId: "workspace", title: "Main", workspaceTitle: "Migration rollout", multiRoot: false, status: "idle", delegatedFrom: null, resumesAt: null,
+  lastActivityAt: ago(60_000), needs: { reasons: [{ reason: "finished", at: ago(60_000), detail: "Finished", dedupeKey: "finished" }], since: ago(60_000) }, snooze: null, signedOffAt: null, undoable: false, seq: 1, muteTurn: false, enable_finish_flags: true, brief: null });
+const settledCheck = (reason: string, patch: Partial<Workspace["batches"][number]> = {}) => base({ batches: [answered(finishTask, "completed", reason, patch)], doneCheckResult: { batchId: "completion-completed", reason } });
+
+test("a reason on a Home row keeps the PR number the row's chip also names", () => {
+  const said = "Do not deploy #1";
+  for (const [w, line] of [[settledCheck(said, { doneCheckOutcome: "acknowledged" }), `Not confirmed finished · The agent's words: ${said}`], [settledCheck(said), `Not confirmed finished · ${said}`]] as const) {
+    const row = buildHome({ rows: [finishedRow()], tracked: [w], paseo: [], now: clock }).byKey.get("agent:main-agent")!;
+    assert.match(row.pr!.label, /^#1\b/, "the row's chip names the PR");
+    assert.equal(drawnRow(row).line, line);
+    assert.equal(row.line, "Done not declared · Do not deploy", "the data's line is the base's");
+  }
+});
+
+test("a result reads Confirmed finished only where the record shows a declaration", () => {
+  const SAID = "The main agent declared Done.";
+  const details = (w: Workspace) => activity(w).filter(a => a.key.startsWith("done:") || a.key.startsWith("stopped:")).map(a => a.detail);
+  assert.deepEqual(details(base({ batches: [answered(conflictTask, "completed", SAID)] })), [SAID], "an ordinary repair's answer");
+  const legacy = settledCheck(SAID);
+  assert.equal(plainDoneLine(legacy), `Not confirmed finished · ${SAID}`, "an older record: as stored, nobody's quotation");
+  assert.equal(plainDoneLine({ ...legacy, batches: [] }), `Not confirmed finished · ${SAID}`, "a paged-out record");
+  assert.deepEqual(details(legacy), [SAID]);
+  const quoted = settledCheck(SAID, { doneCheckOutcome: "acknowledged" });
+  assert.equal(plainDoneLine(quoted), `Not confirmed finished · The agent's words: ${SAID}`);
+  assert.deepEqual(details(quoted), [SAID]);
+  assert.equal(shown(base({ prs: [merged()], batches: [batch(finishTask, "uncertain", { result: SAID })] }), "retry").detail, SAID, "a stuck check was never declared");
+  const OLD = "The main agent verified completion directly before this check was sent.";
+  assert.deepEqual(details(base({ batches: [answered(conflictTask, "completed", OLD)] })), [OLD]);
+  assert.equal(plainDoneLine(settledCheck(OLD)), `Not confirmed finished · ${OLD}`);
+  // The evidence: a check cancelled before it went out, because Done was declared.
+  const unsent = (result: string) => sendToast(batch(finishTask, "cancelled", { result, sentAt: null }));
+  assert.deepEqual(unsent(SAID), { text: "Confirmed finished.", variant: "error" });
+  assert.deepEqual(unsent(OLD), { text: "An agent confirmed it before this check was sent.", variant: "error" });
+  assert.deepEqual(sendToast(answered(conflictTask, "blocked", "Another batch is still open")), { text: "Another batch is still open", variant: "error" }, "an answer in a send's reply is the agent's");
+});
+
+test("a pause of the developer's own is drawn as written, wherever it is drawn or refused", () => {
+  const own = "For the manual, quote: Another batch is still open";
+  const w = base({ hold: own });
+  for (const [view, v] of views(w)) assert.equal(shown(v, "hold").detail, own, view);
+  assert.equal(drawnHead(workspaceHeadline(needsYou(w, clock))!).line, own);
+  assert.equal(drawnRow(buildHome({ rows: [], tracked: [w], paseo: [], now: clock }).byKey.get("ws:workspace")!).line, own);
+  const asked = settledCheck("x"); asked.hold = own;
+  assert.throws(() => controlWorkspace({ version: 1, workspaces: [asked] }, { workspaceId: asked.id, retryBatchId: "completion-completed" }, clock), (e: Error) => plainText(e.message) === own);
+  for (const quoting of [own, "The README says Resolve this batch with the main agent.", "Note: You stopped the main agent. Resume follow-up when ready."]) assert.equal(plainText(quoting), quoting);
+  // Follow-up's own composed lines still read plainly.
+  assert.equal(plainText("Delivery was interrupted. Check the assigned agent before retrying this batch."), "Delivery was interrupted. Check the assigned agent before retrying this message.");
+  assert.equal(shown(CHORES.pausedStopped(), "hold").detail, "Paused: you stopped an agent. Resume when you're ready.");
+  const older = base({ hold: "You stopped the main agent. Resume follow-up when ready." });
+  assert.equal(shown(older, "hold").detail, "Paused: you stopped an agent. Resume when you're ready.", "an older release's stop pause kept no record of the turn");
+});
+
+test("a message that didn't go out reads its reason plainly and keeps the rest", () => {
+  const message = (state: "queued" | "failed", reason: string) => base({ undelivered: [{ id: "m1", state, reason, agentTitle: "Docs", at: ago(60_000) }] as never });
+  assert.equal(shown(message("queued", "Main agent needs recovery"), "message").detail, "The agent needs recovery. Follow-up keeps retrying; Retry tries now, Cancel drops it.");
+  assert.equal(shown(message("failed", "Main agent needs recovery"), "message").detail, "The agent needs recovery Check the agent's chat, then Retry.");
+});
+
+test("Undo's toast rewords only a title Follow-up wrote", () => {
+  const w = base({ dismissed: [{ key: "decision:gone", print: "p", title: "Waiting for the main agent to declare Done", at: ago(1000), by: "developer" }] });
+  assert.equal(undoDismissItem(w, "decision:gone", DEVELOPER).name, '"Waiting for the main agent to declare Done"');
+  const mine = base({ dismissed: [{ key: "retry:gone", print: "p", title: "The Done check didn't go through", at: ago(1000), by: "developer" }] });
+  assert.equal(undoDismissItem(mine, "retry:gone", DEVELOPER).name, '"Not confirmed finished: the check didn\'t go through"');
+});
+
+test("a message still going out is never called sent or in the agent's hands", () => {
+  const sending = base({ batches: [batch(conflictTask, "sending")] });
+  assert.equal(plainViewLine(batchView(sending, clock)!), "Sending 1 repair to the agent");
+  assert.deepEqual(plainAgentCardLine(sending, clock), { title: "Sending to the agent", line: "Sending 1 repair to the agent" });
+  assert.equal(plainLive(sending, clock).text, "Sending 1 repair to the agent");
+  assert.equal(drawnRow(buildHome({ rows: [], tracked: [sending], paseo: [], now: clock }).byKey.get("ws:workspace")!).line, "Sending 1 repair to the agent");
+  assert.deepEqual(plainAgentCardLine(CHORES.finishSending(), clock), { title: "Sending to the agent", line: "Sending the check" });
+  assert.deepEqual(sendToast(sending.batches[0]), { text: "Sending to the agent", variant: "info" });
+  assert.deepEqual(sendToast(sending.batches[0], "Migration rollout"), { text: "Sending to Migration rollout", variant: "info" });
+});
+
+test("search highlights the words a chore row draws, without repeating them under a label", () => {
+  const w = CHORES.finishQueued();
+  const model = buildHome({ rows: [], tracked: [w], paseo: [], now: clock });
+  const results = homeSearchResults(indexDocs(homeSearchDocs({ model, paseo: [], tracked: [w] })), "can check and confirm", { now: clock });
+  const entries = listEntries({ model, closed: new Set(), openProjects: new Set(), pages: {}, results, touch: false } as never);
+  const hit = entries.flatMap(e => e.type === "result" ? [e.hit] : [])[0]!;
+  assert.ok(hit.lineRanges?.length, "highlighted in the row's own line");
+  assert.equal(hit.via, null, "no second excerpt of the same line");
+});
+
 // ---------- the sweep ----------
 
 const BANNED = /main agent|declares? done|\bbatch|delta review/i;
@@ -379,7 +470,7 @@ function drawnTexts(w: Workspace | ListWorkspace): [string, string][] {
 }
 
 test("sweep: across the chore states and their agent states, Follow-up's own words never use the old terms", () => {
-  const stored = ["The main agent declared Done.", "Delivery was interrupted. Check the assigned agent before retrying this batch.", "Resolve this batch with the main agent."];
+  const stored = ["Delivery was interrupted. Check the assigned agent before retrying this batch.", "Resolve this batch with the main agent."];
   const agents: Partial<Workspace>[] = [{}, { runtimeBusy: true, mainBusy: "turn" }, { backgroundBusy: true, mainBusy: "jobs" }, { mainBusy: "permission", runtimeReason: "Main agent is waiting for a permission or answer" },
     { mainBusy: "guard", runtimeReason: "Waiting for Session Guard to resume this workspace" }, { mainBusy: "compacting", runtimeBusy: true, runtimeReason: "Smart Session is compacting the main agent" },
     { runtimeReason: "Main agent needs recovery" }, { runtimeReason: "Main agent is unavailable or moved to another workspace" }, { sendWait: "stale" }, { enable_auto_sends: false }, { hold: "The main agent's turn failed. Check it before resuming follow-up.", interruption: { turnId: "t", at: ago(1), kind: "failed" } },

@@ -11,7 +11,10 @@ import { testQueryClient } from "./support/query-client";
 import { until } from "./support/until";
 import { needsYou } from "../shared/attention";
 import { clock } from "./fixtures";
-import { CHORES, QUOTE, type Chore } from "./support/chore-words";
+import { answered, base, CHORES, conflictTask, QUOTE, type Chore } from "./support/chore-words";
+import { listEntry } from "../shared/list";
+import { dismissItem } from "../server/dismiss";
+import { DEVELOPER } from "../shared/actor";
 import type { Workspace } from "../shared/model";
 const createElement = (type: unknown, props: unknown, ...kids: unknown[]) => ce(type as never, props as never, ...(kids as never[]));
 
@@ -19,8 +22,8 @@ register("./support/native/hooks.mjs", import.meta.url);
 type Node = { type: unknown; props: Record<string, any>; children: (Node | string)[] };
 type Rendered = { root: Node & { findAll(f: (n: Node) => boolean): Node[] }; unmount(): void };
 const { create, act } = await import("react-test-renderer" as string) as { create: (el: unknown) => Rendered; act: (f: () => Promise<void> | void) => Promise<void> };
-const { rpc, rpcCalls } = await import("./support/native/plugin-client.mjs" as string) as { rpcCalls: { name: string; input: Record<string, unknown> }[]; rpc: { reply: (name: string, input: unknown) => unknown } };
-const { toasts } = await import("./support/native/plugin-ui.mjs" as string) as { toasts: string[] };
+const { rpc, rpcCalls, paseoHost } = await import("./support/native/plugin-client.mjs" as string) as { rpcCalls: { name: string; input: Record<string, unknown> }[]; rpc: { reply: (name: string, input: unknown) => unknown }; paseoHost: { set(api: unknown): void } };
+const { toasts, toastCalls } = await import("./support/native/plugin-ui.mjs" as string) as { toasts: string[]; toastCalls: { text: string; variant?: string }[] };
 const colors = new Proxy({}, { get: () => "#888888" });
 const theme = new Proxy({ colors }, { get: (t, k) => (k in t ? t[k as keyof typeof t] : colors) }) as never;
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -44,6 +47,7 @@ function read(r: Rendered) {
   const text = r.root.findAll(n => n.type === "Text").map(textOf).filter(Boolean);
   const controls = r.root.findAll(n => typeof n.type === "string" && typeof n.props.onPress === "function" && !!n.props.accessibilityLabel);
   return { text, labels: controls.map(c => String(c.props.accessibilityLabel)), hints: controls.map(c => String(c.props.accessibilityHint ?? "")).filter(Boolean),
+    control: (label: string) => { const c = controls.find(c => c.props.accessibilityLabel === label); assert.ok(c, `a control named ${label}: ${controls.map(c => c.props.accessibilityLabel)}`); c.props.onPress(); },
     press: async (label: string) => { const c = controls.find(c => c.props.accessibilityLabel === label); assert.ok(c, `a control named ${label}: ${controls.map(c => c.props.accessibilityLabel)}`); const before = toasts.length; await act(async () => { c.props.onPress(); await until(() => toasts.length > before, `a toast after ${label}`); }); } };
 }
 const BANNED = /main agent|declares? done|\bbatch|delta review/i;
@@ -161,6 +165,78 @@ test("the chat's brief card points at the chore in the words on screen", async (
 
 test("the panel's When it's done line and the brief card's fallback", async () => {
   const panel = await readFile(join(import.meta.dirname, "../client/panel.tsx"), "utf8");
-  assert.match(panel, /"When it's done", "It's confirmed finished once every PR and task settles\."/);
+  assert.match(panel, /"When it's done", "Once every PR and task settles, an agent can check and confirm the workspace is finished\."/);
   assert.match(panel, /mainBrief\?\.ask \|\| "The agent asks"/);
+});
+
+test("the Messages card keeps a name the developer gave the agent", async () => {
+  const { MessagesCard } = await import("../client/messages");
+  const named = (title: string, w: Workspace) => ({ ...w, mainAgentTitle: title });
+  const draw = async (w: Workspace) => { const r = await render(createElement(MessagesCard, { workspace: w, theme, compact: false, now: clock })); const s = read(r); await act(() => r.unmount()); return s.text; };
+  const queued = await draw(named("Main agent is working on docs", CHORES.repairQueued()));
+  assert.ok(queued.some(t => t.startsWith("Next message to Main agent is working on docs · ")), JSON.stringify(queued));
+  const done = base({ batches: [answered(conflictTask, "completed", "Fixed.")] });
+  assert.ok((await draw(named("the main agent", done))).some(t => t.includes("Done · the main agent finished it")), "their name, even one that reads like Follow-up's");
+  assert.ok((await draw(done)).some(t => t.includes("Done · the agent finished it")), "no name: the plain fallback");
+});
+
+test("Ask again's toast says the new check's real state, in that state's tone", async () => {
+  const { useRowMenu } = await import("../client/row-actions");
+  const prior = rpc.reply;
+  const asked = (state: Workspace["batches"][number]["state"] | null) => {
+    const w = CHORES.finishAnswered(); const old = w.batches[0]!; const at = new Date(clock).toISOString();
+    old.movedOn = { at, why: "retried", reason: "Asked again." };
+    if (state) w.batches.push({ ...old, id: "again", state, createdAt: at, sentAt: state === "pending" ? null : at, settledAt: null, result: "", movedOn: undefined, doneCheckOutcome: undefined });
+    return w;
+  };
+  try {
+    for (const [state, text, variant] of [["pending", "Queued. It goes out when the agent is free.", "info"], ["sending", "Sending the check", "info"],
+      ["sent", "Check sent, waiting for confirmation", "success"], [null, "Send requested", "info"]] as const) {
+      rpc.reply = n => n === "follow.control" ? asked(state) : prior(n, {});
+      let menu!: ReturnType<typeof useRowMenu>;
+      const sources = { inbox: { rows: () => [], refresh() {} }, live: { get: () => asked(null), refresh() {} }, paseo: { get: () => undefined } } as never;
+      const Probe = () => { menu = useRowMenu({ sources, overseerOn: false, openFull: () => {}, openQuestion: () => {} }); return null; };
+      const r = await render(createElement(Probe, null));
+      toasts.length = 0; toastCalls.length = 0;
+      await act(async () => { await menu.pick({ key: "ws:workspace", agentId: "main-agent", workspaceId: "workspace", title: "Migration rollout" } as never, { key: "retry_batch:completion-completed", action: "retry_batch", label: "Ask again", icon: "RotateCcw", arg: "completion-completed" }); });
+      assert.deepEqual(toastCalls.map(c => [c.text, c.variant]), [[text, variant]], String(state));
+      await act(() => r.unmount());
+    }
+  } finally { rpc.reply = prior; }
+});
+
+test("Catch up's Open chat on a contributor's card opens the chat the row asks for", async () => {
+  const { CatchUp } = await import("../client/catch-up");
+  const { DEFAULT_HOME_VIEW } = await import("../shared/home-arrange");
+  const w = CHORES.finishBlockedSpent();
+  const helper = { agentId: "helper", workspaceId: w.id, title: "Helper", workspaceTitle: w.title, multiRoot: true, status: "idle", delegatedFrom: null, resumesAt: null, lastActivityAt: new Date(clock).toISOString(),
+    needs: { reasons: [{ reason: "error", at: new Date(clock).toISOString(), detail: "Stopped", dedupeKey: "error" }], since: new Date(clock).toISOString() }, snooze: null, signedOffAt: null, undoable: false, seq: 1, muteTurn: false, enable_finish_flags: true, brief: null };
+  const store = <T extends object>(values: T) => Object.assign(values, { subscribe: () => () => {}, version: () => 0, refresh() {} });
+  const list = [listEntry(w)]; const rows = [helper]; const none: never[] = []; const empty = {}; const usage = { resources: null };
+  const sources = { live: store({ all: () => list, get: (id: string) => list.find(x => x.id === id) }), inbox: store({ rows: () => rows }), paseo: store({ all: () => none, get: () => undefined }),
+    extras: store({ view: () => DEFAULT_HOME_VIEW, sort: () => "attention", sidebarSort: () => "attention", priorities: () => none, overseer: () => null, usage: () => usage, queue: () => ({ needs: none }), compass: () => empty, context: () => none, refreshContext: async () => {} }) };
+  const opened: unknown[] = [];
+  const navigation = { openAgent: (a: unknown) => opened.push(a), openWorkspace: (a: unknown) => opened.push(a) };
+  const prior = rpc.reply;
+  rpc.reply = n => n === "follow.get" ? { workspace: w, error: null } : prior(n, {});
+  paseoHost.set({ agents: { ref: () => ({ refresh: async () => {}, subscribe: () => () => {}, pendingPermissions: [] }) } });
+  try {
+    const r = await render(createElement(CatchUp, { theme, compact: false, deps: { sources, briefDeps: {}, openHome() {}, openPanel() {} }, navigation, onExit() {} }));
+    await act(async () => { await until(() => read(r).labels.includes("Open chat"), `the check's Open chat in ${JSON.stringify(read(r).labels)}`); });
+    await act(() => { read(r).control("Open chat"); });
+    assert.deepEqual(opened, [{ agentId: w.mainAgentId }], "the workspace's agent holds the check, not the contributor whose row it is");
+    await act(() => r.unmount());
+  } finally { rpc.reply = prior; paseoHost.set({}); }
+});
+
+test("the new view's reader says a send's blocker in the words on screen", async () => {
+  const { ViewR } = await import("../client/view-r");
+  // The queued repair behind an open message, its stuck row removed, so the reader opens on the send.
+  const w = CHORES.repairQueuedBehind();
+  dismissItem(w, "retry:review-blocked", DEVELOPER, clock);
+  const r = await render(createElement(ViewR, { workspace: w, theme, compact: false, now: clock, place: "tab", wide: true, width: 1440, header: null, rows: [], openAgent: () => {}, browserReady: false,
+    parts: { messages: null, permissions: null, permissionCount: 0, brief: null, editLinks: () => {} } }));
+  const s = read(r);
+  assert.ok(s.text.includes("Another message is still open"), JSON.stringify(s.text));
+  assert.deepEqual(own([...s.text, ...s.labels, ...s.hints]), []);
 });

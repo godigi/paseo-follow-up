@@ -1,5 +1,5 @@
 {
- "note": "Recorded on upstream d00e2ecc (re-recorded identical on 9cf2df3f) from tests/support/chore-words.ts: what a user of that version has stored (dismissals, Later, digest hashes) and what its data said.",
+ "note": "snoozedInbox: the finishQueued PR event flagged into an inbox entry and put off with Later, run on 9cf2df3f. Recorded on upstream d00e2ecc (re-recorded identical on 9cf2df3f) from tests/support/chore-words.ts: what a user of that version has stored (dismissals, Later, digest hashes) and what its data said.",
  "headlines": {
   "finishQueued": ["Ready to finish",null,"Ask the main agent to check and declare Done"],
   "finishSending": null,
@@ -109,5 +109,6 @@
  "digest": {
   "hash": "1at24wa",
   "rows": {"ws-capped":"f7xxoi","ws-finishBlocked":"1obb39d","ws-finishBlockedSpent":"18qugrb","ws-finishQueued":"12sznju","ws-finishRefused":"196b0qx","ws-finishUncertain":"1ewtkwx","ws-finishUncertainSpent":"1x86czl","ws-obligationPerson":"x93lca","ws-part":"r7ini4","ws-pausedFailed":"ou5g3f","ws-pausedOwn":"1l77osn","ws-pausedStopped":"cesdr3","ws-person":"kojpj6","ws-personReturned":"1m3x1e0","ws-personSilent":"1pz3ou8","ws-personTrimmed":"1aneynu","ws-repairBlocked":"5757hv","ws-repairBlockedSilent":"1gn7zml","ws-repairBlockedUnanswered":"1gugsjf","ws-repairQueuedBehind":"u99ic9","ws-repairRefused":"dtn28r","ws-repairUncertain":"1k8jv81","ws-reviewer":"1krx0lw","ws-reviewPart":"1ibv82q","ws-uncertainAction":"154188a","ws-finishSending":"1m84x52","ws-finishSent":"1yq3tmo","ws-repairQueued":"1x43kgt","ws-repairSent":"1gt3qpa","ws-gone":"9uy51b","ws-finishAnswered":"1xkea57","ws-finishSettledOld":"1v1yive","ws-finishSettledSilent":"bag923"}
- }
+ },
+ "snoozedInbox": {"agentId": "main-agent", "needs": {"reasons": [{"reason": "pr_merged", "at": "2026-01-01T09:59:50.000Z", "detail": "#1 merged", "dedupeKey": "pr_merged", "prKey": "example/app#1", "title": "Migration rollout"}], "since": "2026-01-01T09:59:50.000Z"}, "snooze": {"until": "next-event", "at": "2026-01-01T09:59:55.000Z"}, "signedOffAt": null, "lastTomMessageAt": null, "seq": 2, "undo": {"kind": "snooze", "seq": 2, "prev": {"reasons": [{"reason": "pr_merged", "at": "2026-01-01T09:59:50.000Z", "detail": "#1 merged", "dedupeKey": "pr_merged", "prKey": "example/app#1", "title": "Migration rollout"}], "since": "2026-01-01T09:59:50.000Z"}, "prevSnooze": null, "set": {"until": "next-event", "at": "2026-01-01T09:59:55.000Z"}, "expires": "2026-01-02T09:59:55.000Z"}, "muteTurn": false, "enable_finish_flags": true, "goneAt": null, "seenKeys": [], "lastEventAt": "2026-01-01T09:59:50.000Z", "brief": null, "notified": {"example/app#1": {"end": "MERGED"}}}
 }

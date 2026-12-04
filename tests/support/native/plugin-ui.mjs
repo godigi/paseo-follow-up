@@ -12,7 +12,9 @@ export const SettingsAction = box, SettingsCard = box, SettingsRow = box, Settin
 export const copyText = async () => {};
 /** Every toast a rendered component showed, in order (tests/plain-chore-words-render.test.ts). */
 export const toasts = [];
-const toast = message => { toasts.push(String(message)); };
+/** The same toasts with the tone each was shown in. */
+export const toastCalls = [];
+const toast = (message, options) => { toasts.push(String(message)); toastCalls.push({ text: String(message), variant: options?.variant }); };
 export const useToast = () => ({ show: toast, success: toast, error: toast, info: toast });
 export { Text };
 export const WorkspaceRowBadge = props => createElement(View, { testID: "row-badge", accessibilityLabel: props.accessibilityLabel }, createElement(Text, null, props.label ?? ""));
