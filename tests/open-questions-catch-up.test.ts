@@ -171,6 +171,8 @@ test("criterion 3: an answer card whose detail isn't read says loading or unavai
     try {
       await deck.settle();
       assert.match(deck.texts(), /Your Q3 answer: Failed/);
+      // The failed read reaches the screen on a timer of the query client's, which a loaded machine may run late.
+      await until(async () => { await deck.settle(); return says.test(deck.texts()); }, `the card to say ${says}`);
       assert.match(deck.texts(), says);
       assert.deepEqual(deck.names(/Sign off$/), []);
       assert.doesNotMatch(deck.texts(), /Nothing to decide/);
