@@ -1,5 +1,5 @@
 {
- "note": "Recorded on upstream d00e2ecc from tests/support/chore-words.ts: what a user of that version has stored (dismissals, Later, digest hashes) and what its data said.",
+ "note": "Recorded on upstream d00e2ecc (re-recorded identical on 9cf2df3f) from tests/support/chore-words.ts: what a user of that version has stored (dismissals, Later, digest hashes) and what its data said.",
  "headlines": {
   "finishQueued": ["Ready to finish",null,"Ask the main agent to check and declare Done"],
   "finishSending": null,

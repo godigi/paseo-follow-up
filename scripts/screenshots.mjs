@@ -7312,11 +7312,21 @@ async function choreCardShots({ shoot: shootAny, call, seeded, home }) {
     log(`${name}: ${[...new Set(seen)].join(" | ") || "nothing labelled"}`);
     await noOverflow(page, name);
   };
+  // The settled check asks nothing, so its row sits in Quiet, folded by default (and by project): open the folds first.
+  const rowOf = async (page, key) => {
+    if (key === "cc-settled") {
+      const fold = page.getByRole("button", { name: /^Quiet, \d+\. (Expand|Collapse)$/i }).filter({ visible: true }).first();
+      await fold.waitFor(); if (await fold.getAttribute("aria-expanded") !== "true") await fold.click(); await page.waitForTimeout(300);
+      const project = page.getByRole("button", { name: new RegExp(`^${spec(key).project}, \\d+\\. Expand$`) }).filter({ visible: true }).first();
+      if (await project.count()) { await project.click(); await page.waitForTimeout(300); }
+    }
+    const row = await homeRow(page, spec(key).title); await row.scrollIntoViewIfNeeded(); return row;
+  };
   await shoot("cc-home-1440", size, "light", async page => { await page.setViewportSize(size); await openHome(page); await (await homeRow(page, spec("cc-waiting").title)).waitFor(); await page.waitForTimeout(1500); await park(page, size); await report(page, "cc-home-1440"); });
   await shoot("cc-home-390", PHONE, "light", async page => { await openHome(page); await page.setViewportSize(PHONE); await (await homeRow(page, spec("cc-waiting").title)).waitFor(); await page.waitForTimeout(1500); await report(page, "cc-home-390"); });
   for (const key of ["cc-waiting", "cc-blocked", "cc-person", "cc-stuck", "cc-paused", "cc-settled"]) {
-    await shoot(`${key}-1440`, size, "light", async page => { await page.setViewportSize(size); await openHome(page); await (await homeRow(page, spec(key).title)).click(); await page.waitForTimeout(2500); await park(page, size); await report(page, `${key}-1440`); });
-    await shoot(`${key}-390`, PHONE, "light", async page => { await openHome(page); await page.setViewportSize(PHONE); await (await homeRow(page, spec(key).title)).click(); await page.waitForTimeout(2500); await report(page, `${key}-390`); });
+    await shoot(`${key}-1440`, size, "light", async page => { await page.setViewportSize(size); await openHome(page); await (await rowOf(page, key)).click(); await page.waitForTimeout(2500); await park(page, size); await report(page, `${key}-1440`); });
+    await shoot(`${key}-390`, PHONE, "light", async page => { await openHome(page); await page.setViewportSize(PHONE); await (await rowOf(page, key)).click(); await page.waitForTimeout(2500); await report(page, `${key}-390`); });
   }
   // The new workspace view: the waiting check's row in the index and its reader.
   const setView = on => actPlanned(call, ws("cc-waiting").agentId, "set_display", { values: { enable_new_workspace_view: on } });
