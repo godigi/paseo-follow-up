@@ -25,6 +25,9 @@ const colors = new Proxy({}, { get: () => "#888888" });
 const theme = new Proxy({ colors }, { get: (t, k) => (k in t ? t[k as keyof typeof t] : colors) }) as never;
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const clients: { clear(): void }[] = [];
+const mounted: Rendered[] = [];
+// A failed assertion leaves its tree mounted, with its timers: unmount whatever is left, so the file always ends.
+test.afterEach(async () => { for (const r of mounted.splice(0)) await act(() => { try { r.unmount(); } catch { /* already gone */ } }); });
 test.after(() => { for (const c of clients) c.clear(); });
 
 async function render(element: unknown): Promise<Rendered> {
@@ -32,6 +35,7 @@ async function render(element: unknown): Promise<Rendered> {
   let r!: Rendered;
   const orig = console.error; console.error = () => {};
   try { await act(() => { r = create(createElement(QueryClientProvider, { client }, element)); }); } finally { console.error = orig; }
+  mounted.push(r);
   return r;
 }
 const textOf = (n: Node | string): string => typeof n === "string" ? n : n.children.map(textOf).join("");
@@ -136,6 +140,23 @@ test("More context on a chore card asks the workspace's agent", async () => {
     assert.deepEqual(own([...s.text, ...s.labels, ...s.hints]), []);
     await act(() => r.unmount());
   }
+});
+
+test("the chat's brief card points at the chore in the words on screen", async () => {
+  const { BriefCard } = await import("../client/brief");
+  const { briefSchema } = await import("../shared/brief");
+  const w = CHORES.finishQueued();
+  const b = briefSchema.parse({ id: "brief:a1", source: "none", kind: "unknown", ask: "No ask stated", at: new Date(clock).toISOString(), workspaceId: w.id, questionIds: [], decisions: [], moves: [] });
+  const prior = rpc.reply;
+  rpc.reply = n => n === "follow.inbox-brief" ? { brief: b } : prior(n, {});
+  try {
+    const deps = { signOff() {}, openNext() {}, openAgent() {}, openPanel() {}, workspace: () => w, row: () => ({ needs: null }) };
+    const r = await render(createElement(BriefCard, { item: { data: b }, theme, layout: { compact: false }, agentId: "main-agent", deps }));
+    const s = read(r);
+    assert.ok(s.text.some(t => t.includes("Needs you: Not yet confirmed finished")), JSON.stringify(s.text));
+    assert.deepEqual(own([...s.text, ...s.labels, ...s.hints]), []);
+    await act(() => r.unmount());
+  } finally { rpc.reply = prior; }
 });
 
 test("the panel's When it's done line and the brief card's fallback", async () => {

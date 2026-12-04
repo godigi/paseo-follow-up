@@ -22,6 +22,7 @@ import { digestFile, pageRows, scoreCandidates, workstreams } from "../shared/ov
 import { sendingOf } from "../shared/sending";
 import { summary, type Workspace } from "../shared/model";
 import { controlWorkspace } from "../server/agent-actions";
+import { browserWorkspaceState } from "../server/pr-owner";
 import { dismissItem, undoDismissItem } from "../server/dismiss";
 import { DEVELOPER } from "../shared/actor";
 import { followUpEvents } from "../server/inbox";
@@ -299,6 +300,13 @@ test("row menu, activity, view headers, briefs and the chat label", () => {
   assert.ok(docs.fields.some(f => f.text === "An agent can check and confirm it"), "search reads what the row shows");
 
   assert.equal(senderLabel(messageSender("Follow-up batch b-7\n- Fix CI on acme/app#12")), "Follow-up message");
+});
+
+test("the GitHub page's line reads the row's drawn words", () => {
+  const idle = { status: "idle", pendingPermissions: [] };
+  assert.equal(browserWorkspaceState(CHORES.finishQueued(), idle, clock).state, "Needs you · Not yet confirmed finished");
+  assert.equal(browserWorkspaceState(CHORES.person(), idle, clock).state, "Needs you · Blocked");
+  assert.equal(browserWorkspaceState(CHORES.gone(), idle, clock).state.includes("main agent"), false);
 });
 
 test("visual duplicate suppression compares the drawn words on both sides", () => {
