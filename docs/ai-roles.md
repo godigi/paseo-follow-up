@@ -203,6 +203,9 @@ One long-lived agent the developer talks to about all workspaces. It routes asks
 - **Not started** (`notStartedFrom`): issues that are Urgent, or were raised to High or Urgent since the last workday,
   with no workstream naming their key. Read from the queue, never asked of the model.
 - **Output:** `priorities.json` (`server/priorities.ts`, `shared/priorities.ts`) and `ranker.json`.
+- **Old reminders are dropped on read.** Rankings stored before a pending Done check left Needs you can carry
+  Follow-up's own "Ready to finish" reminder. `freshPriorities` removes those phrases, whole or visibly cut off
+  (`withoutFinishReminder`), and keeps the rest of a mixed reason.
 - **One row shows the reason.** A priority is stored per workspace, and its score orders every row of that
   workspace. A workspace can have several Home rows, one per flagged root agent, and the reason was written about
   the row the ranker read. That row is `row` on the stored priority, and only that row shows the reason. A priority

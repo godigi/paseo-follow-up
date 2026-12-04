@@ -103,7 +103,7 @@ import { batchArchive, pruneUnsent } from "./server/batch-archive";
 import { statusCheck } from "./server/status-check";
 import { NO_USAGE, usageKey } from "./shared/usage";
 import { isLoaded, activeWindowMs, DEFAULT_ACTIVE_WINDOW_DAYS } from "./server/agent-load";
-import { CANCELLED_ON_REQUEST, DEFAULT_MAX_AUTO_SENDS } from "./shared/send-decision";
+import { DEFAULT_MAX_AUTO_SENDS } from "./shared/send-decision";
 import { ACTIVE_SCOPE_MIGRATION, PRUNE_MIGRATION, turnAutoSendOn, autoSendsByDefault, FOLLOW_EVERY_MIGRATION, followsByDefault, followsEvery, migrateFollowEvery, optedOut } from "./shared/settings";
 import { Overseer, OVERSEER_TOOLS, type OverseerPaseo, type OverseerTool, providerModel } from "./server/overseer";
 import { OVERSEER_LABEL, isOverseerAgent } from "./shared/overseer";
@@ -2236,7 +2236,7 @@ export default function contribute(server: PluginServerContext) {
   // Retry or Cancel one item: the card's buttons, Needs you's message row and follow_queue_action run this.
   handle(rpc.queueActionRpc, async ({ itemId, action }) => {
     await requireReady();
-    const item = action === "retry" ? await queue.retry(itemId) : await queue.cancel(itemId, CANCELLED_ON_REQUEST);
+    const item = action === "retry" ? await queue.retry(itemId) : await queue.cancel(itemId, "Cancelled; it won't be sent.");
     return { item: queueView(item) };
   });
   handle(rpc.inboxBriefRpc, async ({ agentId }) => { await requireReady(); return { brief: await inbox.brief(agentId) }; });

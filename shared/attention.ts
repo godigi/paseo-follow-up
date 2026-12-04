@@ -536,7 +536,7 @@ export function liveLine(w: Workspace, now = Date.now()): { icon: LiveIcon; text
   if (view?.phase === "sent" && view.kind !== "recovery") return { icon: "sent", text: view.line, since: view.batch.activityAt ?? view.batch.sentAt };
   if (w.runtimeReason) return { icon: "waiting", text: w.runtimeReason, since: null };
   // Queued work, in the same words as the agent card and Home (shared/status.ts). Repairs you send by hand live in Needs you.
-  if (view?.phase === "queued" && (view.kind === "finish" || w.enable_auto_sends)) return { icon: "waiting", text: view.line, since: view.batch.createdAt };
+  if (view?.phase === "queued" && w.enable_auto_sends) return { icon: "waiting", text: view.line, since: view.batch.createdAt };
   // Say who: the main agent only when it is its own turn (Q96 = A), never for a subagent at work beside an idle main.
   if (w.runtimeBusy) return { icon: "spinner", text: mainWait(w) === "turn" ? "Main agent is working" : "Agents in this workspace are working", since: null };
   // A working task spins only while its recorded agent is running (invariant `a-task-only-says-working-when-its-agent-is`).

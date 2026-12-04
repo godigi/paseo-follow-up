@@ -13,6 +13,7 @@ import { batchView } from "../shared/status";
 import { violations } from "../shared/status-invariants";
 import { repairRows } from "../shared/task-rows";
 import { clock, workspace, pr, snapshot } from "./fixtures";
+import { completionCheck } from "../shared/model";
 
 // 2026-11-18 (2.2.0): a repair batch the agent acknowledged blocked ("nothing for an agent to fix; the reviewer must
 // re-review or dismiss their stale review") stayed in Needs you as "The tasks didn't finish" with Open main agent,
@@ -49,8 +50,7 @@ async function blockedBy(f: Awaited<ReturnType<typeof fixture>>, result = STALE,
   f.advance(1_000);
   return sent.id;
 }
-/** Needs you without the Done check, which rightly appears once every PR has merged. */
-const kinds = (w: Workspace, now: number) => needsYou(w, now).filter(i => !(i.kind === "send" && i.finish)).map(i => i.kind);
+const kinds = (w: Workspace, now: number) => needsYou(w, now).map(i => i.kind);
 
 test("a blocked review batch leaves Needs you once its PR merges (no hand edit)", async t => {
   const f = await fixture(t, reviewed());
@@ -66,7 +66,8 @@ test("a blocked review batch leaves Needs you once its PR merges (no hand edit)"
   assert.equal(b.movedOn?.why, "gone");
   assert.match(b.movedOn!.reason, /#1 merged/);
   assert.deepEqual(kinds(w, f.now()), [], "nothing it asked for still applies");
-  assert.equal(batchView(w, f.now())?.kind, "finish", "what's left is the Done check, not a stuck repair");
+  assert.ok(w.batches.some(b => b.state === "pending" && completionCheck(b)), "what's left is the pending Done check, not a stuck repair");
+  assert.equal(batchView(w, f.now()), null);
   assert.deepEqual(violations(w, f.now()), []);
 });
 

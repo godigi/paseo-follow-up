@@ -213,8 +213,8 @@ is stored per repair: a row comes from the message it rides (the pending or sent
 back (`heldTasks`), or a settled message (Done). The batch is the internal delivery record and never shows.
 
 - **One rule for every task in a message.** Repairs and Auto tasks (obligations with Auto and a due trigger) ride the
-  same message and get the same states: Queued, Sent, Needs you (capped), Done. The Done check isn't a task: it stays
-  "Ready to finish" in Needs you.
+  same message and get the same states: Queued, Sent, Needs you (capped), Done. The Done check isn't a task, and a
+  pending one is on no list at all (see below).
 - **Say it once.** The strip at the top of the Messages to the agent card ("Next message to Billing fix · 4 tasks · sends at 14:32 · waits a
   minute so new changes join the same message", with Preview and Send now) carries when and why, from `sendDecision`.
   A row in the message says only Queued or Sent (invariant `message-rows-say-it-once`). Send now shows only where the
@@ -265,17 +265,31 @@ all read it (`agentCard` stays as a pure helper for the invariants; the panel no
 - "Main agent is on it" only while a batch is really sent; a queued one reads "Queued for the main agent".
 - Home's "Sending" (it replaced "Follow-up is fixing") only for a message in flight or queued to go out without the
   developer; one that waits on the developer is in Needs you only (`sending-never-waits-on-you`).
-- The Done check never auto-sends, so it waits on you: Needs you shows "Ready to finish · ask the main agent to
-  declare Done" with **Ask to finish**, whether Auto is on or off. Done settles any open Done check
-  (`settleDoneChecks`).
-- After a sent check settles without a declaration, the same completion condition stays delivered. The workspace row
-  says **Done not declared** with the agent's acknowledgment when recorded. **Ask to finish again** in the row menu sends a new
-  check in that one click (`controlAndSend`); it's refused while another message is queued or awaits acknowledgment. An older acknowledgment saved without a send timestamp has no reason or Ask again
-  action.
+- The Done check never auto-sends and is never asked of the developer
+  (`a-done-check-is-never-asked-of-the-developer`): a pending one makes no Needs-you item, pill, count or notification,
+  whether Auto is on or off. A workspace with nothing else is Quiet and reads **Not yet confirmed finished**; running
+  work, an open PR and a working or waiting task keep their own place. Flags, permissions, questions and other rows are
+  untouched. `send_repairs` can still send it. Done settles any open Done check (`settleDoneChecks`).
+- Three states stay distinct: **Not yet confirmed finished** (pending), **An agent is checking the work is finished**
+  (out), and **Not confirmed finished** (settled without a declaration), with the agent's acknowledgment when it
+  recorded one and nothing after silence. Nothing reads ready to archive without a declaration.
+- After a sent check settles without a declaration, the same completion condition stays delivered. **Ask to finish
+  again** in the row menu sends a new check in that one click. An older acknowledgment saved without a send timestamp
+  has no reason or Ask again action.
+- **Ask again** (that entry, a blocked or unconfirmed check's Retry, and `retry_batch`; `askToConfirm`,
+  `controlAndSend`) sends in one click. A newer pending check is sent instead of adding a copy, and a blocked or
+  unconfirmed check keeps the three-attempt limit. A refusal (`askBlocker`: not following, a hold, a gone chat,
+  another message queued or open) is raised before anything is written, so the card and its button stay.
+- A queued request is for the check only (`finish` on the queue item's ref): if repairs replace the check before it
+  goes out, it is dropped and the repairs follow the normal repair rules.
+- A request that merely waits (a busy agent, unread PRs, Paseo unreachable) stores nothing on the check. One refused
+  for good (a gone chat, "The workspace changed before it went out.") stores `refusal` on the batch (`refusedAsk`) and
+  shows "Not yet confirmed finished: the request didn't go out" with the reason and **Ask again**. A send nobody asked
+  for (a queued repair that cleared down to the check) and the developer's Cancel make no card.
 - A queued batch never claims it "sends when the agent is idle". Repairs Auto won't send because the agent is idle
   and unloaded wait on you: Needs you offers Send (`waits-on-you-means-needs-you`).
-- The Done check uses one wording everywhere (`FINISH_WORD`, `FINISH_ASK`, `FINISH_LINE`) and its own icon, never
-  a wrench or a green check. A stuck Done check reads "The Done check didn't go through", never "repairs"
+- The Done check uses one wording everywhere (`NOT_YET_CONFIRMED`, `CHECKING_FINISHED`, `NOT_CONFIRMED`) and its own
+  icon, never a wrench or a green check. A stuck Done check reads "The Done check didn't go through", never "repairs"
   (`stuckLine`).
 - A Done with an unconfirmed deploy says so in the header and live line, and both cards use `unconfirmedNote`.
 
@@ -539,7 +553,7 @@ text view of it. Each blocker has an owner:
   evidence.
 - **Revoking Done.** `revokesDone` takes a Done back only for new work or contrary evidence (a rollback), never for
   waiting or observation gaps.
-- **Hysteresis.** A queued Done check survives the agent's own turns, and completion checks never auto-send.
+- **Hysteresis.** A pending Done check survives the agent's own turns, and completion checks never auto-send.
 
 Done labels (or, on Paseo 0.17.1+, badges) the workspace but never archives it. Tests: `tests/done-loop.test.ts`.
 

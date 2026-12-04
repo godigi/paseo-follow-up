@@ -18,6 +18,7 @@ export const holdsQueue = (b: Pick<Batch, "state" | "movedOn">) => OPEN_BATCH_ST
 export const DONE_CHECK_NOT_ASKED = "The Done check waits for Ask to finish.";
 export const AUTO_SEND_OFF = "Auto-send was turned off.";
 export const CHANGED_BEFORE_SENT = "The workspace changed before it went out.";
+/** The reason follow.queue-action stores on Cancel (index.server.ts; tests/done-check-quiet.test.ts holds the two equal). */
 export const CANCELLED_ON_REQUEST = "Cancelled; it won't be sent.";
 /** The main agent's provider conversation is gone (Workspace.goneAgent), as the workspace's runtime reason says it. */
 export const MAIN_GONE_REASON = "The main agent's conversation no longer exists, so Follow-up stopped sending to it. Start a new agent in this workspace to continue.";

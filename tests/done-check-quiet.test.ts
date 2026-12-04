@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { controlAndSend } from "../server/agent-actions";
 import { ConversationGone } from "../server/delivery";
 import { Engine, repairItemId, type Gateway, type Runtime } from "../server/engine";
@@ -464,14 +465,19 @@ test("the workspace changed before the request went out: the card says so until 
   await f.refresh();
   const item = await refusedCard(f);
   assert.equal(item.detail, "The workspace changed before it went out.");
-  const print = dismissPrint(item, await f.get());
+  await f.change(w => { w.dismissed = [{ key: item.key, print: dismissPrint(item, w), title: item.title, at: new Date(clock).toISOString(), by: "developer" }]; });
+  assert.deepEqual(await f.needs(), [], "Remove hides it");
+  assert.deepEqual(violations(await f.get(), f.now()), []);
+  // The same request refused again is news.
+  const later = { ...await f.get(), batches: (await f.get()).batches.map(b => b.refusal ? { ...b, refusal: { ...b.refusal, at: new Date(clock + 60_000).toISOString() } } : b) };
+  assert.equal(needsYou(later, f.now()).length, 1);
   await f.again(id);
   assert.equal(f.sends.length, 1);
   assert.deepEqual((await f.needs()).filter(i => i.kind === "send"), []);
-  assert.notEqual(print, "");
 });
 
 test("cancelling a queued request is not a refusal", async t => {
+  assert.ok((await readFile(new URL("../index.server.ts", import.meta.url), "utf8")).includes(`queue.cancel(itemId, "${CANCELLED_ON_REQUEST}")`), "the queue's Cancel stores the reason that is excused");
   const f = await fixture(t);
   f.runtime.busy = true; f.runtime.mainBusy = "turn";
   const id = await f.ask();

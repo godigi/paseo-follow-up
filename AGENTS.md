@@ -2692,8 +2692,8 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    and maintainers can merge. Guarded by `tests/who-merges.test.ts`, `tests/pr-workflow.test.ts` and `INVARIANTS`
    ([docs/prs.md](docs/prs.md#who-merges)).
 209. **A settled Done check is not queued again** (`a-settled-done-check-is-not-queued-again`). A sent Done check
-   that settles without a declaration stays delivered for the same completion condition. Its row reads “Done not
-   declared” and includes any recorded acknowledgment. Ask to finish again in the row menu sends a new check in that one
+   that settles without a declaration stays delivered for the same completion condition. Its row reads “Not confirmed
+   finished” and includes any recorded acknowledgment. Ask to finish again in the row menu sends a new check in that one
    click (refused while another message is queued or awaits acknowledgment) and leaves earlier delivery evidence in place. An older acknowledgment with no send timestamp
    carries no reason or Ask again action. Only a main agent’s declaration can record Done. Guarded by
    `tests/done-check.test.ts` and
@@ -2867,6 +2867,18 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    "You replied · Answered" either. 2026-12-04, the side-panel prototype's small workspace: the first turn's "Nothing
    needed" card turned into "You replied · Answered 12:25 PM" when the next task was sent. Guarded by
    `tests/done-brief.test.ts` and the status invariant of the same id.
+252. **A Done check is never asked of the developer** (`a-done-check-is-never-asked-of-the-developer`). A pending Done
+   check makes no Needs-you item, pill, count or notification, and nothing sends it on its own: a workspace with nothing
+   else is Quiet and reads “Not yet confirmed finished”. Only that contribution is gone: a flag, brief, permission,
+   question or another row stays as it was. Ask again (a blocked, unconfirmed or settled check) sends in one click,
+   sends a newer pending check instead of a copy, and refuses (`askBlocker`) before anything is written. A queued
+   request is for the check only: if repairs replaced it, it is dropped. The one card a pending check can make is a
+   request someone made that was refused for good (`refusedAsk`: `batch.refusal`, which a check stores only then, never
+   while a request waits), with the reason in plain words and Ask again. A priority reason stored with the old reminder
+   loses it when read (`withoutFinishReminder`), and no agent's brief is cleared by code. No finish-check string says
+   “main agent”, “declare Done” or “batch”. 2026-12-04: finish checks nobody sent sat in Needs you as “Ready to
+   finish”, including for work already declared Done. Guarded by `tests/done-check-quiet.test.ts`,
+   `tests/done-check.test.ts` and `INVARIANTS` ([docs/workspaces.md](docs/workspaces.md)).
 
 ## Bugs
 

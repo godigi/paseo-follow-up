@@ -424,10 +424,11 @@ export const INVARIANTS: Invariant[] = [
     id: "a-done-check-is-never-asked-of-the-developer",
     why: "2026-12-04: a Done check nobody sent sat in Needs you as the developer's chore (\"Ready to finish\"), including for work already declared Done. A pending check asks nothing; only a request someone made that was refused for good shows a card, so a click never disappears silently.",
     check: (w, now) => {
+      if (!w.enable_tracking || w.archived) return null;
       const asked = needsYou(w, now).flatMap(i => i.kind === "send" ? [i.batchId] : []);
       for (const b of w.batches.filter(b => b.state === "pending" && completionCheck(b))) {
         const refused = !!refusedAsk(w, b);
-        if (refused && !asked.includes(b.id)) return "a refused request for the Done check is not in Needs you";
+        if (refused && !asked.includes(b.id) && !w.dismissed?.some(d => d.key === `send:${b.id}`)) return "a refused request for the Done check is not in Needs you";
         if (!refused && asked.includes(b.id)) return "a Done check nobody asked about is in Needs you";
       }
       return batchView(w, now)?.kind === "finish" && batchView(w, now)?.phase === "queued" ? "a pending Done check reads as queued work" : null;
