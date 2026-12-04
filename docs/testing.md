@@ -296,7 +296,8 @@ PLAYWRIGHT_CORE=<playwright-core dir> CHROMIUM=<chromium binary> ~/paseo-harness
   fails on horizontal overflow.
 - **Chore cards (`--only chore-cards`, review only).** Follow-up's chore cards in plain words (invariant 252): Home at
   1440 and 390, each card in Home's detail pane at both, and the new view's reader for a waiting Done check. Rows are
-  picked by workspace title, so the same set run on an older build records its words as "before". Paseo 0.16+.
+  picked by workspace title, so the same set run on an older build records its words as "before". Paseo 0.16+. The
+  shots that came with the change are in `docs/evidence/chore-card-words/` (`-before` on 2.7.0-beta.2, `-after`).
 - **Synthetic only.** `example/app`, made-up people (Dana, Ravi), Linear-style keys (`APP-142`, `WEB-17`). Never real
   repos, names, channels or anything from a real Paseo home. This is a public repo.
 - **Shots** (`follow-up-<shot>.png`, into `--out`, default `docs/screenshots/`): `setup`, `home`, `panel`,
