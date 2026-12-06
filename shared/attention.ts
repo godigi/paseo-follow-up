@@ -1,8 +1,9 @@
+import { plainDoneLine, plainNeed, plainText, plainViewLine, type ItemPlain } from "./plain-words";
 import { MERGE_QUEUED_STATUSES as QUEUED, checksState, mergeQueued } from "./pr-status";
 export { mergeQueued } from "./pr-status";
 import { sendItems } from "./send-words";
 import { githubOffLine } from "./github-setup";
-import { batchView, FINISH_LINE, perSnapshot, stuckLine, unconfirmedRefs } from "./status";
+import { batchView, FINISH_LINE, perSnapshot, stuckLine, unconfirmedRefs, type BatchView } from "./status";
 import { deliveryStatus } from "./queue";
 import { sentence } from "./errors";
 import { blockedOnDeveloper, completionCheck, liveWorkingTask, statusKnown, summary, type Task, type Status } from "./model";
@@ -198,7 +199,8 @@ type NeedItemBase =
  * Every Needs-you item that is about one PR carries `pr`: the row's one-click open of it, and what an agent hands the
  * developer (invariant a-row-that-names-a-pr-opens-it-in-one-click).
  */
-export type NeedItem = NeedItemBase & { pr?: PrLink };
+/** `plain`: what a chore item draws instead of its data (shared/plain-words.ts drawn); keys and prints read the data. */
+export type NeedItem = NeedItemBase & { pr?: PrLink; plain?: ItemPlain };
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 /** The main agent as the developer knows it: its Paseo title, else "the main agent". */
@@ -420,7 +422,7 @@ function computeAllNeeds(w: Workspace, now: number): NeedItem[] {
     if (holding(m.prKey) === "unreadable") continue;
     for (let k = parentOf.get(m.prKey) ?? null; k !== null && !covered.has(k); k = parentOf.get(k) ?? null) covered.add(k);
   }
-  return items.filter(i => i.kind !== "merge" || !covered.has(i.prKey));
+  return items.filter(i => i.kind !== "merge" || !covered.has(i.prKey)).map(i => { const plain = plainNeed(i, w); return plain ? { ...i, plain } : i; });
 }
 
 /** Why a downstack PR holds a merge, in a few words, in the rows' words ("checks failed"). */
@@ -508,15 +510,26 @@ export type LiveIcon = "spinner" | "sent" | "done" | "paused" | "waiting" | "ale
  * The panel header's live line. Say it once (Q49): while a message is queued, the Messages to the agent card below carries when
  * and why, so the header says only who and what. Home has no strip and keeps liveLine's full line.
  */
-export function headerLine(w: Workspace, now = Date.now()): { icon: LiveIcon; text: string; since: string | null } {
-  const live = liveLine(w, now);
+export function headerLine(w: Workspace, now = Date.now(), say: Say = RAW): { icon: LiveIcon; text: string; since: string | null } {
+  const live = liveLine(w, now, say);
   const view = batchView(w, now);
-  if (view?.phase !== "queued" || view.kind !== "repairs" || live.text !== view.line) return live;
-  const to = w.mainAgentTitle?.trim() || "the main agent";
+  if (view?.phase !== "queued" || view.kind !== "repairs" || live.text !== say.view(view)) return live;
+  const to = w.mainAgentTitle?.trim() || say.agent;
   return { icon: live.icon, text: `${sendItems(view.batch.tasks)} queued for ${to}`, since: null };
 }
 
-export function liveLine(w: Workspace, now = Date.now()): { icon: LiveIcon; text: string; since: string | null } {
+/**
+ * How the live line words what is Follow-up's own: as data (the Home rows it feeds are hashed for the Overseer), or
+ * plainly as drawn (plain-words-are-drawn-never-stored). Titles and sentences an agent wrote pass through either way.
+ */
+type Say = { text: (s: string) => string; view: (v: BatchView) => string; done: typeof plainDoneLine; agent: string };
+const RAW: Say = { text: s => s, view: v => v.line, done: () => null, agent: "the main agent" };
+const PLAIN: Say = { text: plainText, view: plainViewLine, done: plainDoneLine, agent: "the agent" };
+/** The live and header lines as drawn. */
+export const plainLive = (w: Workspace, now = Date.now()) => liveLine(w, now, PLAIN);
+export const plainHeaderLine = (w: Workspace, now = Date.now()) => headerLine(w, now, PLAIN);
+
+export function liveLine(w: Workspace, now = Date.now(), say: Say = RAW): { icon: LiveIcon; text: string; since: string | null } {
   const state = summary(w, now);
   if (state.status === "done") {
     const unconfirmed = w.completion?.unconfirmed ?? [];
@@ -524,14 +537,14 @@ export function liveLine(w: Workspace, now = Date.now()): { icon: LiveIcon; text
   }
   if (w.hold) return { icon: "paused", text: "Paused until you resume", since: w.interruption?.at ?? null };
   const stopped = (w.questions ?? []).filter(questionOpen).find(q => questionState(q) === "stopped");
-  if (stopped) return { icon: "paused", text: `Main agent stopped until you answer ${stopped.id}`, since: stopped.askedAt };
+  if (stopped) return { icon: "paused", text: say.text(`Main agent stopped until you answer ${stopped.id}`), since: stopped.askedAt };
   const view = batchView(w, now);
-  if (view?.phase === "sent" && view.kind !== "recovery") return { icon: "sent", text: view.line, since: view.batch.activityAt ?? view.batch.sentAt };
-  if (w.runtimeReason) return { icon: "waiting", text: w.runtimeReason, since: null };
+  if (view?.phase === "sent" && view.kind !== "recovery") return { icon: "sent", text: say.view(view), since: view.batch.activityAt ?? view.batch.sentAt };
+  if (w.runtimeReason) return { icon: "waiting", text: say.text(w.runtimeReason), since: null };
   // Queued work, in the same words as the agent card and Home (shared/status.ts). Repairs you send by hand live in Needs you.
-  if (view?.phase === "queued" && (view.kind === "finish" || w.enable_auto_sends)) return { icon: "waiting", text: view.line, since: view.batch.createdAt };
+  if (view?.phase === "queued" && (view.kind === "finish" || w.enable_auto_sends)) return { icon: "waiting", text: say.view(view), since: view.batch.createdAt };
   // Say who: the main agent only when it is its own turn (Q96 = A), never for a subagent at work beside an idle main.
-  if (w.runtimeBusy) return { icon: "spinner", text: mainWait(w) === "turn" ? "Main agent is working" : "Agents in this workspace are working", since: null };
+  if (w.runtimeBusy) return { icon: "spinner", text: say.text(mainWait(w) === "turn" ? "Main agent is working" : "Agents in this workspace are working"), since: null };
   // A working task spins only while its recorded agent is running (invariant `a-task-only-says-working-when-its-agent-is`).
   // Otherwise it says what the task row says: "<agent> idle", "<agent> closed", "Agent unavailable" or "In progress", with no spinner.
   const live = liveWorkingTask(w);
@@ -560,7 +573,7 @@ export function liveLine(w: Workspace, now = Date.now()): { icon: LiveIcon; text
   if (failing.length) return { icon: "failing", text: failing.length === 1 ? `Checks failed on #${failing[0]!.number}` : `Checks failed on ${failing.length} PRs`, since: null };
   if (w.prs.some(p => p.snapshot?.state === "OPEN" && checksState(p.snapshot) === "running")) return { icon: "waiting", text: "Checks are running", since: null };
   if (w.prs.some(p => p.snapshot?.state === "OPEN")) return { icon: "waiting", text: "Waiting on review and merges", since: null };
-  return { icon: "idle", text: "Waiting for the main agent to declare Done", since: null };
+  return { icon: "idle", text: say.done(w)?.line ?? say.text("Waiting for the main agent to declare Done"), since: null };
 }
 
 /**

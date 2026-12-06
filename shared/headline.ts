@@ -2,6 +2,7 @@ import { answeredThereText, isOutsideId, runOpen, runWork, type OutsideRun } fro
 import { sendButton } from "./send-words";
 import type { NeedItem } from "./attention";
 import { FINISH_ASK, FINISH_WORD } from "./status";
+import { type FinishWords, CAN_CHECK, drawn, NOT_CONFIRMED, NOT_YET, plainText } from "./plain-words";
 import { briefAsks, briefCardShown, reviewersBriefPr, type BriefKind } from "./brief";
 import { age, displayReason, reasonRank, type InboxRow, type Reason, type ReasonEntry } from "./inbox";
 
@@ -62,7 +63,11 @@ export type Headline = {
    * ("Reviewer"), never the generic "Blocked" (2026-11-29: "Blocked · Part of the review feedback").
    */
   word?: string;
+  /** The display can have different words while the flag's stored identity and routing keep the original text. */
+  plain?: Partial<Pick<Headline, "label" | "line" | "word" | "verbatim">>;
+  verbatim?: true;
 };
+export const drawnHead = <H extends Pick<Headline, "plain">>(h: H): H => h.plain ? { ...h, ...h.plain } : h;
 
 /** The word a row leads with: the headline's own word, else its key's. */
 export const rowWord = (h: Pick<Headline, "key" | "word">) => h.word ?? HEADLINE_WORD[h.key];
@@ -86,7 +91,7 @@ function headReason(needs: InboxRow["needs"]): ReasonEntry | null {
  * The flag's headline, for the pill, the row and the card. With an open brief, its kind replaces "finished"
  * (and agrees with permission, pause and error, which the brief mirrors).
  */
-export function flagHeadline(row: Pick<InboxRow, "needs" | "snooze" | "brief">, now: number, items: NeedItem[] = [], run?: OutsideRun | null): Headline | null {
+export function flagHeadline(row: Pick<InboxRow, "needs" | "snooze" | "brief">, now: number, items: NeedItem[] = [], run?: OutsideRun | null, plainDone?: FinishWords | null): Headline | null {
   if (!row.needs || row.snooze) return null;
   const top = headReason(row.needs);
   if (!top) return null;
@@ -143,7 +148,11 @@ export function flagHeadline(row: Pick<InboxRow, "needs" | "snooze" | "brief">, 
   const line = speaks ? (brief!.source === "none" ? "No ask stated" : brief!.ask)
     : brief && items.length ? items[0].title
     : flagFact(key, fact) || HEADLINE_WORD[key];
-  return { key, label: since ? `${HEADLINE_WORD[key]} ${since}` : HEADLINE_WORD[key], line, source: "flag" };
+  const finish = key === "finished" && !briefAsks(brief, row) && items.every(i => i.plain?.check) ? plainDone : null;
+  const shown = !speaks && brief && items.length ? drawn(items[0]!).title : null;
+  const plain = finish ? { ...finish, label: finish.verbatim ? NOT_CONFIRMED : finish.line, word: "" }
+    : shown && shown !== line ? { line: shown } : undefined;
+  return { key, label: since ? `${HEADLINE_WORD[key]} ${since}` : HEADLINE_WORD[key], line, source: "flag", ...(plain ? { plain } : {}) };
 }
 
 /**
@@ -209,6 +218,32 @@ function personLine(top: Extract<NeedItem, { kind: "person" }>): string {
 
 /** The workspace's top item, used only when the agent itself isn't flagged. */
 export function workspaceHeadline(items: NeedItem[]): Headline | null {
+  const h = itemHeadline(items);
+  if (!h) return null;
+  const words = plainHeadline(items[0]!, h);
+  const changed = Object.entries(words).filter(([k, v]) => v !== h[k as "label"]);
+  return changed.length ? { ...h, plain: Object.fromEntries(changed) } : h;
+}
+
+/** What the top item's headline draws, where it differs from the data (plain-words-are-drawn-never-stored). */
+function plainHeadline(top: NeedItem, h: Headline): NonNullable<Headline["plain"]> {
+  switch (top.kind) {
+    case "question": return top.state === "stopped" && /^The main agent stopped until you answer Q\d+$/.test(h.line) && h.line !== top.title && h.line !== top.detail ? { line: plainText(h.line) } : {};
+    case "hold": return { line: drawn(top).detail || h.line };
+    case "retry": return top.plain?.check ? { label: NOT_CONFIRMED, line: drawn(top).title } : {};
+    case "person": {
+      if (top.review) return {};
+      const what = PERSON_WHAT[top.taskKey.slice(0, top.taskKey.indexOf(":"))];
+      const number = /#(\d+)$/.exec(top.taskKey)?.[1];
+      const line = what && number ? `An agent says it can't ${top.part ? "do part of" : "fix"} ${what} #${number}` : drawn(top).title;
+      return { label: HEADLINE_WORD.blocked, word: HEADLINE_WORD.blocked, line };
+    }
+    case "send": return top.finish ? { label: NOT_YET, word: NOT_YET, line: CAN_CHECK } : {};
+    default: return {};
+  }
+}
+
+function itemHeadline(items: NeedItem[]): Headline | null {
   if (!items.length) return null;
   const questions = items.filter((i): i is Extract<NeedItem, { kind: "question" }> => i.kind === "question");
   const top = items[0];
@@ -294,6 +329,7 @@ export function pillState(input: {
   items: NeedItem[];
   /** The workspace's outside run, only when this agent is its main agent: a finish that asked through it or ended it. */
   run?: OutsideRun | null;
+  plainDone?: FinishWords | null;
   /** The store's last sign-off or Later ("later"); no kind is a sign-off. */
   recent: { agentIds: string[]; at: number; kind?: "sign_off" | "later" | "later_ws" } | null;
   /** This agent has a Done waiting on its Undo toast (client/done-windows.ts). */
@@ -305,7 +341,7 @@ export function pillState(input: {
   // Done waits on its toast, so the Action brief is still open on the daemon: the developer's move owns the pill for
   // as long as the toast does (the store clears it when the toast ends), not a fixed 6 s.
   if (row && input.done) return { mode: "undo", label: "Done" };
-  const flag = row ? flagHeadline(row, now, items, input.run) : null;
+  const flag = row ? flagHeadline(row, now, items, input.run, input.plainDone) : null;
   if (flag) return { mode: "flag", headline: flag, todo: items.length };
   if (row && recent && recent.agentIds.includes(row.agentId) && now - recent.at < UNDO_MS) return { mode: "undo", label: recent.kind === "later" ? "Later" : "Signed off" };
   const work = workspaceHeadline(items);

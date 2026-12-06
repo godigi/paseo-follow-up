@@ -1,11 +1,12 @@
+import { plainFinishLine, plainSending } from "./plain-words";
 import { CHECKS_NOT_STARTED, PR_CHECKING_WORD, checksState } from "./pr-status";
 import { finishedTask } from "./finished";
 import type { ArchiveFacts } from "./row-menu";
 import { sendingOf, type Sending } from "./sending";
-import { liveLine, needsYou, prTone, stackOrder, workspaceSnoozed, type NeedItem, type PrTone } from "./attention";
+import { liveLine, plainLive, needsYou, prTone, stackOrder, workspaceSnoozed, type NeedItem, type PrTone } from "./attention";
 import { activity, type Activity } from "./activity";
 import { followUpObligations, recoveryBatch } from "./follow-up";
-import { sayNew, rowWord, flagHeadline, HEADLINE_ICON, HEADLINE_TONE, HEADLINE_WORD, workspaceHeadline, withoutBriefQuestions, type Headline, type HeadlineKey, type HeadlineTone } from "./headline";
+import { drawnHead, sayNew, rowWord, flagHeadline, HEADLINE_ICON, HEADLINE_TONE, HEADLINE_WORD, workspaceHeadline, withoutBriefQuestions, type Headline, type HeadlineKey, type HeadlineTone } from "./headline";
 import { flagFate, rowTitle, sectionOf, type InboxRow } from "./inbox";
 import { settled, summary } from "./model";
 import type { ListPr as Pr, ListWorkspace as Workspace } from "./list";
@@ -110,6 +111,11 @@ export type Workstream = {
   line: string;
   /** The decisive word for the line ("Permission", "Merge"), when there is one. */
   word: string | null;
+  /**
+   * What the row draws instead of `word` and `line` (drawnRow): a chore row in plain words. Lookups, routing and the
+   * Overseer's hashes read `word` and `line` (plain-words-are-drawn-never-stored).
+   */
+  plain?: { word: string | null; line: string };
   /**
    * What the row's agent is working on (shared/now.ts), drawn before the line in the title's colour, with its place
    * when the agent listed its steps ("2 of 4"). Absent when nothing is known: the line alone, never a placeholder.
@@ -291,11 +297,36 @@ export function badges(input: { headline: Headline | null; row?: InboxRow; works
 
 function sigOf(s: Omit<Workstream, "sig">): string {
   return [s.group, s.tier, s.icon, s.tone, s.title, s.agent, s.lead ? `${s.lead.text}:${s.lead.position}` : "", s.line, s.word, s.at, s.wakeAt ?? "", s.readyToArchive, s.badges.map(b => b.text).join("|"), s.pr ? `${s.pr.label}:${s.pr.checks?.text}` : "",
-    s.priority ? `${s.priority.reason}:${s.priority.source?.label}` : "", s.compass ?? "", s.sendNow ? `send:${s.sendNow.batchId}` : ""].join("\u0001");
+    s.priority ? `${s.priority.reason}:${s.priority.source?.label}` : "", s.compass ?? "", s.sendNow ? `send:${s.sendNow.batchId}` : "", s.plain?.word, s.plain?.line].join("\u0001");
 }
 const sendNowOf = (s: Sending) => s.state === "queued" && s.canSendNow ? { batchId: s.batchId, count: s.count, what: s.what } : null;
 const make = (s: Omit<Workstream, "sig">): Workstream => ({ ...s, sig: sigOf(s) });
 const stripSig = ({ sig: _sig, ...s }: Workstream): Omit<Workstream, "sig"> => s;
+/** The row as drawn. Routing, dismissal and hashing continue to read the original row. */
+export const drawnRow = <S extends Pick<Workstream, "plain">>(s: S): S => s.plain ? { ...s, ...s.plain } : s;
+const asDrawn = (data: { word: string | null; line: string }, shown: { word: string | null; line: string }) =>
+  data.word === shown.word && data.line === shown.line ? {} : { plain: shown };
+
+function headWords(h: Headline, chip: string | null | undefined, hideRepeatedWord = false) {
+  const words = (value: Headline) => {
+    const word = rowWord(value);
+    const line = value.verbatim ? value.line : sayNew(value.line, { chip });
+    return { word, line: hideRepeatedWord && line === word ? "" : line };
+  };
+  const raw = words(h);
+  return { ...raw, ...asDrawn(raw, words(drawnHead(h))) };
+}
+
+export function rowFlagHeadline(row: Pick<InboxRow, "agentId" | "needs" | "snooze" | "brief">, w: Workspace | undefined, now: number): Headline | null {
+  const main = w?.mainAgentId === row.agentId ? w : undefined;
+  const items = main ? withoutBriefQuestions(needsYou(main, now), row) : [];
+  return flagHeadline(row, now, items, main?.outsideRun, main ? plainFinishLine(main, now) : null);
+}
+
+function sendingWords(sending: Sending, w: Workspace, now: number) {
+  const data = { word: null, line: sending.line };
+  return { ...data, ...asDrawn(data, { ...data, line: plainSending(sending, w, now).line }) };
+}
 const lowerFirst = lowerLead;
 /**
  * A row's agent line (shared/now.ts nowOf, the panel's and workspace_now's): the work as `lead`, the state as `line`.
@@ -369,23 +400,21 @@ export function buildHome(input: { rows: InboxRow[]; tracked: Workspace[]; paseo
     if (section === "needs") {
       // The workspace's items go with its main agent's flag; another root agent's flag stands on its own.
       const items = w && w.mainAgentId === row.agentId ? withoutBriefQuestions(needsYou(w, now), row) : [];
-      const h = flagHeadline(row, now, items, w && w.mainAgentId === row.agentId ? w.outsideRun : null);
+      const h = rowFlagHeadline(row, w, now);
       if (!h) continue;
       // a-headline-says-only-what-is-new: the row's chip names its PR, so the line drops that ref ("on #240").
-      const chip = prChip(w); const line = sayNew(h.line, { chip: chip?.label });
+      const chip = prChip(w);
       // An Older row never carries a live workspace item: with one, it stays in Needs you.
       const group = fate === "older" && !(w && needsYou(w, now).length) ? "older" : "needs";
-      out.push(make({ ...base, group, tier: tierOf(h.key), icon: HEADLINE_ICON[h.key], tone: HEADLINE_TONE[h.key], word: rowWord(h),
-        line: line === rowWord(h) ? "" : line, badges: badges({ headline: h, row, workspace: w, items }), pr: chip, at: askedAt(h, items, w) ?? row.needs!.since }));
+      out.push(make({ ...base, group, tier: tierOf(h.key), icon: HEADLINE_ICON[h.key], tone: HEADLINE_TONE[h.key], ...headWords(h, chip?.label, true), badges: badges({ headline: h, row, workspace: w, items }), pr: chip, at: askedAt(h, items, w) ?? row.needs!.since }));
       if (row.workspaceId) covered.add(row.workspaceId);
     } else if (section === "later") {
-      const h = flagHeadline({ ...row, snooze: null }, now);
-      out.push(make({ ...base, group: "later", tier: null, icon: "AlarmClock", tone: "muted", word: h ? rowWord(h) : null,
-        line: h && sayNew(h.line, { chip: prChip(w)?.label }) !== rowWord(h) ? sayNew(h.line, { chip: prChip(w)?.label }) : "", badges: [], pr: prChip(w), at: row.needs?.since ?? null, wakeAt: row.snooze?.until ?? null }));
+      const h = flagHeadline({ ...row, snooze: null }, now, [], null, w?.mainAgentId === row.agentId ? plainFinishLine(w, now) : null);
+      out.push(make({ ...base, group: "later", tier: null, icon: "AlarmClock", tone: "muted", ...(h ? headWords(h, prChip(w)?.label, true) : { word: null, line: "" }), badges: [], pr: prChip(w), at: row.needs?.since ?? null, wakeAt: row.snooze?.until ?? null }));
       if (row.workspaceId) covered.add(row.workspaceId);
     } else if (section === "running") {
       const sending = w && w.mainAgentId === row.agentId ? sendingOf(w, now, { held }) : null;
-      if (sending) out.push(make({ ...base, group: "sending", tier: null, icon: sendingIcon(sending), tone: "running", word: null, line: sending.line, badges: [], pr: prChip(w), at: sending.state === "sent" ? sending.when ?? row.lastActivityAt : row.lastActivityAt, sendNow: sendNowOf(sending) }));
+      if (sending) out.push(make({ ...base, group: "sending", tier: null, icon: sendingIcon(sending), tone: "running", ...sendingWords(sending, w!, now), badges: [], pr: prChip(w), at: sending.state === "sent" ? sending.when ?? row.lastActivityAt : row.lastActivityAt, sendNow: sendNowOf(sending) }));
       else out.push(make({ ...base, group: "running", tier: null, icon: row.resumesAt ? "CirclePause" : "LoaderCircle", tone: "running",
         word: null, ...(row.resumesAt ? { line: "Paused at the usage limit" } : agentLine(w, row.agentId, row, now, "Working")), badges: [], pr: prChip(w), at: row.lastActivityAt }));
       if (row.workspaceId) covered.add(row.workspaceId);
@@ -401,22 +430,27 @@ export function buildHome(input: { rows: InboxRow[]; tracked: Workspace[]; paseo
     const h = workspaceHeadline(items);
     // Later on the workspace's own needs: it waits in Later until its time or a new need.
     if (group === "later" && h) {
-      out.push(make({ ...base, group: "later", tier: null, icon: "AlarmClock", tone: "muted", word: rowWord(h), line: sayNew(h.line, { chip: prChip(w)?.label }), badges: [], pr: prChip(w), at: w.updatedAt, wakeAt: w.snooze?.until ?? null, readyToArchive: false }));
+      out.push(make({ ...base, group: "later", tier: null, icon: "AlarmClock", tone: "muted", ...headWords(h, prChip(w)?.label), badges: [], pr: prChip(w), at: w.updatedAt, wakeAt: w.snooze?.until ?? null, readyToArchive: false }));
       continue;
     }
     if (group === "needs" && h) {
-      out.push(make({ ...base, group: "needs", tier: tierOf(h.key), icon: HEADLINE_ICON[h.key], tone: HEADLINE_TONE[h.key], word: rowWord(h), line: sayNew(h.line, { chip: prChip(w)?.label }),
+      out.push(make({ ...base, group: "needs", tier: tierOf(h.key), icon: HEADLINE_ICON[h.key], tone: HEADLINE_TONE[h.key], ...headWords(h, prChip(w)?.label),
         badges: badges({ headline: h, workspace: w, items }), pr: prChip(w), at: askedAt(h, items, w) ?? w.updatedAt, readyToArchive: false }));
       continue;
     }
     const sending = group === "sending" ? sendingOf(w, now, { held }) : null;
     const state = summary(w, now);
     const live = liveLine(w, now);
-    if (sending) out.push(make({ ...base, group: "sending", tier: null, icon: sendingIcon(sending), tone: "running", word: null, line: sending.line, badges: [], pr: prChip(w), at: sending.state === "sent" ? sending.when : w.updatedAt, readyToArchive: false, sendNow: sendNowOf(sending) }));
-    else if (group === "running") out.push(make({ ...base, group: "running", tier: null, icon: "LoaderCircle", tone: "running", word: null, ...agentLine(w, w.mainAgentId, undefined, now, live.text, true), badges: [], pr: prChip(w), at: w.updatedAt, readyToArchive: false }));
+    const liveWords = () => {
+      const raw = { word: null, ...agentLine(w, w.mainAgentId, undefined, now, live.text, true) };
+      const shown = agentLine(w, w.mainAgentId, undefined, now, plainLive(w, now).text, true);
+      return { ...raw, ...asDrawn(raw, { word: null, line: shown.line }) };
+    };
+    if (sending) out.push(make({ ...base, group: "sending", tier: null, icon: sendingIcon(sending), tone: "running", ...sendingWords(sending, w, now), badges: [], pr: prChip(w), at: sending.state === "sent" ? sending.when : w.updatedAt, readyToArchive: false, sendNow: sendNowOf(sending) }));
+    else if (group === "running") out.push(make({ ...base, group: "running", tier: null, icon: "LoaderCircle", tone: "running", ...liveWords(), badges: [], pr: prChip(w), at: w.updatedAt, readyToArchive: false }));
     else if (state.status === "done") out.push(make({ ...base, group: "quiet", tier: null, icon: "CircleCheck", tone: "success", word: null, line: w.completion?.summary ?? "Done", badges: [], pr: prChip(w), at: w.completion?.declaredAt ?? w.updatedAt, readyToArchive: true }));
-    else if (group === "waiting") out.push(make({ ...base, group: "waiting", tier: null, icon: "Clock", tone: "muted", word: null, ...agentLine(w, w.mainAgentId, undefined, now, live.text, true), badges: badges({ headline: null, workspace: w, items }), pr: prChip(w), at: w.updatedAt, readyToArchive: false }));
-    else out.push(make({ ...base, group: "quiet", tier: null, icon: "Circle", tone: "muted", word: null, line: live.text, badges: [], pr: prChip(w), at: w.updatedAt, readyToArchive: false }));
+    else if (group === "waiting") out.push(make({ ...base, group: "waiting", tier: null, icon: "Clock", tone: "muted", ...liveWords(), badges: badges({ headline: null, workspace: w, items }), pr: prChip(w), at: w.updatedAt, readyToArchive: false }));
+    else out.push(make({ ...base, group: "quiet", tier: null, icon: "Circle", tone: "muted", word: null, line: live.text, ...asDrawn({ word: null, line: live.text }, { word: null, line: plainLive(w, now).text }), badges: [], pr: prChip(w), at: w.updatedAt, readyToArchive: false }));
   }
 
   for (const p of paseo.values()) {
@@ -438,8 +472,8 @@ export function buildHome(input: { rows: InboxRow[]; tracked: Workspace[]; paseo
       const row = out[at];
       if (row.group === "needs" || row.group === "later") continue;
       const answer = q.unread[0];
-      if (answer) out[at] = make({ ...stripSig(row), group: "needs", tier: ANSWER_TIER, icon: "MessageSquareReply", tone: "warning", word: "Answer", line: questionLine(answer.ask), at: answer.settledAt ?? answer.askedAt, readyToArchive: false });
-      else if (q.asking[0]) out[at] = make({ ...stripSig(row), line: `Asking · ${questionLine(q.asking[0].ask)}` });
+      if (answer) out[at] = make({ ...stripSig(row), plain: undefined, group: "needs", tier: ANSWER_TIER, icon: "MessageSquareReply", tone: "warning", word: "Answer", line: questionLine(answer.ask), at: answer.settledAt ?? answer.askedAt, readyToArchive: false });
+      else if (q.asking[0]) out[at] = make({ ...stripSig(row), plain: undefined, line: `Asking · ${questionLine(q.asking[0].ask)}` });
     }
   }
 
@@ -556,7 +590,7 @@ export type BriefPaneModel = {
 const MOVE: Partial<Record<HeadlineKey, string>> = {
   permission: "It's waiting on a permission.", error: "It stopped on an error.", paused: "It's paused until you look.", blocked: "Follow-up is blocked on it.",
   decision: "The agent is blocked on your answer.", question: "The agent is waiting on your answer.", merge: "It's approved and ready to merge.",
-  reviewers: "Its PR has no reviewers yet.", repairs: "Fixes are ready to send.", finish: "Its work is in: ask the main agent to check and declare Done.", review: "It has review feedback.", action: "It needs something only you can do.",
+  reviewers: "Its PR has no reviewers yet.", repairs: "Fixes are ready to send.", finish: "It's not yet confirmed finished: an agent can check.", review: "It has review feedback.", action: "It needs something only you can do.",
   finished: "It finished and is waiting for your sign-off.", pr_closed: "Its PR closed without merging.", pr_merged: "Its PR merged.",
 };
 const keyOfWord = (word: string | null): HeadlineKey | null => (Object.entries(HEADLINE_WORD).find(([, w]) => w === word)?.[0] as HeadlineKey | undefined) ?? null;
@@ -577,7 +611,7 @@ export function briefPane(input: { model: HomeModel; rows: InboxRow[]; tracked: 
     ? `Nothing needs you. ${[live.length ? `${live.length} running` : "", sending.length ? `${sending.length} sending` : ""].filter(Boolean).join(", ")}.`
     : "Nothing needs you.";
   const oldestWait = waiting[0];
-  const waitingNote = oldestWait ? `${oldestWait.title}${oldestWait.pr ? ` (${oldestWait.pr.label})` : ""}: ${oldestWait.line || "waiting"}${waiting.length > 1 ? `, and ${waiting.length - 1} more waiting on others` : ""}.` : null;
+  const waitingNote = oldestWait ? `${oldestWait.title}${oldestWait.pr ? ` (${oldestWait.pr.label})` : ""}: ${drawnRow(oldestWait).line || "waiting"}${waiting.length > 1 ? `, and ${waiting.length - 1} more waiting on others` : ""}.` : null;
   const merged = tracked.flatMap(w => w.prs).filter(p => p.snapshot?.state === "MERGED" && p.snapshot.mergedAt && Date.parse(p.snapshot.mergedAt) >= since).length;
   const signed = rows.filter(r => r.signedOffAt && Date.parse(r.signedOffAt) >= since).length;
   const cleared = merged || signed ? [merged ? `${plural(merged, "PR")} merged` : "", signed ? `${signed} signed off` : ""].filter(Boolean).join(", ") : null;
@@ -607,7 +641,7 @@ export function userStep(text: string): TailStep | null {
   const s = messageSender(text);
   if (s.kind === "developer") return s.text ? { kind: "you", text: s.text } : null;
   const from = senderLabel(s);
-  // A batch or recovery opens with its own header ("Follow-up batch b-7"), which the label already says.
+  // A batch or recovery opens with its own header ("Follow-up batch b-7", the message's own text), which the label already says.
   const body = s.kind === "follow-up" && (s.what === "batch" || s.what === "recovery") ? s.text.split("\n").slice(1).join("\n").trim() || s.text : s.text;
   return from && body ? { kind: "message", from, text: body } : null;
 }

@@ -7,13 +7,13 @@ import type { InboxRow } from "../shared/inbox";
 import type { State } from "../shared/model";
 import type { Priority } from "../shared/priorities";
 import type { Brief } from "../shared/brief";
-import { flagHeadline } from "../shared/headline";
-import { tailSteps, HOME_GROUPS, type PaseoWorkspaceLite, type TailStep } from "../shared/home";
+import { drawnHead } from "../shared/headline";
+import { rowFlagHeadline, tailSteps, HOME_GROUPS, type PaseoWorkspaceLite, type TailStep } from "../shared/home";
 import { isOpen as questionOpen } from "../shared/questions";
 import { classify, latestPrompt, ledgerSender, type Sources } from "./inbox-classifier";
 import {
   EMPTY_OVERSEER, OVERSEER_LABEL, OVERSEER_TITLE, approvalCovers, developerNote, startApproval, startRefusal, branchFor, digestFile, forwardText, forwardedSender, linearKeys,
-  overseerStateSchema, pageRows, type DigestFile, routeDecision, scoreCandidates, workspaceTitleFor, workstreams, type OverseerState, type WorkstreamRow,
+  overseerStateSchema, pageRows, digestWords, type DigestFile, routeDecision, scoreCandidates, workspaceTitleFor, workstreams, type OverseerState, type WorkstreamRow,
 } from "../shared/overseer";
 import { overseerPrompt } from "./overseer-prompt-source";
 import { isLoaded, type LoadSignals } from "../shared/agent-load";
@@ -109,6 +109,7 @@ export class Overseer {
   private starting: Promise<OverseerState> | null = null;
   private written: string | null = null;
   private writtenAt: string | null = null;
+  private writtenWords = "";
   private builtAt = -Infinity;
   /** Digest builds since start, for tests and the scale check. */
   digestBuilds = 0;
@@ -264,17 +265,19 @@ export class Overseer {
     if (await this.d.tight?.()) return "skipped";
     if (this.written === null) {
       const prior = await readFile(this.digestPath, "utf8").then(t => JSON.parse(t) as Partial<DigestFile>, () => null);
-      this.written = prior?.hash ?? ""; this.writtenAt = prior?.at ?? null;
+      this.written = prior?.hash ?? ""; this.writtenAt = prior?.at ?? null; this.writtenWords = digestWords(prior);
     }
     const now = this.now();
     const file = digestFile(s.agentId, await this.workstreams(), now, await this.d.compass?.().catch(() => []) ?? []);
     this.builtAt = now; this.digestBuilds++;
-    const same = file.hash === this.written;
-    if (same && !options.turn) return "same";
+    // The hash is the content's; the words can differ under it (a digest an earlier release wrote): that is rewritten,
+    // keeping its last-change time.
+    const same = file.hash === this.written, words = digestWords(file), reworded = same && words !== this.writtenWords;
+    if (same && !reworded && !options.turn) return "same";
     const at = same ? this.writtenAt ?? file.at : file.at;
     await atomic(this.digestPath, { ...file, at, builtAt: new Date(now).toISOString() });
-    this.written = file.hash; this.writtenAt = at;
-    return same ? "same" : "written";
+    this.written = file.hash; this.writtenAt = at; this.writtenWords = words;
+    return same && !reworded ? "same" : "written";
   }
   /** Builds the digest for the Overseer's turn that just started; any other agent's turn builds nothing. */
   async turnStarted(agentId: string): Promise<"written" | "same" | "skipped"> {
@@ -313,8 +316,9 @@ export class Overseer {
     if (!agent) throw new Error(`No agent ${agentId}. Use an agentId from workstreams.`);
     const [read, inbox, state, brief, lites] = await Promise.all([this.steps(paseo, agentId, n, agent).catch(() => null), this.d.inbox.list(), this.d.store.snapshot(), this.d.inbox.brief(agentId).catch(() => null), this.d.workspaces().catch(() => [])]);
     const row = inbox.rows.find(r => r.agentId === agentId);
-    const head = row ? flagHeadline(row, this.now()) : null;
     const w = state.workspaces.find(w => w.id === agent.workspaceId && w.enable_tracking);
+    const raw = row ? rowFlagHeadline(row, w, this.now()) : null;
+    const head = raw && drawnHead(raw);
     const loaded = isLoaded(agent);
     const asks = [
       ...(head ? [`${head.label}${head.line && head.line !== head.label ? `: ${head.line}` : ""}`] : []),

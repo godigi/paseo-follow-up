@@ -1,3 +1,6 @@
+import { rowFlagHeadline } from "../shared/home";
+import { drawnHead } from "../shared/headline";
+import { plainSending } from "../shared/plain-words";
 import type { OutsideRunsStatus } from "./outside-runs";
 import { outsideQuestions, runOpen, runWork } from "../shared/outside-run";
 import { checksState } from "../shared/pr-status";
@@ -586,10 +589,12 @@ export class AgentActions {
     const listed = rows.filter(r => !args.flagged_only || r.needs && !r.snooze);
     const bounded = boundDone(listed, r => r.agentId !== caller && sectionOf(r, now) === null, { newestFirst: newestFirst(listed, r => Date.parse(r.lastActivityAt ?? "") || 0), hint: "inbox_list offset/limit pages these (newest first)", offset: args.offset, limit: args.limit });
     return { enabled, you: caller, quiet: bounded.done, rows: bounded.items.map(r => {
-      const head = flagHeadline(r, now);
       // Home's Sending row rides its workspace's main agent: queued or sent, when and why, and whether send_repairs would go through.
       const w = r.workspaceId ? tracked.get(r.workspaceId) : undefined;
-      const sending = w && w.mainAgentId === r.agentId ? sendingOf(w, now, { held }) : null;
+      const raw = rowFlagHeadline(r, w, now);
+      const head = raw && drawnHead(raw);
+      const queued = w && w.mainAgentId === r.agentId ? sendingOf(w, now, { held }) : null;
+      const sending = queued && plainSending(queued, w!, now);
       // An outside run on this agent (docs/outside-runs.md): its work line and what it holds open for the developer.
       const run = w?.outsideRun && (w.outsideRun.agentId ?? w.mainAgentId) === r.agentId ? w.outsideRun : null;
       const outsideRun = run ? { plugin: run.plugin, work: runWork(run), openAsks: outsideQuestions(w!).filter(q => !q.outside.answeredThere).map(q => q.id), stuck: runOpen(run) ? run.stuck.length : 0 } : undefined;
@@ -609,7 +614,8 @@ export class AgentActions {
     const plan = args.agentIds.map(agentId => {
       const r = rows.find(r => r.agentId === agentId);
       const blockers = !r ? ["Not in the inbox."] : tool === "sign_off" && !r.needs ? ["Nothing to sign off."] : tool === "snooze" && !r.needs ? ["Not flagged."] : [];
-      return { agentId, title: r?.title ?? null, workspace: r?.workspaceTitle ?? null, headline: r ? flagHeadline(r, this.now())?.label ?? null : null, seq: (r as { seq?: number } | undefined)?.seq, blockers };
+      const flag = r ? flagHeadline(r, this.now()) : null;
+      return { agentId, title: r?.title ?? null, workspace: r?.workspaceTitle ?? null, headline: flag ? drawnHead(flag).label : null, seq: (r as { seq?: number } | undefined)?.seq, blockers };
     });
     const ready = plan.filter(p => !p.blockers.length);
     const planId = ready.length ? this.plan(caller, tool, async () => {

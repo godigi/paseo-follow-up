@@ -1,7 +1,8 @@
 import { z } from "zod";
-import { batchSchema, deploymentSchema, obligationSchema, prObjectSchema, snapshotSchema, workspaceSchema, type Workspace } from "./model";
+import { batchSchema, completionCheck, deploymentSchema, obligationSchema, prObjectSchema, snapshotSchema, workspaceSchema, type Workspace } from "./model";
 import { isOpen, questionSchema } from "./questions";
 import { boundHistory } from "./history";
+import { answeredByAgent, refusedAcknowledgment } from "./send-decision";
 
 /**
  * What follow.list and the workspaces feed carry: each followed workspace as the list views draw it (Home, the pill,
@@ -41,7 +42,8 @@ export const listSnapshotSchema = snapshotSchema.omit(SNAPSHOT_DETAIL).partial(O
   graphiteMergeStatus: z.string().nullable().optional(), mergeWhenReady: z.enum(["on", "off", "unknown"]).optional(),
 });
 export const listPrSchema = prObjectSchema.omit(PR_DETAIL).extend({ snapshot: listSnapshotSchema.nullable() });
-export const listBatchSchema = batchSchema.omit(BATCH_DETAIL).extend({});
+// A blocked message's authorship, read from the whole record (answeredByAgent): a projected display value, never stored.
+export const listBatchSchema = batchSchema.omit(BATCH_DETAIL).extend({ agentAnswer: z.boolean().optional(), agentRefusal: z.literal(true).optional() });
 // An open question keeps its background and links: Needs you shows it inline (client/questions.tsx QuestionBody).
 export const listQuestionSchema = questionSchema.omit(QUESTION_DETAIL).extend({ background: questionSchema.shape.background.unwrap().optional(), links: questionSchema.shape.links.unwrap().optional() });
 export const listWorkspaceSchema = workspaceSchema.omit(WORKSPACE_DETAIL).extend({
@@ -80,7 +82,7 @@ export function listEntry(whole: Workspace): ListEntry {
       ...(p.snapshot.deployment !== undefined ? { deployment: p.snapshot.deployment && drop(p.snapshot.deployment, DEPLOYMENT_DETAIL) } : {}),
     } })),
     obligations: w.obligations.map(o => o.status === "blocked" ? { ...drop(o, OBLIGATION_DETAIL), evidence: o.evidence } : drop(o, OBLIGATION_DETAIL)),
-    batches: w.batches.map(b => drop(b, BATCH_DETAIL)),
+    batches: w.batches.map(b => ({ ...drop(b, BATCH_DETAIL), ...(b.state === "blocked" || b.state === "completed" && completionCheck(b) ? { agentAnswer: answeredByAgent(b), ...(refusedAcknowledgment(b) ? { agentRefusal: true as const } : {}) } : {}) })),
     questions: w.questions.map(q => isOpen(q) ? q : drop(q, QUESTION_DETAIL)),
   };
 }

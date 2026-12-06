@@ -1,5 +1,5 @@
 import type { State, Workspace } from "../shared/model";
-import { buildHome, GROUP_TITLE, HOME_GROUPS, type BadgeTone, type HomeGroupId, type Workstream } from "../shared/home";
+import { buildHome, drawnRow, GROUP_TITLE, HOME_GROUPS, type BadgeTone, type HomeGroupId, type Workstream } from "../shared/home";
 import { isLive } from "../shared/agent-load";
 
 /** Duplicate claims are ambiguous. Never route by recency or by PR title. */
@@ -54,7 +54,9 @@ function fixDetail(w: Workspace, fallback: string): string {
  * main agent's live Paseo attention, which Home reads from the inbox and the server does not have otherwise.
  */
 export function browserWorkspaceState(w: Workspace, agent: BrowserAgent | null, now = Date.now()): BrowserWorkspaceView {
-  const row = buildHome({ rows: [], tracked: [w], paseo: [], now }).byKey.get(`ws:${w.id}`);
+  const built = buildHome({ rows: [], tracked: [w], paseo: [], now }).byKey.get(`ws:${w.id}`);
+  // The words the row draws (plain-words-are-drawn-never-stored).
+  const row = built && drawnRow(built);
   const group = row?.group ?? "quiet";
   // The row's word says why it needs the developer; its chips only add facts the word doesn't (invariant 176).
   if (group === "needs") return { group, state: `${GROUP_TITLE.needs} · ${row!.word ?? row!.badges[0]?.text ?? "Action"}`, tone: TONE[row!.word ? row!.tone : row!.badges[0]?.tone ?? row!.tone] };

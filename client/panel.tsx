@@ -167,7 +167,7 @@ function NothingYet({ theme, layout, loadError, openOverview, openSettings }: Pa
   const steps: [string, string, string, string][] = [
     ["GitPullRequest", mergedColor(c), "Pull requests, as a stack", "Each PR the agent opens, in merge order, with checks and reviews."],
     ["CircleAlert", c.statusWarning, "What needs you", "Questions, reviews and merges, one action each."],
-    ["CircleCheck", c.statusSuccess, "When it's done", "The agent declares Done once every PR and task settles."],
+    ["CircleCheck", c.statusSuccess, "When it's done", "Once every PR and task settles, an agent can check and confirm the workspace is finished."],
   ];
   return <View style={{ flex: 1, backgroundColor: c.surface0 }}>
     <PanelTop theme={theme} compact={compact} openOverview={openOverview} openSettings={openSettings} />

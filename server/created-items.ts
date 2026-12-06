@@ -1,7 +1,7 @@
 import type { CreatedLive, FollowLine } from "../shared/created";
 import type { Workspace } from "../shared/model";
 import { isOpen as questionOpen } from "../shared/questions";
-import { liveLine, prTone, stackOrder } from "../shared/attention";
+import { plainLive, prTone, stackOrder } from "../shared/attention";
 import { prPresentation } from "../shared/presentation";
 import { settled } from "../shared/model";
 import { taskAgentStates } from "../shared/task-status";
@@ -42,7 +42,7 @@ export function followLine(w: Workspace | undefined, now = Date.now()): FollowLi
     const view = prPresentation(p); const tone = prTone(p);
     return { text: `#${p.number} ${view.label.toLowerCase()}`, tone: tone === "danger" ? "danger" as const : view.tone === "approved" ? "success" as const : view.tone === "neutral" ? "muted" as const : view.tone };
   });
-  const live = liveLine(w, now);
+  const live = plainLive(w, now);
   const line = live.icon === "idle" ? null : live.text;
   return chips.length || line ? { question: null, chips, line } : null;
 }

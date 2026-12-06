@@ -213,7 +213,7 @@ back (`heldTasks`), or a settled message (Done). The batch is the internal deliv
 
 - **One rule for every task in a message.** Repairs and Auto tasks (obligations with Auto and a due trigger) ride the
   same message and get the same states: Queued, Sent, Needs you (capped), Done. The Done check isn't a task: it stays
-  "Ready to finish" in Needs you.
+  "Not yet confirmed finished" in Needs you.
 - **Say it once.** The strip at the top of the Messages to the agent card ("Next message to Billing fix · 4 tasks · sends at 14:32 · waits a
   minute so new changes join the same message", with Preview and Send now) carries when and why, from `sendDecision`.
   A row in the message says only Queued or Sent (invariant `message-rows-say-it-once`). Send now shows only where the
@@ -264,14 +264,16 @@ all read it (`agentCard` stays as a pure helper for the invariants; the panel no
 - "Main agent is on it" only while a batch is really sent; a queued one reads "Queued for the main agent".
 - Home's "Sending" (it replaced "Follow-up is fixing") only for a message in flight or queued to go out without the
   developer; one that waits on the developer is in Needs you only (`sending-never-waits-on-you`).
-- The Done check never auto-sends, so it waits on you: Needs you shows "Ready to finish · ask the main agent to
-  declare Done" with **Ask to finish**, whether Auto is on or off. Done settles any open Done check
-  (`settleDoneChecks`).
+- The finish check waits for your Send. Needs you shows "Not yet confirmed finished" and **Ask an agent to
+  check**. Its live line says "Sending the check" until delivery, then "Check sent, waiting for confirmation".
+  A declaration settles any open check (`settleDoneChecks`).
 - A queued batch never claims it "sends when the agent is idle". Repairs Auto won't send because the agent is idle
   and unloaded wait on you: Needs you offers Send (`waits-on-you-means-needs-you`).
-- The Done check uses one wording everywhere (`FINISH_WORD`, `FINISH_ASK`, `FINISH_LINE`) and its own icon, never
-  a wrench or a green check. A stuck Done check reads "The Done check didn't go through", never "repairs"
-  (`stuckLine`).
+- A stuck finish check offers **Queue another check** while attempts remain and **Open chat** to read what happened.
+  `shared/plain-words.ts` supplies display wording for finish checks, delivery, repairs and automatic pauses.
+  Dismissals, Later and Overseer hashes read the original strings. Recorded answers keep their original text,
+  including PR references that also appear in a Home chip. Activity requires a matching recorded declaration to
+  display a confirmation.
 - A Done with an unconfirmed deploy says so in the header and live line, and both cards use `unconfirmedNote`.
 
 The invariants in `shared/status-invariants.ts` check these over a grid of states

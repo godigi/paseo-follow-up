@@ -27,7 +27,10 @@ import { checksState } from "./pr-status";
 import { agentMerges } from "./pr-workflow";
 import { mergeScope } from "./merge-click";
 import { reviewersScope } from "./reviewers-click";
+import { drawn } from "./plain-words";
+import { dismissPrint, needKey } from "./attention";
 import { GONE_REASON } from "./queue";
+import { drawn } from "./plain-words";
 import { taskSchedule } from "./task-trigger";
 import { taskDue } from "./task-due";
 import { taskViewRows } from "./task-view";
@@ -45,6 +48,19 @@ const inFlight = (w: Workspace) => w.batches.some(b => ["sending", "sent"].inclu
 const lines = (w: Workspace, now: number) => [liveLine(w, now).text, agentCard(w, now)?.line ?? "", batchView(w, now)?.line ?? "", ...needsYou(w, now).flatMap(i => [i.title, "blocker" in i ? i.blocker ?? "" : ""])];
 
 export const INVARIANTS: Invariant[] = [
+  {
+    id: "plain-words-are-drawn-never-stored",
+    why: "chore-card wording is for display; Dismiss and Later still read each item's original identity",
+    check: (w, now) => {
+      for (const item of needsYou(w, now)) {
+        const { plain, ...raw } = item;
+        if (!plain) continue;
+        if (needKey(item) !== needKey(raw) || dismissPrint(item, w) !== dismissPrint(raw, w)) return `changed identity for ${item.key}`;
+        if (drawn(item).title !== (plain.title ?? raw.title)) return `display lost the title for ${item.key}`;
+      }
+      return null;
+    },
+  },
   {
     id: "checks-say-what-they-are-doing",
     why: "2026-11-27: the panel's agent line read \"Waiting on CI for #9602\", an upstream fork PR whose required checks never start. checksPending (a required check missing or running) is the merge gate; display read it as running. One helper (checksState) says what the checks are doing, and a required check that hasn't reported, with nothing running, is never \"running\".",

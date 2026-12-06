@@ -1,3 +1,5 @@
+import { QUEUED_FOR_YOU, sendToast } from "../shared/plain-words";
+import { completionCheck } from "../shared/model";
 import { useEffect, useMemo, useRef } from "react";
 import { usePaseo, useRpc } from "@getpaseo/plugin/client";
 import { copyText, useToast } from "@getpaseo/plugin/client/ui";
@@ -85,14 +87,9 @@ export function useRowMenu(host: RowMenuHost) {
         case "sign_off": return runAction({ label: "Sign off", run: () => inbox.signOff([s.agentId!]), success: null }, `sign_off:${s.key}`);
         case "answer": return runAction({ label: "Answer", run: async () => openQuestion(s, arg), success: null });
         case "send_repairs": return runAction({ label: "Send repairs", run: async () => { const r = await send({ workspaceId, batchId: arg }); after(); return r; },
-          success: r => {
-            const b = r.batches.find(x => x.id === arg);
-            if (!b || ["sent", "sending", "completed"].includes(b.state)) return "Sent to the main agent";
-            if (b.state === "pending") return "Queued. It goes out when the agent is free.";
-            if (b.state === "uncertain") return "Delivery wasn't confirmed. Check the agent before retrying.";
-            throw new Error(b.result || "The repairs couldn't be sent.");
-          } }, `send:${workspaceId}`);
-        case "retry_batch": return runAction({ label: "Retry message", run: async () => { await control({ workspaceId, retryBatchId: arg }); after(); }, success: "Queued to send again" }, `retry:${workspaceId}`);
+          success: r => { const toast = sendToast(r.batches.find(b => b.id === arg)); return { message: toast.text, tone: toast.variant }; } }, `send:${workspaceId}`);
+        case "retry_batch": return runAction({ label: "Retry message", run: async () => { const w = await control({ workspaceId, retryBatchId: arg }); after(); return w; },
+          success: w => { const old = w.batches.find(b => b.id === arg); return old && completionCheck(old) ? QUEUED_FOR_YOU : "Queued to send again"; } }, `retry:${workspaceId}`);
         case "clear_hold": return runAction({ label: "Resume follow-up", run: async () => { await control({ workspaceId, clearHold: true }); after(); }, success: "Follow-up resumed" }, `hold:${workspaceId}`);
         case "open_chat": return runAction({ label: "Open", run: async () => openFull(s), success: null });
         case "settings": return runAction({ label: "Follow-up settings", run: async () => deps().host.openSettings?.(), success: null });

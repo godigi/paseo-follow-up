@@ -1,4 +1,4 @@
-import { GROUP_TITLE, quietFolds, type HomeGroupId, type HomeModel, type Workstream } from "./home";
+import { drawnRow, GROUP_TITLE, quietFolds, type HomeGroupId, type HomeModel, type Workstream } from "./home";
 import type { ArrangedHome } from "./home-arrange";
 import { rowHit, type OmniboxItem, type RowHit, type SearchHit, type WorkspaceItem } from "./search";
 
@@ -66,14 +66,14 @@ export function listEntries({ model, closed, openProjects, pages, briefLine, res
       if (item.hit.group === "archived" && !archivedShown) { archivedShown = true; out.push({ type: "label", key: "l:archived", text: "Archived" }); }
       const live = model.byKey.get(item.key);
       const s = live ?? archivedRow(item.hit);
-      out.push({ type: "result", key: `r:${item.provider}:${item.key}`, item, index, s, hit: rowHit(item.hit, s), archived: !live });
+      out.push({ type: "result", key: `r:${item.provider}:${item.key}`, item, index, s, hit: rowHit(item.hit, drawnRow(s)), archived: !live });
     });
     if (!results.length && !out.length) out.push({ type: "label", key: "l:none", text: "No workspace, branch or PR matches." });
     return out;
   }
   if (briefLine !== undefined && !filter) out.push({ type: "brief", key: BRIEF_KEY });
   const arrange = filter ? null : arranged;
-  const hitOf = (s: Workstream) => { const h = hits?.get(s.key); return h ? rowHit(h, s) : null; };
+  const hitOf = (s: Workstream) => { const h = hits?.get(s.key); return h ? rowHit(h, drawnRow(s)) : null; };
   // Pinned: the Overseer first, then pinned workspaces' rows. With nothing pinned (or a host without pins), the
   // Overseer stays on top on its own, as before pins.
   if (arrange?.pinned?.length) {

@@ -310,7 +310,8 @@ export function homeSearchDocs(input: { model: HomeModel; paseo: PaseoWorkspaceL
       ...(w && w.title !== s.title ? [{ field: "name" as const, text: w.title }] : []),
       ...workspaceFields(s.workspaceId, w),
       ...(s.project ? [{ field: "project" as const, text: s.project }] : []),
-      ...(s.line ? [{ field: "ask" as const, text: s.line }] : []),
+      // The line as the row draws it, so a highlight lands on the words on screen.
+      ...((s.plain ?? s).line ? [{ field: "ask" as const, text: (s.plain ?? s).line }] : []),
       ...(w?.goal && w.goal !== w.title ? [{ field: "ask" as const, text: w.goal }] : []),
     ] });
   }

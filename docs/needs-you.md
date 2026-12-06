@@ -1,5 +1,10 @@
 # Needs you: the inbox, the brief and Home
 
+Chore cards draw their wording from `shared/plain-words.ts`. The items used for Later, dismissal and routing keep
+their original text. A recorded agent answer is labelled only when its matching delivery and settlement establish
+authorship.
+
+
 ## The inbox (beta; on by default, Settings → Display `enable_inbox`)
 
 - **One flag per root agent.** It clears only when the developer signs it off or writes to the agent, or when another
@@ -97,7 +102,7 @@
   Call sites: the Chat section and the Overseer's digest (`tailSteps`, `transcriptSteps`), Summary inputs (`tailLines`,
   `readTranscript`), discovery's goal (`extractHistory`), linked items (`timelineRefs`), Needs-you clearing (`classify`)
   and the Overseer's new-workspace gate (`lastDeveloperMessage`). Only `developer` shows as "You"; others show as
-  "From <agent>", "<agent> finished", "Follow-up batch" or "You, via Overseer", never with the raw envelope
+  "From <agent>", "<agent> finished", "Follow-up message" or "You, via Overseer", never with the raw envelope
   (`senderViolations` in `shared/status-invariants.ts`, `tests/message-sender.test.ts`). Follow-up's own words never
   read as work: `followUpTextViolations` (`no-follow-up-text-as-work`, `tests/follow-up-text.test.ts`).
 - **Who started a turn** (`server/inbox-classifier.ts`):

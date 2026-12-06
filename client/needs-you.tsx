@@ -2,14 +2,14 @@ import { allQuestions } from "../shared/outside-run";
 import { PagedRows } from "./paged-list";
 import { LinkWorkspaceProvider, openLinkQuietly } from "./open-link";
 import { sendButton } from "../shared/send-words";
-import { FINISH_ASK } from "../shared/status";
+import { ASK_TO_CHECK, drawn, plainAgentName, retryMove, sendToast } from "../shared/plain-words";
 import { View, type StyleProp, type ViewStyle } from "react-native";
 import { Pressable, Text } from "./text";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useRpc } from "@getpaseo/plugin/client";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { answerQuestionRpc, checkPrActionRpc, controlRpc, queueActionRpc, sendRpc } from "../shared/contracts";
-import { agentName, needsYou, workspaceSnoozed, type NeedItem } from "../shared/attention";
+import { needsYou, workspaceSnoozed, type NeedItem } from "../shared/attention";
 import { laterLabel } from "./inbox";
 import { sameText } from "../shared/home";
 import type { ListWorkspace as Workspace } from "../shared/list";
@@ -70,15 +70,14 @@ export function NeedsYouList({ workspace: w, theme, compact, actions, now = Date
   const refresh = () => { void cache.invalidateQueries({ queryKey: workspaceKey(w.id) }); void cache.invalidateQueries({ queryKey: overviewKey }); };
   const fail = (error: Error) => { toast.error(errorText(error)); refresh(); };
   const resume = useMutation({ mutationFn: () => control({ workspaceId: w.id, clearHold: true }), onSuccess: () => { toast.show("Follow-up resumed", { variant: "success" }); refresh(); actions.after?.(); }, onError: fail });
-  const retry = useMutation({ mutationFn: (batchId: string) => control({ workspaceId: w.id, retryBatchId: batchId }), onSuccess: () => { toast.show("Queued again"); refresh(); actions.after?.(); }, onError: fail });
+  // The toast says what the click did (retryMove): a stuck Done check is only queued, for the developer's Send.
+  const retry = useMutation({ mutationFn: (item: Extract<NeedItem, { kind: "retry" }>) => control({ workspaceId: w.id, retryBatchId: item.batchId }), onSuccess: (_w, item) => { toast.show(retryMove(item).toast ?? "Queued again"); refresh(); actions.after?.(); }, onError: fail });
   const retryTask = useMutation({ mutationFn: (taskKey: string) => control({ workspaceId: w.id, retryTask: taskKey }), onSuccess: () => { toast.show("Queued for the next message"); refresh(); actions.after?.(); }, onError: fail });
   // Say what actually happened to the batch: delivery can be deferred or unconfirmed without an error.
   const deliver = useMutation({ mutationFn: (batchId: string) => send({ workspaceId: w.id, batchId }), onSuccess: (result, batchId) => {
-    const b = result.batches.find(x => x.id === batchId);
-    if (!b || ["sent", "sending", "completed"].includes(b.state)) toast.show("Sent to the main agent", { variant: "success" });
-    else if (b.state === "uncertain") toast.show("Delivery wasn't confirmed. Check the agent before retrying.", { variant: "warning" });
-    else if (b.state === "pending") toast.show("Queued. It goes out when the agent is free.", { variant: "info" });
-    else toast.error(b.result || "The message couldn't be sent.");
+    const said = sendToast(result.batches.find(x => x.id === batchId));
+    if (said.variant === "error") toast.error(said.text);
+    else toast.show(said.text, { variant: said.variant });
     refresh(); actions.after?.();
   }, onError: fail });
   // A waiting answer (copied or put in the agent's chat) is already decided: Send delivers the recorded pick and note
@@ -92,9 +91,9 @@ export function NeedsYouList({ workspace: w, theme, compact, actions, now = Date
     catch (e) { clearPendingAnswer(w.id, questionId); throw e; }
   }, onSuccess: (result, questionId) => {
     const d = result.question.answer?.delivery;
-    if (d?.state === "sent") toast.show(`Sent your ${questionId} answer to ${agentName(w)}`, { variant: "success" });
+    if (d?.state === "sent") toast.show(`Sent your ${questionId} answer to ${plainAgentName(w)}`, { variant: "success" });
     else if (d?.state === "failed" || d?.state === "cancelled") toast.show(deliveryStatus({ state: d.state, reason: d.reason }).detail, { variant: "warning" });
-    else toast.show(`Sending your ${questionId} answer to ${agentName(w)}`, { variant: "info" });
+    else toast.show(`Sending your ${questionId} answer to ${plainAgentName(w)}`, { variant: "info" });
     refresh(); actions.after?.();
   }, onError: fail });
   // Retry on a failed answer: the developer checked the chat, so the queue resends it now (shared/queue.ts).
@@ -120,28 +119,28 @@ export function NeedsYouList({ workspace: w, theme, compact, actions, now = Date
   const action = (item: NeedItem) => {
     switch (item.kind) {
       case "hold": return <Button theme={theme} compact={compact} kind="primary" icon="Play" title="Resume follow-up" loading={resume.isPending} disabled={busy} onPress={() => resume.mutate()} />;
-      case "retry": return item.exhausted
-        ? openMain && <Button theme={theme} compact={compact} icon="MessageSquare" title="Open main agent" onPress={openMain} />
+      case "retry": { const move = retryMove(item); return item.exhausted
+        ? openMain && <Button theme={theme} compact={compact} icon="MessageSquare" title={move.title} accessibilityLabel={move.finish ? "Open chat" : "Open the agent"} onPress={openMain} />
         : <>
-          <Button theme={theme} compact={compact} icon="RotateCcw" title="Retry" accessibilityLabel="Queue the message again" loading={retry.isPending} disabled={busy} onPress={() => retry.mutate(item.batchId)} />
-          {openMain && <Button theme={theme} compact={compact} kind="ghost" icon="MessageSquare" title="Open agent" accessibilityLabel="Open main agent" onPress={openMain} />}
-        </>;
+          <Button theme={theme} compact={compact} icon="RotateCcw" title={move.title} accessibilityLabel={move.finish ? move.title : "Queue the message again"} loading={retry.isPending} disabled={busy} onPress={() => retry.mutate(item)} />
+          {openMain && <Button theme={theme} compact={compact} kind="ghost" icon="MessageSquare" title={move.finish ? "Open chat" : "Open agent"} accessibilityLabel={move.finish ? "Open chat" : "Open the agent"} onPress={openMain} />}
+        </>; }
       case "capped": return <>
-          <Button theme={theme} compact={compact} kind="primary" icon="RotateCcw" title="Retry" accessibilityLabel={`Retry: ${item.title}`} loading={retryTask.isPending} disabled={busy} onPress={() => retryTask.mutate(item.taskKey)} />
-          {openMain && <Button theme={theme} compact={compact} icon="MessageSquare" title="Open agent" accessibilityLabel="Open main agent" onPress={openMain} />}
+          <Button theme={theme} compact={compact} kind="primary" icon="RotateCcw" title="Retry" accessibilityLabel={`Retry: ${drawn(item).title}`} loading={retryTask.isPending} disabled={busy} onPress={() => retryTask.mutate(item.taskKey)} />
+          {openMain && <Button theme={theme} compact={compact} icon="MessageSquare" title="Open agent" accessibilityLabel="Open the agent" onPress={openMain} />}
         </>;
       // The agent said only a person can move it: ask the reviewer again (the PR sheet's reviewers), or hand it back.
       // Only a part of it (one thread waits on the reviewer's call): the developer's first move is to read that part on the PR.
       case "person": if (item.part) return item.pr
-        ? <Button theme={theme} compact={compact} icon="ExternalLink" title={`Open #${item.pr.number}`} accessibilityLabel={`Open #${item.pr.number} to see ${item.detail || item.title}`} accessibilityHint="Opens in your browser" onPress={() => openLinkQuietly(item.pr!.url, { workspaceId: w.id })} />
+        ? <Button theme={theme} compact={compact} icon="ExternalLink" title={`Open #${item.pr.number}`} accessibilityLabel={`Open #${item.pr.number} to see ${drawn(item).detail || drawn(item).title}`} accessibilityHint="Opens in your browser" onPress={() => openLinkQuietly(item.pr!.url, { workspaceId: w.id })} />
         : null;
       return item.review && item.prKey && actions.openPr
-        ? <Button theme={theme} compact={compact} icon="UserPlus" title="Ask for re-review" accessibilityLabel={`Ask for a re-review: ${item.title}`} onPress={() => actions.openPr!(item.prKey!, "reviewers")} />
+        ? <Button theme={theme} compact={compact} icon="UserPlus" title="Ask for re-review" accessibilityLabel={`Ask for a re-review: ${drawn(item).title}`} onPress={() => actions.openPr!(item.prKey!, "reviewers")} />
         : null;
       case "check": return <Button theme={theme} compact={compact} icon="RefreshCw" title="Check state" loading={inspect.isPending} disabled={busy} onPress={() => inspect.mutate(item.actionId)} />;
       case "message": return <>
-        <Button theme={theme} compact={compact} kind="primary" icon="RotateCcw" title="Retry" accessibilityLabel={`Send it again: ${item.title}`} loading={queueAct.isPending && queueAct.variables?.action === "retry"} disabled={busy} onPress={() => queueAct.mutate({ itemId: item.itemId, action: "retry" })} />
-        <Button theme={theme} compact={compact} kind="ghost" icon="X" title="Cancel" accessibilityLabel={`Don't send it: ${item.title}`} loading={queueAct.isPending && queueAct.variables?.action === "cancel"} disabled={busy} onPress={() => queueAct.mutate({ itemId: item.itemId, action: "cancel" })} />
+        <Button theme={theme} compact={compact} kind="primary" icon="RotateCcw" title="Retry" accessibilityLabel={`Send it again: ${drawn(item).title}`} loading={queueAct.isPending && queueAct.variables?.action === "retry"} disabled={busy} onPress={() => queueAct.mutate({ itemId: item.itemId, action: "retry" })} />
+        <Button theme={theme} compact={compact} kind="ghost" icon="X" title="Cancel" accessibilityLabel={`Don't send it: ${drawn(item).title}`} loading={queueAct.isPending && queueAct.variables?.action === "cancel"} disabled={busy} onPress={() => queueAct.mutate({ itemId: item.itemId, action: "cancel" })} />
       </>;
       case "decision": return openMain && <Button theme={theme} compact={compact} icon="MessageSquare" title="Answer in chat" onPress={openMain} />;
       // The run's own agent (who keeps it moving), named for screen readers when several rows are stuck.
@@ -150,14 +149,14 @@ export function NeedsYouList({ workspace: w, theme, compact, actions, now = Date
       case "question": return actions.openQuestion && <Button theme={theme} compact={compact} icon="MessageCircleReply" title="Answer" accessibilityLabel={`Answer ${item.title}`} onPress={() => actions.openQuestion!(item.questionId)} />;
       case "answer": return item.waiting
         ? <>
-          <Button theme={theme} compact={compact} icon="Send" title="Send" accessibilityLabel={`Send your ${item.questionId} answer to ${agentName(w)}`} loading={sendAnswer.isPending} disabled={busy} onPress={() => sendAnswer.mutate(item.questionId)} />
+          <Button theme={theme} compact={compact} icon="Send" title="Send" accessibilityLabel={`Send your ${item.questionId} answer to ${plainAgentName(w)}`} loading={sendAnswer.isPending} disabled={busy} onPress={() => sendAnswer.mutate(item.questionId)} />
           {actions.openQuestion && !compact && <Button theme={theme} compact={compact} kind="ghost" title="Open" accessibilityLabel={`Open ${item.questionId}`} onPress={() => actions.openQuestion!(item.questionId)} />}
         </>
         : <>
           <Button theme={theme} compact={compact} kind="primary" icon="RotateCcw" title="Retry" accessibilityLabel={`Send your ${item.questionId} answer again`} loading={resendAnswer.isPending} disabled={busy} onPress={() => resendAnswer.mutate(item.questionId)} />
           {actions.openAgent && <Button theme={theme} compact={compact} kind="ghost" icon="MessageSquare" title="Open agent" accessibilityLabel={`Open the agent's chat to check for your ${item.questionId} answer`} onPress={() => { const q = allQuestions(w).find(x => x.id === item.questionId); actions.openAgent!(q?.askedBy ?? w.mainAgentId); }} />}
         </>;
-      case "send": return <Button theme={theme} compact={compact} kind="primary" icon="Send" title={item.finish ? "Ask to finish" : sendButton(item.what)} accessibilityLabel={item.finish ? `Ask to finish: ${FINISH_ASK}` : `Send ${item.what} to ${agentName(w)}`} accessibilityHint={item.blocker ?? undefined} loading={deliver.isPending} disabled={busy || !!item.blocker} onPress={() => deliver.mutate(item.batchId)} />;
+      case "send": return <Button theme={theme} compact={compact} kind="primary" icon="Send" title={item.finish ? ASK_TO_CHECK : sendButton(item.what)} accessibilityLabel={item.finish ? ASK_TO_CHECK : `Send ${item.what} to ${plainAgentName(w)}`} accessibilityHint={drawn(item).blocker ?? undefined} loading={deliver.isPending} disabled={busy || !!item.blocker} onPress={() => deliver.mutate(item.batchId)} />;
       // One click merges what the button names (a-click-on-merge-merges); the sheet's confirm only when the scope can't be known.
       case "merge": return mergeControl(item.prKey, { theme, compact, fallback: actions.openPr ? () => actions.openPr!(item.prKey, "merge") : undefined }).button;
       // One click asks the people the row names (a-click-on-add-reviewers-asks); the sheet's picker only when nobody is set.
@@ -166,11 +165,13 @@ export function NeedsYouList({ workspace: w, theme, compact, actions, now = Date
   };
   // A second, quieter action after the primary and its PR link, so the link never wraps onto a line of its own.
   const secondary = (item: NeedItem) => item.kind === "person"
-    ? <Button theme={theme} compact={compact} kind="ghost" icon="RotateCcw" title={compact ? "Hand back" : "Hand back to agent"} accessibilityLabel={`Hand it back to ${agentName(w)}: ${item.title}`} loading={retryTask.isPending} disabled={busy} onPress={() => retryTask.mutate(item.taskKey)} />
+    ? <Button theme={theme} compact={compact} kind="ghost" icon="RotateCcw" title={compact ? "Hand back" : "Hand back to agent"} accessibilityLabel={`Hand it back to ${plainAgentName(w)}: ${drawn(item).title}`} loading={retryTask.isPending} disabled={busy} onPress={() => retryTask.mutate(item.taskKey)} />
     : null;
   return <LinkWorkspaceProvider workspaceId={w.id}><PrLinksProvider prs={prLinksByNumber(w.prs)}><View>
     <PagedRows items={items} theme={theme} compact={compact} noun="items" row={(item, index) => {
       const g = glyph(item, c);
+      // The words on screen (shared/plain-words.ts); the item itself keeps what keys and dismissals read.
+      const shown = drawn(item);
       // A row about one PR opens it in one click, beside its action and never instead of it.
       // A person part's own action is Open #N, so it doesn't draw the link a second time.
       let link = item.pr ? <PrLinkButton link={item.pr} theme={theme} compact={compact} /> : null;
@@ -191,19 +192,19 @@ export function NeedsYouList({ workspace: w, theme, compact, actions, now = Date
       const receipt = item.kind === "reviewers" && reviewerClick(w.id, item.prKey)?.outcome?.state === "submitted";
       const titleStyle = (base: object) => receipt ? [base, { color: c.foregroundMuted }] : base;
       // The small x, top right, on every kind (dismissing-anything-in-needs-you-sends-the-agent-nothing).
-      const x = receipt ? null : <DismissX theme={theme} compact={compact} label={`Remove ${item.kind === "question" ? item.questionId : item.title}`}
+      const x = receipt ? null : <DismissX theme={theme} compact={compact} label={`Remove ${item.kind === "question" ? item.questionId : shown.title}`}
         onPress={() => dismiss({ workspaceId: w.id, key: item.key }, { onDismissed: actions.after })} />;
       // Phones: the action sits at the row's right edge so rows never grow a second line of controls. A send batch
       // (the primary, with its task list) and Retry's pair keep their buttons full width under the row.
       // A stack's scope line and a blocker need the row's full width, so those rows put their button under the text.
       // So does a reviewers row: its one click asks the people its title names, so the title shows them in full.
-      const inline = compact && button && item.kind !== "send" && !(item.kind === "retry" && !item.exhausted) && item.kind !== "person" && item.kind !== "reviewers" && item.kind !== "stuck" && !scopeLine && !notice;
+      const inline = compact && button && item.kind !== "send" && item.kind !== "hold" && !(item.kind === "retry" && !item.exhausted) && item.kind !== "person" && item.kind !== "reviewers" && item.kind !== "stuck" && !scopeLine && !notice;
       if (inline) return <CardRow key={item.key} theme={theme} compact first={index === 0 && flush} style={flush ? { paddingHorizontal: 0 } : undefined}>
         <RevealScope style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
           <View><Icon name={g.name} size={16} color={g.color} /></View>
           <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-            {!said && <RichText numberOfLines={2} style={titleStyle(t.label)}>{item.title}</RichText>}
-            {"detail" in item && !!item.detail && !sameText(item.detail, item.title.replace(/^Q\d+ · /, "")) && <RichText linkColor={c.foreground} numberOfLines={item.kind === "answer" || item.kind === "message" ? 3 : 1} style={t.meta}>{item.detail}</RichText>}
+            {!said && <RichText numberOfLines={2} style={titleStyle(t.label)}>{shown.title}</RichText>}
+            {!!shown.detail && !sameText(shown.detail, shown.title.replace(/^Q\d+ · /, "")) && <RichText linkColor={c.foreground} numberOfLines={item.kind === "answer" || item.kind === "message" ? 3 : 1} style={t.meta}>{shown.detail}</RichText>}
           </View>
           <View>{pair ?? button}</View>
           {/* Top right, a step away from the action so a thumb aimed at it doesn't land here. */}
@@ -215,14 +216,14 @@ export function NeedsYouList({ workspace: w, theme, compact, actions, now = Date
         <RevealScope style={{ flexDirection: "row", gap: 9 }}>
           <View style={{ paddingTop: 2 }}><Icon name={g.name} size={14} color={g.color} /></View>
           <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-            {!said && <RichText style={titleStyle(compact ? t.label : t.body)}>{item.title}</RichText>}
-            {"detail" in item && !!item.detail && !sameText(item.detail, item.title.replace(/^Q\d+ · /, "")) && <RichText linkColor={c.foreground} numberOfLines={item.kind === "question" ? 2 : 3} style={t.meta}>{item.detail}</RichText>}
+            {!said && <RichText style={titleStyle(compact ? t.label : t.body)}>{shown.title}</RichText>}
+            {!!shown.detail && !sameText(shown.detail, shown.title.replace(/^Q\d+ · /, "")) && <RichText linkColor={c.foreground} numberOfLines={item.kind === "question" ? 2 : 3} style={t.meta}>{shown.detail}</RichText>}
             {scopeLine && <RichText style={t.meta}>{scopeLine}</RichText>}
             {item.kind === "question" && <QuestionState workspace={w} questionId={item.questionId} theme={theme} />}
             {item.kind === "reviewers" && <NoReviewLink repo={item.prKey.split("#")[0]} theme={theme} compact={compact} />}
             {(button || (item.kind === "send" && item.blocker)) && <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8, marginTop: 5 }}>
               {button}
-              {item.kind === "send" && item.blocker && <Text style={[t.small, { flexShrink: 1 }]}>{item.blocker}</Text>}
+              {item.kind === "send" && item.blocker && <Text style={[t.small, { flexShrink: 1 }]}>{drawn(item).blocker}</Text>}
             </View>}
             {notice ?? asked}
           </View>
@@ -293,7 +294,7 @@ function firstAsk(block: ReturnType<typeof needsYouBlock>, w: Workspace): string
   const first = block.cards[0];
   if (first?.kind === "question") return allQuestions(w).find(q => q.id === first.questionId)?.title ?? null;
   if (first) return null; // the brief's card: the count says it
-  return block.rows[0]?.title ?? null;
+  return block.rows[0] ? drawn(block.rows[0]).title : null;
 }
 
 /**

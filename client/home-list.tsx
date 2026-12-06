@@ -3,7 +3,7 @@ import { NEW_NAME } from "../shared/new-name";
 import { View, type FlatList as NativeFlatList } from "react-native";
 import { Pressable, Text } from "./text";
 import { Icon, FlatList } from "@getpaseo/plugin/client/ui";
-import { type Badge, type HomeGroupId, type HomeModel, type Workstream, blocksOn, lineBasis, lineWidth, prChipSpoken, railChips, railKeeps } from "../shared/home";
+import { drawnRow, type Badge, type HomeGroupId, type HomeModel, type Workstream, blocksOn, lineBasis, lineWidth, prChipSpoken, railChips, railKeeps } from "../shared/home";
 import { ASK_KEY, excerpt, FIELD_LABEL, type OmniboxItem, type Range, type RowHit, type SearchHit, sameHit } from "../shared/search";
 import { AskRow, PriorityLine } from "./home-chrome";
 import { age, wakeLabel, wakeShort } from "../shared/inbox";
@@ -408,7 +408,8 @@ type RowProps = { s: Workstream; sig: string; detail?: RowDetail; detailSig?: st
 const Row = memo(function Row({ s: raw, theme, dense, touch, selected, onSelect, onOpen, onMenu, menuOpen = false, hit = null, onSendNow, selectedBg, detail }: RowProps) {
   rowDraws++;
   // Title › Branch name swaps the row's title; everything else reads the workstream as built.
-  const s = detail && detail.title !== raw.title ? { ...raw, title: detail.title } : raw;
+  const built = drawnRow(raw);
+  const s = detail && detail.title !== built.title ? { ...built, title: detail.title } : built;
   const showTime = detail?.time ?? true;
   // Show › Pull request off takes the PR chip off the wide row's rail too.
   const rail = detail && !detail.pr ? { ...s, pr: null } : s;

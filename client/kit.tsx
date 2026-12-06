@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useOpenLink } from "./open-link";
 import { Platform, View, type StyleProp, type ViewStyle } from "react-native";
+import { errorText as rawErrorText } from "../shared/errors";
+import { plainText } from "../shared/plain-words";
 import { Pressable, Text } from "./text";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { type PluginSvgIcon } from "@getpaseo/plugin/client";
@@ -19,7 +21,8 @@ export function useNow(intervalMs = 30_000): number {
   return now;
 }
 
-export { errorText } from "../shared/errors";
+/** An error in people's words: the reason only, and Follow-up's own refusals plainly (shared/plain-words.ts). */
+export const errorText = (error: unknown): string => plainText(rawErrorText(error));
 
 /**
  * The type scale. Desktop values are the long-standing ones; `compact` (phones) steps body and titles up for reading at

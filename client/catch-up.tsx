@@ -1,3 +1,5 @@
+import { drawnRow } from "../shared/home";
+import { drawn, retryMove } from "../shared/plain-words";
 import { allQuestions } from "../shared/outside-run";
 import { useKept } from "./kept";
 import { floatingScopes } from "../shared/floating";
@@ -70,21 +72,25 @@ export function cardLabel(card: DeckCard, w: ListWorkspace | undefined): string 
   if (card.kind === "answer") return card.ask || "Your question";
   return card.s.line || "Finished";
 }
+/** The card's label on screen: the same words drawn plainly (a More context ask keeps cardLabel's). */
+export function cardTitle(card: DeckCard, w: ListWorkspace | undefined): string {
+  return cardLabel({ ...card, s: drawnRow(card.s), ...(card.item ? { item: drawn(card.item) } : {}) }, w);
+}
 /** The card's own word: a workspace row's word names its first item, the card names its own. */
 /** "4m ago", or "just now" (never "now ago"); empty when there's no time. */
 const agoText = (a: string) => !a ? "" : a === "now" ? "just now" : `${a} ago`;
 
-function cardWord(card: DeckCard): string {
+export function cardWord(card: DeckCard): string {
   if (card.kind === "permission") return "Permission";
   if (card.kind === "question") return card.item?.kind === "question" && card.item.state === "stopped" ? "Agent stopped" : "Question";
   if (card.kind === "finished") return "Finished";
   if (card.kind === "answer") return "Your question";
-  if (card.kind === "brief") return card.s.word ?? "Ask";
+  if (card.kind === "brief") return drawnRow(card.s).word ?? "Ask";
   switch (card.item?.kind) {
     case "merge": return "Merge"; case "reviewers": return "Add reviewers"; case "send": return "Send"; case "answer": return "Your answer";
-    case "hold": return "Paused"; case "retry": case "capped": case "message": return "Retry"; case "check": return "Check"; case "decision": return "Blocked"; case "stuck": return "Stuck";
+    case "hold": return "Paused"; case "retry": return card.item.plain?.check ? retryMove(card.item).title : "Retry"; case "capped": case "message": return "Retry"; case "check": return "Check"; case "decision": return "Blocked"; case "stuck": return "Stuck";
     case "person": return card.item.review ? "Re-review" : "Someone else";
-    default: return card.s.word ?? "Needs you";
+    default: return drawnRow(card.s).word ?? "Needs you";
   }
 }
 const cardIcon = (card: DeckCard) => card.kind === "permission" ? "ShieldQuestion" : card.kind === "question" ? "MessageCircleQuestion" : card.kind === "answer" ? "MessageSquareReply"
@@ -329,7 +335,7 @@ export function CatchUp({ theme, compact, deps, navigation, onExit }: { theme: T
       const o = session.outcomes[k]; const here = i === session.pos;
       const waiting = !o && !!session.parked[x.s.key];
       const firstOfWs = i === 0 || cardOf(session.order[i - 1])?.s.key !== x.s.key;
-      const label = cardLabel(x, xw);
+      const label = cardTitle(x, xw);
       return <View key={k}>
         {firstOfWs && <RichText plain numberOfLines={1} style={[t.small, { paddingHorizontal: 16, paddingTop: i ? 10 : 2, paddingBottom: 2, fontWeight: "600" }]}>{x.s.title}</RichText>}
         <Pressable {...({ dataSet: here ? { catchUpHere: "1" } : {} } as object)} accessibilityRole="button" accessibilityState={{ selected: here }} accessibilityLabel={`${label}${o ? `, ${o === "gone" ? "handled elsewhere" : o}` : waiting ? ", getting context" : ""}`} onPress={() => jump(i)}
@@ -355,7 +361,7 @@ export function CatchUp({ theme, compact, deps, navigation, onExit }: { theme: T
     <View style={{ maxWidth: "42%", gap: 4, alignItems: dragDir === "skip-workspace" ? "flex-end" : "flex-start" }}>
       <Icon name={dragDir === "back" ? "ChevronLeft" : wsLeft > 1 ? "ChevronsRight" : "ArrowRight"} size={18} color={c.foregroundMuted} />
       <Text style={[t.small, { fontWeight: "600" }]}>{peekWhat}</Text>
-      <RichText plain numberOfLines={2} style={[t.meta, { textAlign: dragDir === "skip-workspace" ? "right" : "left" }]}>{peekCard ? `${peekCard.s.title} · ${cardLabel(peekCard, peekCard.s.workspaceId ? live.get(peekCard.s.workspaceId) : undefined)}` : MODE.endOfDeck}</RichText>
+      <RichText plain numberOfLines={2} style={[t.meta, { textAlign: dragDir === "skip-workspace" ? "right" : "left" }]}>{peekCard ? `${peekCard.s.title} · ${cardTitle(peekCard, peekCard.s.workspaceId ? live.get(peekCard.s.workspaceId) : undefined)}` : MODE.endOfDeck}</RichText>
     </View>
   </View>;
   const main = <View style={{ flex: 1, minWidth: 0, overflow: "hidden" }} onLayout={e => { width.current = e.nativeEvent.layout.width; }} {...pan.panHandlers}>
@@ -468,12 +474,12 @@ function CardViewBody({ card, w, theme, compact, deps, navigation, gone, more, s
     </View>
     : card.kind === "item" && card.item && full
     ? <View style={{ borderRadius: 10, borderWidth: 1, borderColor: withAlpha(c.statusWarning, 0.45), overflow: "hidden" }}>
-      <NeedsYouList workspace={full} theme={theme} compact={compact} rows={[card.item]} flush actions={{ after: onDone, openAgent: openChat } as never} />
+      <NeedsYouList workspace={full} theme={theme} compact={compact} rows={[card.item]} flush actions={{ after: onDone, openAgent: id => navigation?.openAgent({ agentId: id }) }} />
     </View>
     : card.kind === "permission" ? <PermissionCard s={s} theme={theme} compact={compact} onDone={onDone} />
     : card.kind === "brief" ? <BriefAsk s={s} theme={theme} compact={compact} deps={deps} onDismissed={onDone} />
     : <View style={{ gap: 10 }}>
-      <Text style={compact ? t.ask : [t.body, { fontSize: 15, lineHeight: 21, fontWeight: "600" }]}>{s.line || "The agent finished its turn."}</Text>
+      <Text style={compact ? t.ask : [t.body, { fontSize: 15, lineHeight: 21, fontWeight: "600" }]}>{drawnRow(s).line || "The agent finished its turn."}</Text>
       <Text style={t.meta}>Nothing to decide. Sign it off once you've read it, or reply.</Text>
       <View style={{ flexDirection: "row", gap: 8 }}><Button theme={theme} compact={compact} grow={compact} kind="primary" icon="Check" title="Sign off" onPress={() => { if (s.agentId) void deps.sources.inbox.signOff([s.agentId]); onDone(); }} /></View>
     </View>;
@@ -547,7 +553,7 @@ function CardViewBody({ card, w, theme, compact, deps, navigation, gone, more, s
 function PermissionCard({ s, theme, compact, onDone }: { s: DeckCard["s"]; theme: Theme; compact: boolean; onDone: () => void }) {
   const agent = useAgentLive(s.agentId);
   const t = text(theme.colors, compact);
-  if (!agent.permissions.length) return <Text style={t.ask}>{s.line || "Permission"}</Text>;
+  if (!agent.permissions.length) return <Text style={t.ask}>{drawnRow(s).line || "Permission"}</Text>;
   return <View style={{ gap: 10 }}>{agent.permissions.map(p => <PermissionBlock key={p.id} p={p} theme={theme} compact={compact} busy={false} primary
     onRespond={r => { void agent.handle?.respondToPermission({ requestId: p.id, response: r as never }); onDone(); }} />)}</View>;
 }
@@ -556,7 +562,7 @@ function BriefAsk({ s, theme, compact, deps, onDismissed }: { s: DeckCard["s"]; 
   const read = useRpc(inboxBriefRpc);
   const brief = useQuery({ queryKey: ["follow-up", "home-brief", s.agentId, "catch-up"], queryFn: () => read({ agentId: s.agentId! }), enabled: !!s.agentId });
   const b = liveBrief(brief.data?.brief);
-  if (!b) return <Text style={text(theme.colors, compact).ask}>{s.line}</Text>;
+  if (!b) return <Text style={text(theme.colors, compact).ask}>{drawnRow(s).line}</Text>;
   return <BriefCard {...({ embedded: true, item: { data: b }, theme, layout: { compact }, agentId: s.agentId, deps: deps.briefDeps, onDismissed } as unknown as Parameters<typeof BriefCard>[0])} />;
 }
 

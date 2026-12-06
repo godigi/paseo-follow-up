@@ -1,3 +1,4 @@
+import { drawn, plainFinishLine } from "../shared/plain-words";
 import { allQuestions, ownerPillShows, withoutOwnerItems } from "../shared/outside-run";
 import { useKept } from "./kept";
 import { useState, useSyncExternalStore } from "react";
@@ -10,7 +11,7 @@ import { useRpc, type PluginButtonContentProps, type PluginButtonIconProps, type
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { browserStatusRpc } from "../shared/contracts";
 import { activeNeeds, needsYou, type NeedItem } from "../shared/attention";
-import { briefQuestionIds, echoedItems, HEADLINE_ICON, todoLine, HEADLINE_TONE, pillState, todoLabel, withoutBriefQuestions, type PillState } from "../shared/headline";
+import { drawnHead, briefQuestionIds, echoedItems, HEADLINE_ICON, todoLine, HEADLINE_TONE, pillState, todoLabel, withoutBriefQuestions, type PillState } from "../shared/headline";
 import { snoozeUntil, type InboxRow } from "../shared/inbox";
 import { laterChoices } from "../shared/row-menu";
 import { isOpen as questionOpen } from "../shared/questions";
@@ -50,7 +51,7 @@ export function targets(rows: InboxRow[], workspaces: ListWorkspace[], now: numb
 }
 
 const stateFor = (t: Target | undefined, recent: { agentIds: string[]; at: number; kind?: "sign_off" | "later" | "later_ws" } | null, now: number, done = false): PillState =>
-  t ? pillState({ row: t.row, items: t.items, recent, done, now, run: t.workspace?.mainAgentId === t.agentId ? t.workspace.outsideRun : null }) : null;
+  t ? pillState({ row: t.row, items: t.items, recent, done, now, run: t.workspace?.mainAgentId === t.agentId ? t.workspace.outsideRun : null, plainDone: t.workspace?.mainAgentId === t.agentId ? plainFinishLine(t.workspace, now) : null }) : null;
 
 function useTarget(deps: Deps, agentId: string, workspaceId: string) {
   useReviewerSettings();
@@ -98,10 +99,10 @@ export function contributeFollowUpPill(client: PluginClientContext, deps: Deps) 
     }
     for (const [agentId, { target, state }] of wanted) try {
       const undo = state.mode === "undo";
-      const label = undo ? state.label : state.headline.label;
+      const label = undo ? state.label : drawnHead(state.headline).label;
       // The tooltip (and accessible name) says whose pill it is and what kind of ask. On phones the host shows it as the
       // sheet's title right above the popover, which carries the ask itself in full, so the title doesn't repeat it.
-      const title = undo ? `Follow-up · ${state.label === "Done" ? "Done" : UNDO_TITLE[recent?.kind ?? "sign_off"] ?? "Signed off"}` : `Follow-up · ${state.headline.label}`;
+      const title = undo ? `Follow-up · ${state.label === "Done" ? "Done" : UNDO_TITLE[recent?.kind ?? "sign_off"] ?? "Signed off"}` : `Follow-up · ${drawnHead(state.headline).label}`;
       const key = `${state.mode}|${label}|${title}`;
       // Always a popover, Undo included: Paseo 0.16 draws a chevron on popover pills, so switching kinds for the undo
       // window made the chevron and the pill's width jump (tests/pill-popover.test.ts).
@@ -173,14 +174,14 @@ export function PillPopover(props: PluginButtonContentProps & { deps: Deps }) {
   const asking = !!w && allQuestions(w).some(q => questionOpen(q) && !q.outside?.answeredThere && !asked.has(q.id));
   const items = w ? withoutBriefQuestions(needsYou(w, now), row) : [];
   const done = (work: () => void) => { props.close(); work(); };
-  const headline = state && state.mode !== "undo" ? state.headline : null;
+  const headline = state && state.mode !== "undo" ? drawnHead(state.headline) : null;
   // an-ask-outranks-a-pr-flag: while the workspace has something to act on, the popover leads with it and Sign off
   // steps back to secondary (one primary per popover, on every device).
   const askFirst = flagged && !!w && (asking || items.length > 0);
   const count = todoLine({ flagged, todo: state?.mode === "flag" ? state.todo : 0, section: !!w && (asking || items.length > 0), askFirst });
   const tone = headline ? headlineColor(HEADLINE_TONE[headline.key], c) : c.foregroundMuted;
   // say-it-once: a to-do that only repeats the headline keeps its controls, not its title.
-  const echoed = flagged ? echoedItems(items, headline, row) : new Set<string>();
+  const echoed = flagged ? echoedItems(items.map(drawn), headline, row) : new Set<string>();
   // The count is said once (todoLine): the header's meta when the ask leads, else the section header when items show.
   const countText = todoLabel(items.length ? items : withoutBriefQuestions(target.items, row));
 
@@ -191,7 +192,7 @@ export function PillPopover(props: PluginButtonContentProps & { deps: Deps }) {
       ? <QuestionStepper workspace={w} theme={props.theme} compact={touch} bodyMaxHeight={touch ? undefined : 200} onDetails={setQuestion} onAnswered={() => deps.live.refresh()} />
       : <NeedsYouList workspace={w} theme={props.theme} compact={touch} flush untitled={echoed}
         actions={{ after: () => deps.live.refresh(), openPr: (key, intent) => setSheet({ key, intent }), openQuestion: setQuestion }} />}
-    {asking && items.some(i => i.kind !== "question" && !echoed.has(i.key)) && <Text numberOfLines={2} style={t.small}>Also: {items.filter(i => i.kind !== "question" && !echoed.has(i.key)).map(i => i.title).join(" · ")}</Text>}
+    {asking && items.some(i => i.kind !== "question" && !echoed.has(i.key)) && <Text numberOfLines={2} style={t.small}>Also: {items.filter(i => i.kind !== "question" && !echoed.has(i.key)).map(i => drawn(i).title).join(" · ")}</Text>}
     {full && <PrSheet workspace={full} prKey={sheet?.key ?? null} intent={sheet?.intent ?? null} theme={props.theme} compact={touch} browserReady={browser.data?.ready ?? false} onClose={() => { setSheet(null); deps.live.refresh(); }} />}
     {full && <QuestionSheet workspace={full} questionId={question} theme={props.theme} compact={touch} onClose={() => { setQuestion(null); deps.live.refresh(); }} />}
   </View>;

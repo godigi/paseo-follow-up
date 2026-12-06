@@ -1,3 +1,4 @@
+import { drawn } from "../shared/plain-words";
 import { useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useKept } from "./kept";
 import { LinkWorkspaceProvider, openLinkQuietly } from "./open-link";
@@ -419,7 +420,7 @@ function BriefCardBody({ item, theme, layout, agentId, deps, embedded = false, s
   const b = shown.brief;
   // One predicate decides whether the brief's own words draw (briefCardShown, inside briefCardAsk): beside what Needs you
   // holds, a brief without an ask points at it instead (a-brief-without-an-ask-never-sits-beside-needs-you).
-  const askText = briefCardAsk(b, agentId ? deps.row?.(agentId) : null, workspace ? needsYou(workspace, Date.now()) : []);
+  const askText = briefCardAsk(b, agentId ? deps.row?.(agentId) : null, workspace ? needsYou(workspace, Date.now()).map(drawn) : []);
   // A refusal that means "already answered or replaced" isn't a failure: re-read, and the card shows what happened.
   const reconcile = (e?: unknown) => { if (e !== undefined) notice(mootNote(e), toast); setError(null); void cache.invalidateQueries({ queryKey: liveBriefKey(agentId) }); if (row.workspaceId) void cache.invalidateQueries({ queryKey: workspaceKey(row.workspaceId) }); };
   const now = useNow(60_000);

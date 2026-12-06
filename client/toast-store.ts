@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import type { ToastApi } from "@getpaseo/plugin/client/ui";
 import { errorText, isMoot, sentence } from "../shared/errors";
+import { plainText } from "../shared/plain-words";
 
 /**
  * Follow-up's one toast system, the part without React Native: the store, `runAction` and the question openers.
@@ -156,7 +157,7 @@ export async function runAction<T>(opts: ActionSpec<T>, key?: string): Promise<b
     if (opts.reconcile && isMoot(error)) { opts.reconcile(error); return false; }
     opts.onError?.(error);
     const failure = typeof opts.failure === "function" ? opts.failure(error) : opts.failure ?? `${opts.label} didn't work`;
-    const reason = errorText(error);
+    const reason = plainText(errorText(error));
     if (opts.shownBy && await onScreen(opts.shownBy)) { opts.reopen?.(); return false; }
     if (hasToastHost()) {
       const actions: ToastAction[] = [{ label: "Retry", onPress: () => void runAction(opts, key) }];

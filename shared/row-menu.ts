@@ -1,3 +1,4 @@
+import { ASK_TO_CHECK, retryMove } from "./plain-words";
 import type { NeedItem } from "./attention";
 import type { Workstream } from "./home";
 import type { ListWorkspace as Workspace } from "./list";
@@ -205,8 +206,8 @@ export function rowMenu(input: RowMenuInput): RowMenuSection[] {
   const hold = needs.some(i => i.kind === "hold");
   add("fix", w ? [
     hold && { key: "clear_hold", action: "clear_hold", label: "Resume follow-up", icon: "Play" },
-    send?.kind === "send" && { key: `send_repairs:${send.batchId}`, action: "send_repairs", label: `Send ${send.what}`, icon: "Send", arg: send.batchId },
-    retry?.kind === "retry" && { key: `retry_batch:${retry.batchId}`, action: "retry_batch", label: "Retry", icon: "RotateCcw", arg: retry.batchId },
+    send?.kind === "send" && { key: `send_repairs:${send.batchId}`, action: "send_repairs", label: send.finish ? ASK_TO_CHECK : `Send ${send.what}`, icon: "Send", arg: send.batchId },
+    retry?.kind === "retry" && { key: `retry_batch:${retry.batchId}`, action: "retry_batch", label: retryMove(retry).title, icon: "RotateCcw", arg: retry.batchId },
   ] : []);
 
   // 4. Go somewhere.

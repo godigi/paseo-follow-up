@@ -4,6 +4,8 @@ import { newestId } from "./sort";
 import type { ListWorkspace as Workspace } from "./list";
 import { followUpObligations, recoveryBatch } from "./follow-up";
 import { shortRefs } from "./attention";
+import { CHECK_TASK, NOT_CONFIRMED, plainResult, recordedConfirmation } from "./plain-words";
+import { completionCheck } from "./model";
 import { isGithubFlow, prRefs } from "./pr-actions";
 import { answerLabel, answerStatus, closedLine } from "./questions";
 import { runActivity } from "./outside-run";
@@ -43,17 +45,23 @@ export function activity(w: Workspace): Activity[] {
     }
     if (!b.sentAt) continue;
     const n = sendItems(b.tasks);
-    rows.push({ key: `sent:${b.id}`, at: b.sentAt, icon: "Send", tone: "muted", text: `Sent ${n} to the main agent`, detail: b.tasks.map(t => shortRefs(t.title, w)).join(" · "), took: null });
+    const check = completionCheck(b);
+    const confirmed = recordedConfirmation(b, w);
+    const result = (confirmed ? "Confirmed finished." : plainResult(b)) || null;
+    rows.push({ key: `sent:${b.id}`, at: b.sentAt, icon: "Send", tone: "muted", text: `Sent ${n} to the agent`, detail: b.tasks.map(t => t.kind === "completion" ? CHECK_TASK : shortRefs(t.title, w)).join(" · "), took: null });
     // A human-only outcome (Batch.humanOnly) isn't finished work: it waits on a person.
     if (b.settledAt && b.state === "completed" && b.humanOnly) rows.push({ key: `done:${b.id}`, at: b.settledAt, icon: "UserRound", tone: "warning", text: `${n} ${b.tasks.length === 1 ? "waits" : "wait"} on a person, not the agent`, detail: b.result || null, took: duration(b.sentAt, b.settledAt) });
     // The agent is already on it (Batch.inProgress): progress, not a finish and not a failure, so no "took".
-    else if (b.settledAt && b.state === "completed" && b.inProgress) rows.push({ key: `done:${b.id}`, at: b.settledAt, icon: "Hourglass", tone: "muted", text: `Main agent is already on ${n}`, detail: b.result || null, took: null });
+    else if (b.settledAt && b.state === "completed" && b.inProgress) rows.push({ key: `done:${b.id}`, at: b.settledAt, icon: "Hourglass", tone: "muted", text: `The agent is already on ${n}`, detail: result, took: null });
     // Moved on since it went out (Batch.movedOn): updated, sent again, or no longer needed. Never a failure on screen.
     // The detail is the agent's own words; Follow-up's own reason would only repeat the title (gone keeps it: it names
     // what ended, "#270 merged").
-    else if (b.movedOn) rows.push({ key: `stopped:${b.id}`, at: b.settledAt ?? b.movedOn.at, icon: b.movedOn.why === "gone" ? "CircleSlash" : "RefreshCw", tone: "muted", text: b.movedOn.why === "changed" ? `${changedOnGithub(b, w)} · ${sentAgain(b, w) ? "sent again with what's new" : "the next message says what's new"}` : b.movedOn.why === "gone" ? `${n} no longer needed` : `${n} sent again`, detail: b.result && (b.movedOn.why === "gone" || b.result !== b.movedOn.reason) ? b.result : null, took: b.settledAt ? duration(b.sentAt, b.settledAt) : null });
-    else if (b.settledAt && b.state === "completed") rows.push({ key: `done:${b.id}`, at: b.settledAt, icon: "Wrench", tone: "success", text: `Main agent finished ${n}`, detail: b.result || null, took: duration(b.sentAt, b.settledAt) });
-    else if (b.settledAt && ["blocked", "cancelled"].includes(b.state)) rows.push({ key: `stopped:${b.id}`, at: b.settledAt, icon: "OctagonAlert", tone: b.state === "blocked" ? "danger" : "muted", text: b.state === "blocked" ? `${n} didn't finish` : `${n} cancelled`, detail: b.result || null, took: duration(b.sentAt, b.settledAt) });
+    else if (b.movedOn) rows.push({ key: `stopped:${b.id}`, at: b.settledAt ?? b.movedOn.at, icon: b.movedOn.why === "gone" ? "CircleSlash" : "RefreshCw", tone: "muted", text: b.movedOn.why === "changed" ? `${changedOnGithub(b, w)} · ${sentAgain(b, w) ? "sent again with what's new" : "the next message says what's new"}` : b.movedOn.why === "gone" ? `${n} no longer needed` : `${n} sent again`, detail: b.result && (b.movedOn.why === "gone" || b.result !== b.movedOn.reason) ? result : null, took: b.settledAt ? duration(b.sentAt, b.settledAt) : null });
+    // A check whose turn ended with no answer is not a finish.
+    else if (b.settledAt && b.state === "completed" && check && b.unacknowledged) rows.push({ key: `done:${b.id}`, at: b.settledAt, icon: "CircleHelp", tone: "muted", text: "The check ended without an answer", detail: result, took: duration(b.sentAt, b.settledAt) });
+    else if (b.settledAt && b.state === "completed" && check) rows.push({ key: `done:${b.id}`, at: b.settledAt, icon: confirmed ? "CircleCheck" : "CircleHelp", tone: confirmed ? "success" : "muted", text: confirmed ? "Check answered" : NOT_CONFIRMED, detail: result, took: duration(b.sentAt, b.settledAt) });
+    else if (b.settledAt && b.state === "completed") rows.push({ key: `done:${b.id}`, at: b.settledAt, icon: "Wrench", tone: "success", text: `The agent finished ${n}`, detail: result, took: duration(b.sentAt, b.settledAt) });
+    else if (b.settledAt && ["blocked", "cancelled"].includes(b.state)) rows.push({ key: `stopped:${b.id}`, at: b.settledAt, icon: "OctagonAlert", tone: b.state === "blocked" ? "danger" : "muted", text: b.state === "blocked" ? `${n} didn't finish` : `${n} cancelled`, detail: result, took: duration(b.sentAt, b.settledAt) });
   }
   for (const p of w.prs) if (p.snapshot?.state === "MERGED" && p.snapshot.mergedAt)
     rows.push({ key: `merged:${p.key}`, at: p.snapshot.mergedAt, icon: "GitMerge", tone: "merged", text: `#${p.number} merged`, detail: p.snapshot.title, took: null });
@@ -86,7 +94,7 @@ export function activity(w: Workspace): Activity[] {
     rows.push({ key: `task:${o.id}`, at: o.finishedAt, icon: o.status === "done" ? "ListChecks" : "CircleSlash", tone: o.status === "done" ? "success" : "muted", text: `${o.status === "done" ? "Task done" : "Task waived"} · ${o.title}`, detail: o.evidence?.trim() || null, took: null });
   // Another plugin's run: when it started and finished, in its owner's name (shared/outside-run.ts runActivity).
   rows.push(...runActivity(w.outsideRun));
-  if (w.completion) rows.push({ key: "done", at: w.completion.declaredAt, icon: "CircleCheck", tone: "success", text: "Main agent declared Done", detail: null, took: null });
+  if (w.completion) rows.push({ key: "done", at: w.completion.declaredAt, icon: "CircleCheck", tone: "success", text: "Confirmed finished", detail: null, took: null });
   return rows.filter(r => Number.isFinite(Date.parse(r.at))).sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || newestId(a.key, b.key));
 }
 

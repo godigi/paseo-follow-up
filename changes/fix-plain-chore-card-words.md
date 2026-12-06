@@ -1,0 +1,2 @@
+- Follow-up's own chore cards read in plain words: a finish check says it's not yet confirmed and offers Ask an agent to check, a stuck one says whether it only queues another, and a task an agent can't do says so.
+- An agent's own words on those cards are labelled as theirs, only when Follow-up can show the agent wrote them. Cards you removed or put off stay that way.

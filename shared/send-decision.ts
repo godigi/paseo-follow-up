@@ -1,3 +1,4 @@
+import { completionCheck } from "./model";
 import type { Task, Batch as StoredBatch } from "./model";
 import type { ListBatch as Batch, ListWorkspace as Workspace } from "./list";
 import { recoveryBatch } from "./follow-up";
@@ -256,6 +257,24 @@ export function mootReason(w: Pick<Workspace, "prs">, b: Pick<Batch, "tasks">): 
  */
 export const agentAnswered = (b: Pick<StoredBatch, "state" | "sentAt" | "acknowledgmentError" | "unacknowledged" | "tasks">) =>
   b.state === "blocked" && !!b.sentAt && !b.acknowledgmentError && !b.unacknowledged && !recoveryBatch(b);
+
+/**
+ * A blocked message or completed finish check's result is the agent's own answer, as the record shows it: it went out, settled, and any refused
+ * acknowledgment came after (which leaves the answer as it was). A list copy drops the refusal, so it carries the
+ * worker's reading of the whole record (`agentAnswer`, shared/list.ts). Stricter than agentAnswered: anything older or
+ * ambiguous is nobody's quotation (plain-words-are-drawn-never-stored).
+ */
+export function answeredByAgent(b: Pick<Batch, "state" | "sentAt" | "settledAt" | "unacknowledged" | "tasks"> & { acknowledgmentError?: StoredBatch["acknowledgmentError"]; agentAnswer?: boolean }): boolean {
+  if (b.agentAnswer !== undefined) return b.agentAnswer;
+  if (!(b.state === "blocked" || b.state === "completed" && completionCheck(b)) || !b.sentAt || !b.settledAt || b.unacknowledged || recoveryBatch(b)) return false;
+  return !b.acknowledgmentError || Date.parse(b.acknowledgmentError.at) >= Date.parse(b.settledAt);
+}
+
+/** A refusal is Follow-up's text only when it matches the persisted error and no accepted answer takes precedence. */
+export function refusedAcknowledgment(b: Pick<Batch, "result"> & { acknowledgmentError?: StoredBatch["acknowledgmentError"] }): boolean {
+  const err = b.acknowledgmentError;
+  return !!err && b.result === `Acknowledgment was refused for agent ${err.agentId}: ${err.error}`;
+}
 
 /**
  * A stuck batch whose exact conditions are gone but whose task is still open with new content (the same review, new
