@@ -14,7 +14,7 @@ import { copyOnAccess, detach, peek, type Changes } from "./cow";
 import { z } from "zod";
 import { BRIEF_ORIGINS_MAX, briefOriginSchema, emptyInbox, entrySchema, expired, inboxStateSchema, newEntry, reduce, StaleSignOff, type Entry, type InboxEvent, type InboxRow, type InboxState, type Reason, liveFlag, withoutRunState, FACT_REASONS, prEndEvent, reviewersBriefPr, markNotified, notifiedBefore, prNotice, pruneNotified } from "../shared/inbox";
 import type { State as FollowState, Workspace as FollowWorkspace } from "../shared/model";
-import { reviewersAskStands } from "../shared/attention";
+import { askAfterLater, reviewersAskStands } from "../shared/attention";
 import { followUpObligations } from "../shared/follow-up";
 import { configuredReviewers, reviewerLabel, withoutAuthor } from "../shared/reviewers";
 import { classify, compactionOnly, finishedReply, turnPrompt, type Sources } from "./inbox-classifier";
@@ -367,6 +367,7 @@ export class Inbox {
     await this.store.mutate(state => {
       for (const { agentId, event, brief } of events) {
         const prev = peek(state.entries[agentId]) ?? newEntry(agentId);
+        if (event.type === "unsnooze" && event.seq !== undefined && event.seq !== prev.seq) continue;
         const next = reduce(prev, event, at);
         state.entries[agentId] = next;
         const steps = [autoBrief(event, prev), brief?.(prev, next, at) ?? null].filter((s): s is BriefEvent => !!s);
@@ -846,7 +847,16 @@ export class Inbox {
     // An event whose state the entry already notified changes nothing (reduce dedupes it), and every tick re-derives the
     // same facts for ~400 PRs: drop those before apply, so a quiet tick neither copies the inbox nor builds briefs.
     const unseen = events.filter(({ agentId, event }) => !("dedupeKey" in event) || !notifiedBefore(state.entries[agentId], event.dedupeKey));
-    await this.apply(await Promise.all(unseen.map(async ({ agentId, event }) => ({ agentId, event, brief: await this.prBrief(agentId, event) }))));
+    const now = this.now();
+    const wakes = follow.workspaces.flatMap(w => {
+      if (!w.enable_tracking || w.archived || !w.mainAgentId) return [];
+      const entry = state.entries[w.mainAgentId];
+      // The inbox may change while PR briefs are prepared. The sequence pins both the flag and its Later.
+      if (!entry?.needs || !entry.snooze || entry.goneAt || !askAfterLater(w, entry.snooze.at, now)) return [];
+      return [{ agentId: w.mainAgentId, event: { type: "unsnooze" as const, seq: entry.seq } }];
+    });
+    const briefs = await Promise.all(unseen.map(async ({ agentId, event }) => ({ agentId, event, brief: await this.prBrief(agentId, event) })));
+    await this.apply([...wakes, ...briefs]);
     // A PR's record lives while some workspace tracks it: prune the rest (only when something goes).
     const tracked = new Set(follow.workspaces.flatMap(w => w.prs.map(p => p.key)));
     const before = (await this.store.snapshot()).entries;

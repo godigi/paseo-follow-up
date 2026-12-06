@@ -1,0 +1,2 @@
+- Open questions and answers that still need you stay in Needs you while agents work. Catch up shows each once.
+- A new open question brings back the main agent's row from Later. The workspace's own Later still applies.

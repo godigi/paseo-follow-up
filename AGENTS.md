@@ -2484,6 +2484,16 @@ These are product rules. Each has tests, and breaking one is a bug even when the
    `scripts/screenshots.mjs --only notes-after-update` (an update under an open web client whose connection drops
    meanwhile; writes `notes-after-update.json`).
 
+199. **Open questions stay in Needs you while agents run** (`an-open-question-stays-in-needs-you-while-agents-run`).
+   Home's main-agent row or workspace row owns its active questions and answers waiting for the developer.
+   The sidebar reads the same model. Catch up deals each once, with separate contributor permissions and unrelated
+   briefs. A card that leaves the live deck cannot act. Returned cards reopen in the same session, and the end
+   screen counts outstanding cards. Workspace Later keeps its current-needs rule. A newer open question clears
+   the main flag's reminder on an eligible inbox pass, using the observed flag and snooze sequence at the write.
+   Guarded by `openAskViolations`, `tests/open-questions-running.test.ts`, `tests/open-questions-worker.test.ts`
+   and `tests/open-questions-client.test.ts`
+   ([docs/needs-you.md](docs/needs-you.md#catch-up)).
+
 ## Bugs
 
 Every bug is fixed for its whole class:

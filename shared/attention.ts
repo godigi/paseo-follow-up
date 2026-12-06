@@ -248,6 +248,20 @@ export function activeNeeds(w: Workspace, now = Date.now()): NeedItem[] {
   return workspaceSnoozed(w, items, now) ? [] : items;
 }
 
+export const isWorkspaceAsk = (item: NeedItem) => item.kind === "question" || item.kind === "answer";
+
+/** Source clocks can be ahead. A future ask becomes eligible at its timestamp, so it cannot repeatedly wake Later. */
+export function askAfterLater(w: Workspace, at: string, now: number): boolean {
+  const asks = needsYou(w, now).filter(i => i.kind === "question");
+  if (!asks.length) return false;
+  const since = Date.parse(at);
+  const asked = new Map([...w.questions, ...outsideQuestions(w)].map(q => [q.id, Date.parse(q.askedAt)]));
+  return asks.some(i => {
+    const time = asked.get(i.questionId);
+    return time !== undefined && time > since && time <= now;
+  });
+}
+
 /**
  * Whether a PR asks the developer to add reviewers. The one predicate for Needs you's reviewers item and the inbox's
  * "Add reviewers" flag (server/inbox.ts followUpEvents), so the two never disagree: an open, non-draft PR with no

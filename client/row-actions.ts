@@ -51,11 +51,11 @@ export function useRowMenu(host: RowMenuHost) {
     const deps = () => current.current;
     const build = (s: Workstream) => {
       const { sources: { inbox, live, paseo }, prefillAsk, overseerOn } = deps().host;
-      const row = s.agentId ? inbox.rows().find(r => r.agentId === s.agentId) ?? null : null;
+      const row = s.agentId && s.key === `agent:${s.agentId}` ? inbox.rows().find(r => r.agentId === s.agentId) ?? null : null;
       const w = s.workspaceId ? live.get(s.workspaceId) ?? null : null;
       const needs = w ? needsYou(w) : [];
-      // A workspace-only Needs-you row: Home's own row for the workspace, with needs and no agent flag behind it.
-      const wsOnly = !!w && s.key === `ws:${w.id}` && needs.length > 0 && !row?.needs;
+      // A workspace-only Needs-you row: Home's own row acts on the workspace even if its agent has a dropped flag.
+      const wsOnly = !!w && s.key === `ws:${w.id}` && needs.length > 0;
       const wsSnooze = wsOnly && w!.snooze && workspaceSnoozed(w!, needs, Date.now()) ? w!.snooze : null;
       const workspaceLater = wsOnly ? { snoozedUntil: wsSnooze ? wakeLabel({ until: wsSnooze.until, at: wsSnooze.at }, Date.now()) || null : null } : null;
       const listed = s.workspaceId ? paseo.get(s.workspaceId) : undefined;

@@ -2,7 +2,7 @@ import { CHECKS_NOT_STARTED, PR_CHECKING_WORD, checksState } from "./pr-status";
 import { finishedTask } from "./finished";
 import type { ArchiveFacts } from "./row-menu";
 import { sendingOf, type Sending } from "./sending";
-import { liveLine, needsYou, prTone, stackOrder, workspaceSnoozed, type NeedItem, type PrTone } from "./attention";
+import { activeNeeds, isWorkspaceAsk, liveLine, needsYou, prTone, stackOrder, workspaceSnoozed, type NeedItem, type PrTone } from "./attention";
 import { activity, type Activity } from "./activity";
 import { followUpObligations, recoveryBatch } from "./follow-up";
 import { sayNew, rowWord, flagHeadline, HEADLINE_ICON, HEADLINE_TONE, HEADLINE_WORD, workspaceHeadline, withoutBriefQuestions, type Headline, type HeadlineKey, type HeadlineTone } from "./headline";
@@ -348,6 +348,11 @@ export function buildHome(input: { rows: InboxRow[]; tracked: Workspace[]; paseo
   const project = (id: string | null) => id ? paseo.get(id)?.project ?? null : null;
   const out: Workstream[] = [];
   const covered = new Set<string>();
+  const asksMemo = new Map<string, boolean>();
+  const asksHere = (w: Workspace) => {
+    if (!asksMemo.has(w.id)) asksMemo.set(w.id, activeNeeds(w, now).some(isWorkspaceAsk));
+    return asksMemo.get(w.id)!;
+  };
   /** Any root agent per workspace, so a workspace row can still show the agent's tail. */
   const anyAgent = new Map<string, string>();
 
@@ -362,13 +367,16 @@ export function buildHome(input: { rows: InboxRow[]; tracked: Workspace[]; paseo
     const fate = section === "needs" ? flagFate(row, now, !!row.workspaceId && archived.has(row.workspaceId)) : "show";
     if (fate === "drop") continue;
     const w = row.workspaceId ? tracked.get(row.workspaceId) : undefined;
+    const main = w?.mainAgentId === row.agentId;
+    const separateAsks = !!w && asksHere(w);
+    const covers = !separateAsks || main;
     // Paseo's live workspace list names the workspace (a rename shows at once); the inbox's copy can be a minute old.
     const live = row.workspaceId && row.workspaceTitle ? paseo.get(row.workspaceId)?.name : undefined;
     const t = rowTitle(live ? { ...row, workspaceTitle: live } : row);
     const base = { key: `agent:${row.agentId}`, agentId: row.agentId, workspaceId: row.workspaceId, title: t.primary, agent: t.agent, project: project(row.workspaceId), readyToArchive: false };
     if (section === "needs") {
       // The workspace's items go with its main agent's flag; another root agent's flag stands on its own.
-      const items = w && w.mainAgentId === row.agentId ? withoutBriefQuestions(needsYou(w, now), row) : [];
+      const items = w && main ? withoutBriefQuestions(activeNeeds(w, now), row) : [];
       const h = flagHeadline(row, now, items, w && w.mainAgentId === row.agentId ? w.outsideRun : null);
       if (!h) continue;
       // a-headline-says-only-what-is-new: the row's chip names its PR, so the line drops that ref ("on #240").
@@ -377,18 +385,19 @@ export function buildHome(input: { rows: InboxRow[]; tracked: Workspace[]; paseo
       const group = fate === "older" && !(w && needsYou(w, now).length) ? "older" : "needs";
       out.push(make({ ...base, group, tier: tierOf(h.key), icon: HEADLINE_ICON[h.key], tone: HEADLINE_TONE[h.key], word: rowWord(h),
         line: line === rowWord(h) ? "" : line, badges: badges({ headline: h, row, workspace: w, items }), pr: chip, at: askedAt(h, items, w) ?? row.needs!.since }));
-      if (row.workspaceId) covered.add(row.workspaceId);
+      if (covers && row.workspaceId) covered.add(row.workspaceId);
     } else if (section === "later") {
       const h = flagHeadline({ ...row, snooze: null }, now);
       out.push(make({ ...base, group: "later", tier: null, icon: "AlarmClock", tone: "muted", word: h ? rowWord(h) : null,
         line: h && sayNew(h.line, { chip: prChip(w)?.label }) !== rowWord(h) ? sayNew(h.line, { chip: prChip(w)?.label }) : "", badges: [], pr: prChip(w), at: row.needs?.since ?? null, wakeAt: row.snooze?.until ?? null }));
-      if (row.workspaceId) covered.add(row.workspaceId);
+      if (covers && row.workspaceId) covered.add(row.workspaceId);
     } else if (section === "running") {
+      if (separateAsks && main) continue;
       const sending = w && w.mainAgentId === row.agentId ? sendingOf(w, now, { held }) : null;
       if (sending) out.push(make({ ...base, group: "sending", tier: null, icon: sendingIcon(sending), tone: "running", word: null, line: sending.line, badges: [], pr: prChip(w), at: sending.state === "sent" ? sending.when ?? row.lastActivityAt : row.lastActivityAt, sendNow: sendNowOf(sending) }));
       else out.push(make({ ...base, group: "running", tier: null, icon: row.resumesAt ? "CirclePause" : "LoaderCircle", tone: "running",
         word: null, ...(row.resumesAt ? { line: "Paused at the usage limit" } : agentLine(w, row.agentId, row, now, "Working")), badges: [], pr: prChip(w), at: row.lastActivityAt }));
-      if (row.workspaceId) covered.add(row.workspaceId);
+      if (covers && row.workspaceId) covered.add(row.workspaceId);
     }
   }
 
@@ -555,7 +564,7 @@ export type BriefPaneModel = {
 
 const MOVE: Partial<Record<HeadlineKey, string>> = {
   permission: "It's waiting on a permission.", error: "It stopped on an error.", paused: "It's paused until you look.", blocked: "Follow-up is blocked on it.",
-  decision: "The agent is blocked on your answer.", question: "The agent is waiting on your answer.", merge: "It's approved and ready to merge.",
+  decision: "The agent is blocked on your answer.", question: "There’s a question to answer.", merge: "It's approved and ready to merge.",
   reviewers: "Its PR has no reviewers yet.", repairs: "Fixes are ready to send.", finish: "Its work is in: ask the main agent to check and declare Done.", review: "It has review feedback.", action: "It needs something only you can do.",
   finished: "It finished and is waiting for your sign-off.", pr_closed: "Its PR closed without merging.", pr_merged: "Its PR merged.",
 };

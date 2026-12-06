@@ -132,8 +132,15 @@
 - **Workspace Later.** A workspace-only Needs-you row (a hold, repairs to send, a question with no agent flag) has no
   inbox flag to snooze. Its Later (row menu, `snooze_workspace`, `follow.control` `snooze`) sets `Workspace.snooze`
   over the needs it covers (`needKey`). `workspaceSnoozed()` in `shared/attention.ts` keeps the row in Later until the time passes or a new need
-  appears; Bring back now clears it. Every count (the header dot, the pill, Home) goes through `activeNeeds()`, so none
+  appears. It can resume if that need goes away. Bring back now clears it. Every count (the header dot, the pill, Home) goes through `activeNeeds()`, so none
   counts a workspace in Later; the panel's card stays, reading "Later until …". The Undo bar undoes it like an agent's Later. Invariant `snooze-can-wake`.
+- **A newer open question ends the main agent's Later.** On the next eligible inbox pass, a question stamped
+  after the reminder clears that reminder permanently, including timed, next-event and PR-conditioned reminders.
+  The worker checks it still has the same flag and reminder before clearing it. A question stamped in the future
+  becomes eligible at its timestamp. This can clear a reminder saved before the update and the change survives
+  restart or rollback. The workspace's separate Later still applies. An answer becoming actionable does not wake
+  an agent's reminder. Questions stamped at the same time as Later stay parked. A delayed or stale view can put a
+  question the developer has yet to see in Later, and an event- or PR-conditioned reminder has no fixed return time.
 - **A workspace Later under an agent flag.** If the main agent raises a flag while the workspace's own items are in
   Later, the agent's row shows and the workspace Later stays: it covers the workspace's items, which the flag doesn't
   change, and the developer chose its time. The agent's pane lists it under the agent's own Later, one row each
@@ -275,6 +282,17 @@ Queued with when it retries, Retrying, Failed with **Retry**, Not sent) and clea
   ([ai-roles.md](ai-roles.md)).
 - **Priority sort** reads `follow.priorities` ([ai-roles.md](ai-roles.md)).
 
+An open question or an answer that still needs a click (copied, in chat, failed or returned by an outside plugin)
+keeps its tracked workspace in Needs you while agents work. The main agent's Needs-you row carries those items
+when it has one. Otherwise the workspace's own row carries them while the main agent's Working row steps aside.
+Other roots keep their own rows. Either kind of Later can still park the workspace's questions. Home, the sidebar
+view and Done while you were away count the same Needs-you rows. The Overseer digest uses its first row per
+workspace, which may be a contributor permission. The header dot and pill read workspace needs independently of
+an agent's Later. The pill also keeps its Undo and outside-plugin display rules. Next needs-you and flagged-only
+`inbox_list` still use agent flags. A newer client can show the new grouping with an older worker, where the main
+agent's Later keeps its previous wake rules. An older client gets the new worker's stored wake and keeps its
+previous grouping until the client updates.
+
 ## Catch up
 
 Catch up deals Needs you one card at a time: act, next, act, next. Design and Tom's picks:
@@ -284,10 +302,14 @@ Catch up deals Needs you one card at a time: act, next, act, next. Design and To
   `home_sort`). Inside a workstream: a pending permission, each open question, every other Needs-you item, then the
   agent's own brief ask when nothing above speaks for it; a finished turn with nothing to decide is one card. Cards of
   one workstream sit together, so its context is read once. The client deals it from Home's model (no read of its
-  own); `catch_up_deck` deals the same deck for an agent.
+  own). `catch_up_deck` deals the same deck for an agent and leaves out the Overseer's workspace. Workspace asks and
+  unread replies are dealt once. A contributor keeps its permission and its own unrelated brief. Parked questions and
+  answers never come through a contributor's row.
 - **The session** (`Session`, `startSession`, `settle`, `park`, `sync`, `nextPos`): pure, so the screen and the tests
   agree. A card that leaves Needs you elsewhere is `gone`, never pulled from under the developer; a new one joins at
-  the end; Skip moves a card behind the rest (a second pass picks it up); done cards stay so Back can show them.
+  the end. Next leaves a gone card without marking it skipped, and a gone card has no actions. A returned card
+  opens again in the same session, preserving an explicit Skip for the same occurrence. More context still parks
+  a workstream while it waits. The end screen counts live cards and offers a route back to unresolved cards.
 - **Two skips** (view-only, no server state; `VIEW_PARITY`): the card's Skip names what it skips ("Skip question",
   "Skip permission", "Skip merge", else "Skip card"), and its tooltip and accessible name say it comes back after the
   rest. Skip workspace (`skipWorkspace`) skips every card of the workspace still to act on at once, each counted as one
@@ -325,7 +347,8 @@ Catch up deals Needs you one card at a time: act, next, act, next. Design and To
   queue. Once a question card has an answer to send, Send to agent joins the bar (on a phone it reads Send, and Skip
   shrinks to an icon), running the question's own Send. Other cards keep their one action in the card:
   a permission is two choices (Allow or Deny), a merge belongs next to what it merges, a brief can hold several
-  questions, and a finished turn's Sign off is already beside its one line.
+  questions, and a flagged finished turn's Sign off is beside its one line. Catch up offers Later only on a card's
+  own flagged agent row. Use the workspace's Home row menu to put the workspace in Later.
 - **More context** (invariant `context-never-blocks-the-deck`): the developer asks the card's workspace main agent (a
   queued message, invariant 36; asking may wake it, because the developer asked). There is one Ask and no choice of
   who: the main agent is the only role with `context_reply`, so only it can answer on the card

@@ -17,9 +17,9 @@ import { Icon, Modal, useToast } from "@getpaseo/plugin/client/ui";
 import { ScrollView } from "./keyboard";
 import { useQuery } from "@tanstack/react-query";
 import { browserStatusRpc, controlRpc, inboxBriefRpc, sendRpc } from "../shared/contracts";
-import { needsYou, workspaceSnoozed } from "../shared/attention";
+import { activeNeeds, needsYou, workspaceSnoozed } from "../shared/attention";
 import { briefAsks, briefCardShown, liveBrief } from "../shared/brief";
-import { briefPane, followUpLog, lastWorkdayEnd, nextNeeds, paneButtons, prChipSpoken, sameText, sinceLabel, type HomeGroupId, type HomeModel, type LogLine, type Workstream } from "../shared/home";
+import { briefPane, followUpLog, homeCounts, lastWorkdayEnd, nextNeeds, paneButtons, prChipSpoken, sameText, sinceLabel, type HomeGroupId, type HomeModel, type LogLine, type Workstream } from "../shared/home";
 import { age, backLabel, snoozeUntil, type InboxRow } from "../shared/inbox";
 import { errorText } from "../shared/errors";
 import { prLinksByNumber } from "../shared/presentation";
@@ -193,7 +193,7 @@ function HomeBody(props: PluginScreenProps & { deps: HomeDeps; onboarding: Onboa
   // Go through's count is its cards (one per ask), the same deck the mode opens on.
   // Your questions: each unread answer is a card too (shared deckCards), so the button counts what Catch up deals.
   const questions = useSyncExternalStore(deps.sources.extras.subscribe, deps.sources.extras.context, deps.sources.extras.context);
-  const deckSize = useMemo(() => { const unread = questionsByWorkspace(questions); return deckCards({ model, rows, items: id => { const w = deps.sources.live.get(id); return w ? needsYou(w as never) : []; }, answers: id => unread.get(id)?.unread ?? [] }).length; }, [model, rows, tracked, deps.sources.live, questions]);
+  const deckSize = useMemo(() => { const unread = questionsByWorkspace(questions); return deckCards({ model, rows, main: id => deps.sources.live.get(id)?.mainAgentId ?? null, items: id => { const w = deps.sources.live.get(id); return w ? activeNeeds(w as never) : []; }, answers: id => unread.get(id)?.unread ?? [] }).length; }, [model, rows, tracked, deps.sources.live, questions]);
   const pane = useMemo(() => briefPane({ model, rows, tracked: deps.sources.live.all(), now: Date.now() }), [model, rows, tracked, deps.sources.live]);
   const rank = useSyncExternalStore(deps.sources.extras.subscribe, deps.sources.extras.rank, deps.sources.extras.rank);
   const overseerStatus = useSyncExternalStore(deps.sources.extras.subscribe, deps.sources.extras.overseer, deps.sources.extras.overseer);
@@ -276,7 +276,7 @@ function HomeBody(props: PluginScreenProps & { deps: HomeDeps; onboarding: Onboa
   const prefillAsk = useCallback((text: string) => { omniRef.current.setQuery(text); setTimeout(() => omniRef.current.inputRef.current?.focus(), 0); }, []);
   const rowMenu = useRowMenu({ sources: deps.sources, openFull, openQuestion, prefillAsk, overseerOn: !!overseerStatus?.enabled });
   const signOffNext = useCallback((s: Workstream) => {
-    if (s.agentId) void inbox.signOff([s.agentId]);
+    if (s.agentId && s.key === `agent:${s.agentId}`) void inbox.signOff([s.agentId]);
     const next = nextNeeds(model, s.key);
     setSelected(next?.key ?? null);
   }, [inbox, model]);
@@ -504,7 +504,7 @@ function DetailPane({ s, model, theme, compact, deps, openFull, signOffNext, ask
   const c = theme.colors; const t = text(c, compact);
   const toast = useToast();
   const { inbox, live } = deps.sources;
-  const row = useInbox(inbox, () => s.agentId ? inbox.rows().find(r => r.agentId === s.agentId) ?? null : null);
+  const row = useInbox(inbox, () => s.agentId && s.key === `agent:${s.agentId}` ? inbox.rows().find(r => r.agentId === s.agentId) ?? null : null);
   // The open row paints from the list form at once; its PR sheet and question sheet draw detail the list leaves out,
   // so they wait for the full workspace, read once (useWorkspace). Until it answers, the list form draws the rest.
   const { workspace: full, failure, shown, partial } = useWorkspace(live, s.workspaceId ?? "");
@@ -606,7 +606,7 @@ function DetailPane({ s, model, theme, compact, deps, openFull, signOffNext, ask
       <Button theme={theme} compact={compact} icon="ArrowRight" title="Sign off & next" onPress={() => signOffNext(s)} />
       <Button theme={theme} compact={compact} icon="AlarmClock" title="Later…" onPress={() => setLaterOpen(v => !v)} />
     </View>
-    {laterOpen && <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+    {canMove && laterOpen && <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
       {laterChoices(new Date()).map(([k, label]) =>
         <Button key={k} theme={theme} compact={compact} kind="ghost" title={label} onPress={() => { setLaterOpen(false); void inbox.snooze([s.agentId!], snoozeUntil(k, new Date())); }} />)}
     </View>}
@@ -640,7 +640,7 @@ function DetailPane({ s, model, theme, compact, deps, openFull, signOffNext, ask
     <View style={{ flex: 1.3 }}><Button theme={theme} compact grow icon={narrow ? undefined : "ArrowRight"} title="Sign off & next" onPress={() => signOffNext(s)} /></View>
     <Button theme={theme} compact icon={narrow ? undefined : "AlarmClock"} title="Later" accessibilityLabel="Later…" onPress={() => setLaterSheet(true)} />
   </View>;
-  const laterModal = compact && <Modal title="Remind me later" open={laterSheet} onOpenChange={setLaterSheet}>
+  const laterModal = compact && canMove && <Modal title="Remind me later" open={laterSheet} onOpenChange={setLaterSheet}>
     <Modal.Content contentContainerStyle={{ paddingVertical: 8 }}>
       {laterTimes.map(([k, label]) => <Pressable key={k} accessibilityRole="button" onPress={() => { setLaterSheet(false); void inbox.snooze([s.agentId!], snoozeUntil(k, new Date())); }}
         style={({ pressed }) => ({ minHeight: 48, justifyContent: "center", paddingHorizontal: 16, backgroundColor: pressed ? c.surface2 : "transparent" })}>
@@ -692,7 +692,7 @@ function DetailPane({ s, model, theme, compact, deps, openFull, signOffNext, ask
           <Button theme={theme} compact={compact} icon="ArrowRight" title="Sign off & next" onPress={() => signOffNext(s)} />
           <Button theme={theme} compact={compact} icon="AlarmClock" title="Later…" onPress={() => setLaterOpen(v => !v)} />
         </View>}
-        {laterOpen && <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+        {canMove && laterOpen && <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
           {laterChoices(new Date()).map(([k, label]) =>
             <Button key={k} theme={theme} compact={compact} kind="ghost" title={label} onPress={() => { setLaterOpen(false); void inbox.snooze([s.agentId!], snoozeUntil(k, new Date())); }} />)}
         </View>}
@@ -1024,7 +1024,7 @@ function LogView({ theme, compact, sources, onHome, onOpen }: { theme: Theme; co
   const [days, setDays] = useState(0);
   const since = useMemo(() => days ? Date.now() - days * 86_400_000 : lastWorkdayEnd(Date.now()), [days]);
   const lines = useMemo(() => followUpLog(sources.live.all(), since), [version, since, sources.live]);
-  const needs = sources.inbox.rows().filter(r => r.needs && !r.snooze).length;
+  const needs = homeCounts(useHomeModel(sources)).needs;
   // A week of a busy host is hundreds of lines: pages (client/paged-list.tsx), a new window starts at page 1.
   const page = usePagedList({ items: lines, resetKey: String(days), theme, compact, noun: "lines" });
   return <ScrollView style={{ flex: 1, backgroundColor: c.surface0 }} contentContainerStyle={{ padding: compact ? 16 : 28, gap: 12, maxWidth: 820, width: "100%", alignSelf: "center" }}>
@@ -1035,7 +1035,7 @@ function LogView({ theme, compact, sources, onHome, onOpen }: { theme: Theme; co
     <Text style={t.meta}>What Follow-up did on its own {days ? `in the last ${days} days` : `since ${sinceLabel(Date.now())}`}: messages it sent and how they went. It never merges, messages people, starts or archives workspaces.</Text>
     <Pressable accessibilityRole="button" onPress={onHome} style={{ flexDirection: "row", alignItems: "center", gap: 8, padding: 10, borderRadius: 8, backgroundColor: c.surface1 }}>
       <Icon name="Inbox" size={14} color={needs ? c.statusWarning : c.foregroundMuted} />
-      <Text style={[t.body, { flex: 1 }]}>{needs ? `${needs} thing${needs === 1 ? "" : "s"} it left for you are on Home.` : "Nothing is waiting for you on Home."}</Text>
+      <Text style={[t.body, { flex: 1 }]}>{needs ? `${needs} thing${needs === 1 ? " it left for you is" : "s it left for you are"} on Home.` : "Nothing is waiting for you on Home."}</Text>
       <Icon name="ChevronRight" size={14} color={c.foregroundMuted} />
     </Pressable>
     {lines.length ? page.shown.map(l => <LogRow key={l.key} l={l} c={c} onOpen={() => onOpen(`agent:${l.agentId}`)} />) : <Text style={t.meta}>Nothing in this window.</Text>}

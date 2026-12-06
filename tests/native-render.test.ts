@@ -50,10 +50,11 @@ test("Later on a phone: the same sheet renders its choices under the phone's rul
 
 test("the rest of Catch up that a phone shows renders under the phone's rules: the end, every context answer", async () => {
   const stats = { done: 3, skipped: 2, later: 1, gone: 1, waiting: 1 };
+  const end = { theme, compact: true, onHome: () => {}, onSkipped: () => {}, onRemaining: () => {} };
   for (const [name, el] of [
-    ["the end with cards left", createElement(Finished, { theme, compact: true, stats, empty: false, onHome: () => {}, onSkipped: () => {} })],
-    ["all caught up", createElement(Finished, { theme, compact: true, stats: { done: 2, skipped: 0, later: 0, gone: 0, waiting: 0 }, empty: false, onHome: () => {}, onSkipped: () => {} })],
-    ["nothing needs you", createElement(Finished, { theme, compact: true, stats: { done: 0, skipped: 0, later: 0, gone: 0, waiting: 0 }, empty: true, onHome: () => {}, onSkipped: () => {} })],
+    ["the end with cards left", createElement(Finished, { ...end, stats, liveCount: 4, remaining: 1, empty: false })],
+    ["all caught up", createElement(Finished, { ...end, stats: { done: 2, skipped: 0, later: 0, gone: 0, waiting: 0 }, liveCount: 0, remaining: 0, empty: false })],
+    ["nothing needs you", createElement(Finished, { ...end, stats: { done: 0, skipped: 0, later: 0, gone: 0, waiting: 0 }, liveCount: 0, remaining: 0, empty: true })],
     ["the keys sheet", createElement(KeysSheet, { theme, onClose: () => {} })],
     ...(["asking", "answered", "chat", "failed"] as const).flatMap(state => (["agent", "overseer"] as const).map(target => [`a context ask, ${target}, ${state}`,
       createElement(ContextAnswer, { theme, compact: true, waiting: state === "asking", agent: "acme-agent", openChat: () => {}, openAgent: () => {},

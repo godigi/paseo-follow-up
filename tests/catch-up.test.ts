@@ -18,12 +18,12 @@ test("the deck deals Home's Needs-you order, one card per ask, a workstream's ca
   ] } as never;
   const rows = [
     { agentId: "a", needs: { reasons: [{ reason: "permission" }] }, brief: null },
-    { agentId: "b", needs: { reasons: [{ reason: "finished" }] }, brief: { kind: "decision", questionIds: ["Q2"] } },
-    { agentId: "c", needs: { reasons: [{ reason: "finished" }] }, brief: { kind: "action" } },
+    { agentId: "b", needs: { reasons: [{ reason: "finished" }] }, brief: { state: "open", kind: "decision", questionIds: ["Q2"] } },
+    { agentId: "c", needs: { reasons: [{ reason: "finished" }] }, brief: { state: "open", kind: "action" } },
     { agentId: "d", needs: { reasons: [{ reason: "finished" }] }, brief: { kind: "done" } },
   ] as never;
   const items = (id: string): NeedItem[] => id === "w-a" ? [q("Q1")] : id === "w-b" ? [q("Q2"), merge] : [];
-  const deck = deckCards({ model, rows, items });
+  const deck = deckCards({ model, rows, main: id => id.slice(2), items });
   assert.deepEqual(deck.map(c => c.key), ["agent:a|permission", "agent:a|Q1", "agent:b|Q2", "agent:b|merge:example/app#1", "agent:c|brief", "agent:d|finished"]);
   assert.deepEqual(deck.map(c => c.kind), ["permission", "question", "question", "item", "brief", "finished"]);
   assert.ok(!deck.some(c => c.s.key === "agent:e"), "only Needs you is dealt");
@@ -198,7 +198,7 @@ test("the mode's words: Catch up, counts cards, All caught up", () => {
   assert.equal(MODE.command, "Follow-up: Catch up on what needs you");
   assert.equal(MODE.progress(3, 17), "Catch up 3 of 17");
   assert.equal(MODE.finished, "All caught up");
-  assert.equal(MODE.endOfDeck, "End of the deck", "a deck ended with cards skipped or waiting does not claim All caught up");
+  assert.equal(MODE.remaining(3), "3 still in Needs you", "the end screen gives the live count when cards remain");
   assert.equal(CONTEXT_ASKS[0].label, "I don't get it", "Tom: the question usually just needs explaining");
   assert.ok(CATCH_UP_KEYS.some(k => k.key === "S" && k.action === "keys"), "the keys sheet is S: Paseo binds ?");
 });

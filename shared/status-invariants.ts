@@ -11,7 +11,9 @@ import { briefAnswer, briefAnswers, briefAsks, briefStep, reviewersBriefPr, shou
 import { workspaceHeadline, sayNew, repeatsRow, flagHeadline, HEADLINE_WORD, FYI_KEYS, isAsk } from "./headline";
 import { finishOutlived, flagFate, newEntry, prEndEvent, REASONS, reduce, type InboxRow } from "./inbox";
 import { blockedOnDeveloper, completionCheck, liveWorkingTask, summary } from "./model";
-import { liveLine, needsYou, reviewersAskStands, type NeedItem } from "./attention";
+import { dismissPrint, isDismissedNeed, liveLine, needsYou, reviewersAskStands, workspaceSnoozed, type NeedItem } from "./attention";
+import type { DeckCard } from "./catch-up";
+import { allQuestions } from "./outside-run";
 import { HOME_GROUPS, homeCounts, prChip, trackedGroup, type HomeModel } from "./home";
 import { freshPriorities, type Priority } from "./priorities";
 import { agentCard, automaticHold, batchView, holdSuperseded } from "./status";
@@ -820,6 +822,34 @@ export function closedFlagViolations(model: Pick<HomeModel, "byKey">, rows: read
     if (fate === "drop") out.push({ id: "briefs-from-closed-agents", detail: `${row.agentId} asks nothing anyone can act on but shows in ${s.group}` });
     else if (s.group === "older" && (fate !== "older" || live)) out.push({ id: "briefs-from-closed-agents", detail: `${row.agentId} is in Older but ${live ? "its workspace has a live item" : `is ${row.status} with a flag from the last 3 days`}` });
     else if (fate === "show" && s.group !== "needs") out.push({ id: "briefs-from-closed-agents", detail: `${row.agentId}'s live ask is in ${s.group}, not Needs you` });
+  }
+  return out;
+}
+
+/** Compare Home and Catch up to stored questions and delivery states, independently of their row selection. */
+export function openAskViolations(model: Pick<HomeModel, "byKey">, cards: readonly DeckCard[], tracked: readonly Workspace[],
+  hidden: readonly string[], now: number): string[] {
+  const out: string[] = [];
+  for (const w of tracked) {
+    const main = model.byKey.get(`agent:${w.mainAgentId}`);
+    const own = model.byKey.get(`ws:${w.id}`);
+    const owners = [main, own].filter(row => row?.group === "needs");
+    const visible = w.enable_tracking && !w.archived && !hidden.includes(w.id) && main?.group !== "later"
+      && !workspaceSnoozed(w, needsYou(w, now), now);
+    const actual = cards.filter(c => c.s.workspaceId === w.id && (c.item?.kind === "question" || c.item?.kind === "answer"));
+    for (const q of allQuestions(w)) {
+      const question = isOpen(q);
+      const answer = awaitingSend(q) || q.answer?.delivery.state === "failed"
+        || !!q.outside?.comeback && q.answer?.delivery.state === "sent";
+      const kind = question ? "question" : "answer";
+      const key = `${kind}:${q.id}`;
+      const dismissed = isDismissedNeed(w, key, dismissPrint({ kind, key, questionId: q.id } as NeedItem, w));
+      const expected = visible && !q.outside?.answeredThere && !dismissed && (question || answer);
+      const matches = actual.filter(c => c.item?.key === key);
+      if (expected ? owners.length !== 1 || matches.length !== 1 || matches[0]?.s.key !== owners[0]?.key : matches.length !== 0) {
+        out.push(`${w.id} ${key}: expected ${expected ? "one card on the owning row" : "no card"}, got ${matches.map(c => c.s.key).join(", ") || "none"}`);
+      }
+    }
   }
   return out;
 }

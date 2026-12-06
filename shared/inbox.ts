@@ -144,7 +144,7 @@ export type InboxEvent =
   | { type: "undo" }
   | { type: "snooze"; until: string }
   /** Bring back now: ends a Later early. */
-  | { type: "unsnooze" }
+  | { type: "unsnooze"; seq?: number }
   | { type: "tick" }
   | { type: "open" }
   | { type: "archive" }
