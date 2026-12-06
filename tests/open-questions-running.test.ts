@@ -31,7 +31,7 @@ const ws = (patch: Partial<Workspace> = {}) => workspace({
 });
 const inboxRows = (w: Workspace, entries: InboxRow[], hidden: string[] = []) => {
   const model = buildHome({ tracked: [w], rows: entries, paseo: [], now, hidden });
-  const cards = deckCards({ model, rows: entries, main: () => w.mainAgentId, items: () => activeNeeds(w, now),
+  const cards = deckCards({ model, rows: entries, main: () => w.mainAgentId, items: () => activeNeeds(w, now), questions: () => w.questions,
     answers: () => [{ id: "acme-unread" }] });
   assert.deepEqual(openAskViolations(model, cards, [w], hidden, now), []);
   return { cards, model };
@@ -83,11 +83,14 @@ test("both kinds of Later keep parked asks out of a contributor deck and preserv
   const w = ws({ hold: "Checking the exports" });
   const workspaceLater = { ...w, snooze: { ...snooze, keys: needsYou(w, now).map(needKey) } };
   const mainLater = row("acme-main", { needs: flag("finished"), snooze });
-  for (const [tracked, rows] of [[w, [mainLater, contributor]], [workspaceLater, [mainRunning, contributor]]] as const) {
+  const linked: InboxRow = { ...contributor, brief: { state: "open", kind: "decision", source: "agent", ask: "Keep both exports?", questionIds: ["Q1"], at: at() } };
+  const unrelated: InboxRow = { ...contributor, agentId: "acme-unrelated", brief: { ...linked.brief!, ask: "Name the archive?", questionIds: [] } };
+  for (const [tracked, rows] of [[w, [mainLater, linked, unrelated]], [workspaceLater, [mainRunning, linked, unrelated]]] as const) {
     for (const order of [[...rows], [...rows].reverse()]) {
       const { cards } = inboxRows(tracked, order);
       assert.deepEqual(asks(cards), []);
-      assert.equal(cards.filter(c => c.kind === "permission").length, 1);
+      assert.deepEqual(cards.filter(c => c.kind === "permission").map(c => c.s.agentId).sort(), ["acme-reviewer", "acme-unrelated"]);
+      assert.deepEqual(cards.filter(c => c.kind === "brief").map(c => c.s.agentId), ["acme-unrelated"]);
       assert.equal(cards.filter(c => c.item?.kind === "hold").length, tracked === w ? 1 : 0);
     }
   }
@@ -148,7 +151,7 @@ test("a new question clears a persisted flag Later on the first eligible pass an
   await box.observeFollowUp(follow(ws({ questions: [question("Q1", { askedAt: at(-2) }), question("Q2", { answer: answer("copied") })] })));
   assert.equal((await snapshot(box)).snooze?.until, "pr:example/app#1", "equal timestamp and a newly actionable answer leave the park");
   await box.store.flush();
-  const restarted = new Inbox(dir, options);
+  const restarted = testStore(Inbox, dir, options);
   const newer = ws({ questions: [question(), question("Q2", { askedAt: at() })] });
   const parked = { ...newer, snooze: { ...snooze, keys: needsYou(newer, now).map(needKey) } };
   await restarted.observeFollowUp(follow(parked));
@@ -158,7 +161,7 @@ test("a new question clears a persisted flag Later on the first eligible pass an
   await restarted.observeFollowUp(follow(ws()));
   assert.equal(await snapshot(restarted), cleared, "identical passes don't write");
   await restarted.store.flush();
-  const reloaded = new Inbox(dir, options);
+  const reloaded = testStore(Inbox, dir, options);
   assert.equal((await snapshot(reloaded)).snooze, null);
   const future = ws({ questions: [question("Q3", { askedAt: at(100) })] });
   await reloaded.apply([{ agentId, event: { type: "snooze", until: "next-event" } }]);

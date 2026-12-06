@@ -45,7 +45,8 @@ test("Send to agent joins the move bar once the card has an answer, through the 
   const screen = await readFile(join(ROOT, "client/catch-up.tsx"), "utf8");
   const questions = await readFile(join(ROOT, "client/questions.tsx"), "utf8");
   assert.match(screen, /onSendReady=\{setReady\}/, "the card listens to QuestionBody's sendable answer");
-  assert.match(screen, /onPress=\{ready\.send\}/, "the bar's Send runs it");
+  assert.match(screen, /onPress=\{sendNow\}/, "the bar's Send uses the guarded handler");
+  assert.match(screen, /const sendNow = \(\) => \{ if \(isActive\(\)\) ready\?\.send\(\); \}/, "only the live card can run QuestionBody's Send");
   assert.ok(!/answerQuestionRpc|answerRpc/.test(screen), "Catch up never sends an answer its own way (one-answer-flow-for-every-question)");
   assert.match(questions, /onSendReady\?\.\(sendable \? \{ send: \(\) => quickRef\.current\("send"\)/, "QuestionBody hands over its own Send");
 });

@@ -193,7 +193,7 @@ function HomeBody(props: PluginScreenProps & { deps: HomeDeps; onboarding: Onboa
   // Go through's count is its cards (one per ask), the same deck the mode opens on.
   // Your questions: each unread answer is a card too (shared deckCards), so the button counts what Catch up deals.
   const questions = useSyncExternalStore(deps.sources.extras.subscribe, deps.sources.extras.context, deps.sources.extras.context);
-  const deckSize = useMemo(() => { const unread = questionsByWorkspace(questions); return deckCards({ model, rows, main: id => deps.sources.live.get(id)?.mainAgentId ?? null, items: id => { const w = deps.sources.live.get(id); return w ? activeNeeds(w as never) : []; }, answers: id => unread.get(id)?.unread ?? [] }).length; }, [model, rows, tracked, deps.sources.live, questions]);
+  const deckSize = useMemo(() => { const unread = questionsByWorkspace(questions); return deckCards({ model, rows, main: id => deps.sources.live.get(id)?.mainAgentId ?? null, items: id => { const w = deps.sources.live.get(id); return w ? activeNeeds(w as never) : []; }, questions: id => deps.sources.live.get(id)?.questions ?? [], answers: id => unread.get(id)?.unread ?? [] }).length; }, [model, rows, tracked, deps.sources.live, questions]);
   const pane = useMemo(() => briefPane({ model, rows, tracked: deps.sources.live.all(), now: Date.now() }), [model, rows, tracked, deps.sources.live]);
   const rank = useSyncExternalStore(deps.sources.extras.subscribe, deps.sources.extras.rank, deps.sources.extras.rank);
   const overseerStatus = useSyncExternalStore(deps.sources.extras.subscribe, deps.sources.extras.overseer, deps.sources.extras.overseer);

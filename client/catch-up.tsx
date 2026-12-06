@@ -114,6 +114,7 @@ export function CatchUp({ theme, compact, deps, navigation, onExit }: { theme: T
   const unread = useMemo(() => questionsByWorkspace(context), [context]);
   const liveCards = useMemo(() => deckCards({ model, rows, main: id => live.get(id)?.mainAgentId ?? null,
     items: id => { const w = live.get(id); return w ? activeNeeds(w as unknown as Workspace) : []; },
+    questions: id => live.get(id)?.questions ?? [],
     occurrences: id => { const w = live.get(id); return new Map(w ? allQuestions(w).filter(q => q.outside).map(q => [q.id, q.askedAt]) : []); },
     answers: id => unread.get(id)?.unread ?? [] }),
     [model, rows, version, live, unread]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -423,7 +424,7 @@ function CardViewBody({ card, w, theme, compact, deps, navigation, gone, moved, 
   const s = card.s;
   const { workspace: full, failure } = useWorkspace(deps.sources.live, s.workspaceId ?? "", { enabled: !gone });
   const ws = full ?? w;
-  const [laterOpen, setLaterOpen] = useState(false);
+  const [laterOpen, setLaterOpen] = useKept(`catch-up:${card.key}:later`, false);
   const canLater = !!flaggedAgent();
   useEffect(() => { if (!canLater) setLaterOpen(false); }, [canLater]);
   const [sendReady, setReady] = useState<SendReady | null>(null);

@@ -225,7 +225,7 @@ test("an unread answer puts a quiet row in Needs you at the lowest tier; asking 
   const asking = model.byKey.get("ws:w-b")!;
   assert.notEqual(asking.group, "needs", "asking is never Needs you");
   assert.equal(asking.line, "Asking · Question ctx-2?");
-  const cards = deckCards({ model, rows: [], main: () => null, items: () => [], answers: id => id === "w-a" ? [{ id: "ctx-1" }] : [] });
+  const cards = deckCards({ model, rows: [], main: () => null, items: () => [], questions: () => [], answers: id => id === "w-a" ? [{ id: "ctx-1" }] : [] });
   assert.deepEqual(cards.map(c => [c.kind, c.requestId]), [["answer", "ctx-1"]], "one answer card, no 'finished' card beside it");
   // Read: the row leaves Needs you.
   const read = buildHome({ rows: [], tracked: [a, b], paseo: [], now, questions: questions.map(x => ({ ...x, readAt: x.readAt ?? "2026-11-26T09:50:00.000Z" })) });
