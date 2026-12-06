@@ -54,6 +54,8 @@ function glyph(item: NeedItem, colors: Colors): { name: string; color: string } 
 }
 
 export type NeedActions = {
+  /** The composer pill already sits over the check recipient’s chat. */
+  openCheckChat?: () => void;
   openAgent?: (agentId: string) => void;
   openPr?: (prKey: string, intent: "merge" | "reviewers") => void;
   openQuestion?: (questionId: string) => void;
@@ -119,12 +121,17 @@ export function NeedsYouList({ workspace: w, theme, compact, actions, now = Date
   const action = (item: NeedItem) => {
     switch (item.kind) {
       case "hold": return <Button theme={theme} compact={compact} kind="primary" icon="Play" title="Resume follow-up" loading={resume.isPending} disabled={busy} onPress={() => resume.mutate()} />;
-      case "retry": { const move = retryMove(item); return item.exhausted
-        ? openMain && <Button theme={theme} compact={compact} icon="MessageSquare" title={move.title} accessibilityLabel={move.finish ? "Open chat" : "Open the agent"} onPress={openMain} />
-        : <>
+      case "retry": {
+        const move = retryMove(item);
+        const open = move.finish ? actions.openCheckChat ?? openMain : openMain;
+        const chat = move.finish ? "Open chat" : "Open agent";
+        const chatLabel = move.finish ? chat : "Open the agent";
+        if (move.toast === null) return open && <Button theme={theme} compact={compact} icon="MessageSquare" title={chat} accessibilityLabel={chatLabel} onPress={open} />;
+        return <>
           <Button theme={theme} compact={compact} icon="RotateCcw" title={move.title} accessibilityLabel={move.finish ? move.title : "Queue the message again"} loading={retry.isPending} disabled={busy} onPress={() => retry.mutate(item)} />
-          {openMain && <Button theme={theme} compact={compact} kind="ghost" icon="MessageSquare" title={move.finish ? "Open chat" : "Open agent"} accessibilityLabel={move.finish ? "Open chat" : "Open the agent"} onPress={openMain} />}
-        </>; }
+          {open && <Button theme={theme} compact={compact} kind="ghost" icon="MessageSquare" title={chat} accessibilityLabel={chatLabel} onPress={open} />}
+        </>;
+      }
       case "capped": return <>
           <Button theme={theme} compact={compact} kind="primary" icon="RotateCcw" title="Retry" accessibilityLabel={`Retry: ${drawn(item).title}`} loading={retryTask.isPending} disabled={busy} onPress={() => retryTask.mutate(item.taskKey)} />
           {openMain && <Button theme={theme} compact={compact} icon="MessageSquare" title="Open agent" accessibilityLabel="Open the agent" onPress={openMain} />}

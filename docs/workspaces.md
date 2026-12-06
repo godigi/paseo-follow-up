@@ -269,7 +269,8 @@ all read it (`agentCard` stays as a pure helper for the invariants; the panel no
   A declaration settles any open check (`settleDoneChecks`).
 - A queued batch never claims it "sends when the agent is idle". Repairs Auto won't send because the agent is idle
   and unloaded wait on you: Needs you offers Send (`waits-on-you-means-needs-you`).
-- A stuck finish check offers **Queue another check** while attempts remain and **Open chat** to read what happened.
+- A stuck finish check offers **Queue another check** when Follow-up can keep a replacement queued for your Send.
+  If a check already reached the agent and was blocked, **Open chat** lets you read what happened.
   `shared/plain-words.ts` supplies display wording for finish checks, delivery, repairs and automatic pauses.
   Dismissals, Later and Overseer hashes read the original strings. Recorded answers keep their original text,
   including PR references that also appear in a Home chip. Activity requires a matching recorded declaration to

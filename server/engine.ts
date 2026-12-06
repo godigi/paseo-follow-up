@@ -23,7 +23,7 @@ import { recordSnapshot } from "./deployment-anchor";
 import { askRefusal } from "../shared/reopen";
 import { pruneUnsent } from "./batch-archive";
 import { DONE_CHECK_DECLARED, holdSuperseded, liftHold, MAIN_GONE_REASON } from "../shared/status";
-import { agentAnswered, DEFAULT_MAX_AUTO_SENDS, runningAutoTurns, changedNotGone, conditionId, holdsQueue, inProgressHolds, IN_PROGRESS_MAX_MS, isCapped, MAIN_WAIT, movedOnReason, personHeld, personPart, QUIET_WAIT, readSince, repairWait, sendDecision, settleUnacknowledged, stillApplies, stuckRepair, UNACKNOWLEDGED_MS, type MainWait } from "../shared/send-decision";
+import { agentAnswered, DEFAULT_MAX_AUTO_SENDS, runningAutoTurns, changedNotGone, conditionId, countsAsDelivery, holdsQueue, IN_PROGRESS_MAX_MS, isCapped, MAIN_WAIT, movedOnReason, personHeld, personPart, QUIET_WAIT, readSince, repairWait, sendDecision, settleUnacknowledged, stillApplies, stuckRepair, UNACKNOWLEDGED_MS, type MainWait } from "../shared/send-decision";
 import { isRepair } from "../shared/task-rows";
 import { outsideQuestions, parseOutsideId, type OutsideRun } from "../shared/outside-run";
 import { dismissItem, undoDismissItem } from "./dismiss";
@@ -872,7 +872,8 @@ export class Engine {
     // A human-only outcome isn't a delivery that awaits GitHub: its still-open conditions are held as "person" at once.
     // An in-progress answer holds its unchanged conditions while the agent's work runs (inProgressHolds), then they go
     // out again like any unacknowledged condition, toward the same cap.
-    const delivered = new Set(w.batches.filter(b => ["sending", "sent", "completed", "blocked", "uncertain"].includes(b.state) && !(b.state === "completed" && (b.unacknowledged || b.humanOnly || b.inProgress && !inProgressHolds(w, b, this.now()))))
+    const observedAt = this.now();
+    const delivered = new Set(w.batches.filter(b => countsAsDelivery(w, b, observedAt))
       .flatMap(b => b.tasks.filter(t => b.state !== "completed" || b.inProgress || !isRepair(t) || !readSince(w, t, b.settledAt)).map(conditionId)));
     const open = tasks.filter(t => !delivered.has(conditionId(t)));
     // One rule for every task in a message (Q49): a task the developer keeps for themselves, or a condition that went

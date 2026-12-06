@@ -191,7 +191,7 @@ export function PillPopover(props: PluginButtonContentProps & { deps: Deps }) {
     {asking
       ? <QuestionStepper workspace={w} theme={props.theme} compact={touch} bodyMaxHeight={touch ? undefined : 200} onDetails={setQuestion} onAnswered={() => deps.live.refresh()} />
       : <NeedsYouList workspace={w} theme={props.theme} compact={touch} flush untitled={echoed}
-        actions={{ after: () => deps.live.refresh(), openPr: (key, intent) => setSheet({ key, intent }), openQuestion: setQuestion }} />}
+        actions={{ after: () => deps.live.refresh(), openCheckChat: props.close, openPr: (key, intent) => setSheet({ key, intent }), openQuestion: setQuestion }} />}
     {asking && items.some(i => i.kind !== "question" && !echoed.has(i.key)) && <Text numberOfLines={2} style={t.small}>Also: {items.filter(i => i.kind !== "question" && !echoed.has(i.key)).map(i => drawn(i).title).join(" · ")}</Text>}
     {full && <PrSheet workspace={full} prKey={sheet?.key ?? null} intent={sheet?.intent ?? null} theme={props.theme} compact={touch} browserReady={browser.data?.ready ?? false} onClose={() => { setSheet(null); deps.live.refresh(); }} />}
     {full && <QuestionSheet workspace={full} questionId={question} theme={props.theme} compact={touch} onClose={() => { setQuestion(null); deps.live.refresh(); }} />}

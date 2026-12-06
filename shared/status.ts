@@ -1,7 +1,8 @@
 import { sendItems } from "./send-words";
 import type { ListBatch as Batch, ListWorkspace as Workspace } from "./list";
-import { completionCheck, CANCEL_CAUSES } from "./model";
-import { recoveryBatch } from "./follow-up";
+import { completionCheck, settled, CANCEL_CAUSES, type Workspace as StoredWorkspace } from "./model";
+import { finishedTask } from "./finished";
+import { deployState, followUpObligations, recoveryBatch } from "./follow-up";
 import { SETTLE_MS, sendDecision } from "./send-decision";
 
 /**
@@ -95,6 +96,15 @@ export function holdSuperseded(w: Pick<Workspace, "hold" | "interruption" | "mai
   return (stop.agentId ?? w.mainAgentId) === turn.agentId && turn.turnId !== stop.turnId;
 }
 export function liftHold(w: Workspace): void { w.hold = null; delete w.interruption; }
+/** The conditions that let the worker produce a finish check. An already queued check survives a busy turn. */
+export function canPlanFinishCheck(w: Workspace & { inventory?: StoredWorkspace["inventory"] }, now: number): boolean {
+  const tasks = followUpObligations(w);
+  return !!(w.prs.length || tasks.length || w.inventory && w.inventory.syncedRevision >= w.inventory.revision)
+    && !w.completion && !w.declaration && !w.runtimeBusy
+    && w.prs.every(pr => pr.snapshot?.complete && settled(pr) && deployState(pr, now) !== "not-deployed")
+    && tasks.every(finishedTask);
+}
+
 /** The Done check's words, the same on every surface: Home, the pill, the header, Needs you and the agent card. */
 export const FINISH_WORD = "Ready to finish";
 export const FINISH_ASK = "ask the main agent to check and declare Done";

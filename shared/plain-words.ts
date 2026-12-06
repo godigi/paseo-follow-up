@@ -1,7 +1,7 @@
 import { completionCheck } from "./model";
 import { recoveryBatch } from "./follow-up";
-import { answeredByAgent, refusedAcknowledgment, conditionId, MAIN_WAIT, NO_PROGRESS_CAP, personPart } from "./send-decision";
-import { automaticHold, batchView, DONE_CHECK_DECLARED, FINISH_ASK, FINISH_LINE, MAIN_GONE_REASON, type BatchView } from "./status";
+import { answeredByAgent, refusedAcknowledgment, conditionId, countsAsDelivery, keepsOriginalOnRetry, MAIN_WAIT, NO_PROGRESS_CAP, personPart } from "./send-decision";
+import { automaticHold, batchView, canPlanFinishCheck, DONE_CHECK_DECLARED, FINISH_ASK, FINISH_LINE, MAIN_GONE_REASON, type BatchView } from "./status";
 import type { ListBatch as Batch, ListWorkspace as Workspace } from "./list";
 import type { NeedItem } from "./attention";
 import type { Sending } from "./sending";
@@ -102,11 +102,11 @@ export function plainResult(b: Batch): string {
 }
 
 /** What a chore item draws instead of its data. `check`: a stuck Done check, never called a repair. */
-export type ItemPlain = { title?: string; detail?: string; blocker?: string; check?: true };
+export type ItemPlain = { title?: string; detail?: string; blocker?: string; check?: true; queueCheck?: true };
 /** The item as drawn. Its key, and what dismissal and Later remember, stay the data's (shared/attention.ts needKey). */
 export function drawn<I extends NeedItem>(i: I): I & { detail?: string } {
   if (!i.plain) return i;
-  const { check: _check, ...words } = i.plain;
+  const { check: _check, queueCheck: _queueCheck, ...words } = i.plain;
   return { ...i, ...words };
 }
 
@@ -137,7 +137,7 @@ function heldReason(w: Pick<Workspace, "batches" | "heldTasks">, taskKey: string
 }
 
 /** The plain words for one Needs-you item, or null when its data already reads plainly. */
-export function plainNeed(i: NeedItem, w: Workspace): ItemPlain | null {
+export function plainNeed(i: NeedItem, w: Workspace, now: number): ItemPlain | null {
   let out: ItemPlain = {};
   switch (i.kind) {
     case "hold":
@@ -160,7 +160,16 @@ export function plainNeed(i: NeedItem, w: Workspace): ItemPlain | null {
       if (i.detail.endsWith(suffix)) out = { detail: plainText(i.detail.slice(0, -suffix.length)) + suffix };
       break;
     }
-    case "retry": { const b = w.batches.find(b => b.id === i.batchId); if (b && !recoveryBatch(b)) out = stuck(b); break; }
+    case "retry": {
+      const b = w.batches.find(b => b.id === i.batchId);
+      if (!b || recoveryBatch(b)) break;
+      out = stuck(b);
+      // A sent blocked check remains in the delivered set after Retry and can cancel the replacement.
+      // Other delivered checks can also cover the current condition. Offer the chat when history is ambiguous.
+      if (out.check && !i.exhausted && !keepsOriginalOnRetry(b) && canPlanFinishCheck({ ...w, runtimeBusy: false }, now)
+        && !w.batches.some(other => other !== b && completionCheck(other) && countsAsDelivery(w, other, now))) out.queueCheck = true;
+      break;
+    }
     case "capped": out = { detail: `Still open after ${COUNT[NO_PROGRESS_CAP] ?? NO_PROGRESS_CAP} messages. Check the chat, then retry.` }; break;
     case "person": {
       const pr = i.prKey ? w.prs.find(p => p.key === i.prKey) : undefined;
@@ -177,18 +186,18 @@ export function plainNeed(i: NeedItem, w: Workspace): ItemPlain | null {
     case "send": out = { ...(i.finish ? { title: NOT_YET, detail: CAN_CHECK, check: true as const } : {}), ...(i.blocker ? { blocker: plainBlocker(i.blocker, w) } : {}) }; break;
     default: return null;
   }
-  const now = i as unknown as Record<string, unknown>;
-  const changed = Object.entries(out).filter(([k, v]) => k !== "check" && v !== now[k]);
+  const raw = i as unknown as Record<string, unknown>;
+  const changed = Object.entries(out).filter(([k, v]) => k !== "check" && v !== raw[k]);
   return changed.length || out.check ? { ...Object.fromEntries(changed), ...(out.check ? { check: true as const } : {}) } : null;
 }
 
 /**
- * A stuck item's move, saying what the click does: a stuck Done check only queues another one (it goes on the
- * developer's Send), and once its attempts are spent the chat is the only move. Repairs keep Retry.
+ * A stuck finish check offers another check when reconciliation can keep it. Otherwise its action opens the chat.
+ * Repairs keep Retry until their attempts are spent.
  */
 export function retryMove(i: Extract<NeedItem, { kind: "retry" }>): { finish: boolean; title: string; toast: string | null } {
   const finish = !!i.plain?.check;
-  if (i.exhausted) return { finish, title: finish ? "Open chat" : "Open agent", toast: null };
+  if (i.exhausted || finish && !i.plain?.queueCheck) return { finish, title: finish ? "Open chat" : "Open agent", toast: null };
   return finish ? { finish, title: QUEUE_CHECK, toast: QUEUED_FOR_YOU } : { finish, title: "Retry", toast: "Queued again" };
 }
 

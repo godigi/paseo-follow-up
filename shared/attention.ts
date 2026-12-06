@@ -422,7 +422,7 @@ function computeAllNeeds(w: Workspace, now: number): NeedItem[] {
     if (holding(m.prKey) === "unreadable") continue;
     for (let k = parentOf.get(m.prKey) ?? null; k !== null && !covered.has(k); k = parentOf.get(k) ?? null) covered.add(k);
   }
-  return items.filter(i => i.kind !== "merge" || !covered.has(i.prKey)).map(i => { const plain = plainNeed(i, w); return plain ? { ...i, plain } : i; });
+  return items.filter(i => i.kind !== "merge" || !covered.has(i.prKey)).map(i => { const plain = plainNeed(i, w, now); return plain ? { ...i, plain } : i; });
 }
 
 /** Why a downstack PR holds a merge, in a few words, in the rows' words ("checks failed"). */

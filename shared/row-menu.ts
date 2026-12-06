@@ -202,7 +202,7 @@ export function rowMenu(input: RowMenuInput): RowMenuSection[] {
 
   // 3. What Follow-up itself is stuck on, only when it applies.
   const send = needs.find(i => i.kind === "send" && !i.blocker);
-  const retry = needs.find(i => i.kind === "retry" && !i.exhausted);
+  const retry = needs.find(i => i.kind === "retry" && retryMove(i).toast !== null);
   const hold = needs.some(i => i.kind === "hold");
   add("fix", w ? [
     hold && { key: "clear_hold", action: "clear_hold", label: "Resume follow-up", icon: "Play" },

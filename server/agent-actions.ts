@@ -7,7 +7,7 @@ import { finishedPr } from "../shared/finished";
 import { searchRows } from "../shared/search";
 import { sendingOf } from "../shared/sending";
 import { agentActor, type Actor } from "../shared/actor";
-import { conditionId, noProgressSends, personPart } from "../shared/send-decision";
+import { conditionId, keepsOriginalOnRetry, noProgressSends, personPart } from "../shared/send-decision";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { ActionPlan } from "../shared/pr-actions";
@@ -127,7 +127,7 @@ export function controlWorkspace(state: State, input: { workspaceId: string; ena
     if (b.attempts >= 3) throw new Error("Three delivery attempts were made. Resolve this batch with the main agent.");
     // The agent's answer stays its record (invariant a-changed-review-updates-never-cancels): a blocked batch is marked
     // sent again, never rewritten as cancelled. An unconfirmed one never reached an answer, so it is cancelled.
-    if (b.state === "blocked" && b.sentAt) b.movedOn = { at: new Date(now).toISOString(), why: "retried", reason: "Sent again on Retry." };
+    if (keepsOriginalOnRetry(b)) b.movedOn = { at: new Date(now).toISOString(), why: "retried", reason: "Sent again on Retry." };
     else b.state = "cancelled";
     // The copy is a new message: it carries none of the old one's outcome marks.
     const { movedOn: _movedOn, inProgress: _inProgress, ...copy } = b;

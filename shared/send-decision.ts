@@ -218,6 +218,15 @@ export function personPart(w: Pick<Workspace, "batches">, taskKey: string): { ba
 /** Blocked or unconfirmed: a repair batch whose outcome the developer is shown (Needs you's "The repairs didn't finish"). */
 export const stuckRepair = (b: Pick<Batch, "state" | "tasks" | "movedOn">) =>
   ["blocked", "uncertain"].includes(b.state) && !b.movedOn && !recoveryBatch(b) && !(b.tasks.length > 0 && b.tasks.every(t => t.kind === "completion"));
+/** Retry preserves a blocked delivery as history, so it still covers the same condition during reconciliation. */
+export const keepsOriginalOnRetry = (b: Pick<Batch, "state" | "sentAt">) => b.state === "blocked" && !!b.sentAt;
+
+/** Whether an existing message still covers its tasks when reconciliation chooses what to queue. */
+export function countsAsDelivery(w: Workspace, b: Batch, now: number): boolean {
+  return ["sending", "sent", "completed", "blocked", "uncertain"].includes(b.state)
+    && !(b.state === "completed" && (b.unacknowledged || b.humanOnly || b.inProgress && !inProgressHolds(w, b, now)));
+}
+
 /** Blocked or unconfirmed and still standing (nothing moved on since): what Needs you, Retry and the Home line call stuck. */
 export const stuckBatch = (b: Pick<Batch, "state" | "movedOn">) => ["blocked", "uncertain"].includes(b.state) && !b.movedOn;
 
