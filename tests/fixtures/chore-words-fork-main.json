@@ -1,0 +1,37 @@
+{
+  "finishQueued": {
+    "key": "send:completion-pending",
+    "title": "Ready to finish · ask the main agent to check and declare Done",
+    "laterKey": "send:completion-pending|Ready to finish · ask the main agent to check and declare Done",
+    "print": "completion-pending|completion:workspace:f",
+    "digestHash": "9tzrug"
+  },
+  "finishBlocked": {
+    "key": "retry:completion-blocked",
+    "title": "The Done check didn't go through",
+    "laterKey": "retry:completion-blocked|The main agent should declare Done after the batch and its delta review",
+    "print": "completion-blocked|blocked|1|The main agent should declare Done after the batch and its delta review",
+    "digestHash": "1qc7l1h"
+  },
+  "capped": {
+    "key": "capped:conflict:example/app#1",
+    "title": "Conflicts on #1 are still there after 2 messages",
+    "laterKey": "capped:conflict:example/app#1|Sent 2 times and GitHub shows no change. Check the main agent's chat, then retry.",
+    "print": "conflict:example/app#1|c1|Sent 2 times and GitHub shows no change. Check the main agent's chat, then retry.",
+    "digestHash": "juszbv"
+  },
+  "person": {
+    "key": "person:conflict:example/app#1",
+    "title": "#1 waits on a person, not the agent",
+    "laterKey": "person:conflict:example/app#1|The main agent should declare Done after the batch and its delta review",
+    "print": "conflict:example/app#1|c1|The main agent should declare Done after the batch and its delta review",
+    "digestHash": "1080of5"
+  },
+  "pausedStopped": {
+    "key": "hold",
+    "title": "Follow-up is paused",
+    "laterKey": "hold|You stopped the main agent. Resume follow-up when ready.",
+    "print": "You stopped the main agent. Resume follow-up when ready.",
+    "digestHash": "rm5887"
+  }
+}

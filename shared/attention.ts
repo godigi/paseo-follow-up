@@ -541,6 +541,8 @@ export function liveLine(w: Workspace, now = Date.now(), say: Say = RAW): { icon
   const view = batchView(w, now);
   if (view?.phase === "sent" && view.kind !== "recovery") return { icon: "sent", text: say.view(view), since: view.batch.activityAt ?? view.batch.sentAt };
   if (w.runtimeReason) return { icon: "waiting", text: say.text(w.runtimeReason), since: null };
+  if (say === PLAIN && view?.kind === "finish" && view.phase === "stuck")
+    return { icon: "alert", text: say.view(view), since: view.batch.settledAt ?? view.batch.sentAt };
   // Queued work, in the same words as the agent card and Home (shared/status.ts). Repairs you send by hand live in Needs you.
   if (view?.phase === "queued" && (view.kind === "finish" || w.enable_auto_sends)) return { icon: "waiting", text: say.view(view), since: view.batch.createdAt };
   // Say who: the main agent only when it is its own turn (Q96 = A), never for a subagent at work beside an idle main.

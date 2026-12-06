@@ -1,16 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { activity } from "../shared/activity";
-import { dismissPrint, needKey, needsYou, plainHeaderLine } from "../shared/attention";
+import { dismissPrint, needKey, needsYou, plainHeaderLine, workspaceSnoozed } from "../shared/attention";
 import { DEVELOPER } from "../shared/actor";
 import { drawnHead, pillState } from "../shared/headline";
 import { buildHome, drawnRow } from "../shared/home";
+import { listEntries } from "../shared/list-entries";
+import { digestFile, workstreams } from "../shared/overseer";
+import { homeSearchDocs, homeSearchResults, indexDocs } from "../shared/search";
 import { listEntry, provisionalWorkspace } from "../shared/list";
 import { drawn, plainDoneLine, plainFinishLine, retryMove, sendToast } from "../shared/plain-words";
 import { flatItems, rowMenu } from "../shared/row-menu";
 import { DONE_CHECK_DECLARED, interruptionHold } from "../shared/status";
 import { dismissItem, undoDismissItem } from "../server/dismiss";
 import { clock } from "./fixtures";
+import forkMain from "./fixtures/chore-words-fork-main.json";
 import { ago, answered, base, batch, CHORES, conflictTask, finishTask, merged, QUOTE, refusal } from "./support/chore-words";
 import type { Workspace } from "../shared/model";
 import type { InboxRow } from "../shared/inbox";
@@ -74,19 +78,25 @@ test("released finish check actions track queueing, sending and delivery", () =>
 });
 
 test("display wording preserves dismissed and Later identities from before the change", () => {
-  for (const create of [CHORES.finishQueued, CHORES.finishBlocked, CHORES.capped, CHORES.person, CHORES.pausedStopped]) {
-    const w = create();
+  for (const name of Object.keys(forkMain) as (keyof typeof forkMain)[]) {
+    const before = forkMain[name];
+    const w = CHORES[name]();
     const item = needsYou(w, clock)[0]!;
-    const { plain, ...raw } = item;
-    assert.ok(plain);
-    assert.equal(needKey(item), needKey(raw));
-    assert.equal(dismissPrint(item, w), dismissPrint(raw, w));
-    w.dismissed = [{ key: raw.key, print: dismissPrint(raw, w), title: raw.title, at: ago(1), by: "developer" }];
+    assert.ok(item.plain);
+    assert.deepEqual({ key: item.key, title: item.title, laterKey: needKey(item), print: dismissPrint(item, w) },
+      { key: before.key, title: before.title, laterKey: before.laterKey, print: before.print });
+    const digest = digestFile("overseer", workstreams({ rows: [], tracked: [w], paseo: [], now: clock }), clock);
+    assert.equal(digest.hash, before.digestHash);
+    w.snooze = { at: ago(1), until: "next-event", keys: [before.laterKey] };
+    const later = listed(w);
+    assert.ok(workspaceSnoozed(later, needsYou(later, clock), clock));
+    assert.ok(!workspaceSnoozed(later, [{ ...item, title: item.title + " changed", ...("detail" in item ? { detail: item.detail + " changed" } : {}) }], clock));
+    w.dismissed = [{ key: before.key, print: before.print, title: before.title, at: ago(1), by: "developer" }];
     assert.ok(!needsYou(provisionalWorkspace(listed(w)), clock).some(i => i.key === item.key));
-    undoDismissItem(w, raw.key, DEVELOPER);
-    assert.ok(needsYou(w, clock).some(i => i.key === raw.key));
-    dismissItem(w, raw.key, DEVELOPER, clock);
-    assert.equal(w.dismissed.at(-1)?.title, raw.title);
+    undoDismissItem(w, item.key, DEVELOPER);
+    assert.ok(needsYou(w, clock).some(i => i.key === item.key));
+    dismissItem(w, item.key, DEVELOPER, clock);
+    assert.equal(w.dismissed.at(-1)?.title, before.title);
   }
 });
 
@@ -106,4 +116,14 @@ test("only recorded refusals and pauses are rewritten, including after a list ro
   assert.match(plainHeaderLine(CHORES.gone(), clock).text, /Start a new agent in this workspace/);
   assert.equal(drawn(needsYou(CHORES.personReturned(), clock)[0]!).detail, "The agent's words: Only the owner can pick the winning side.");
   assert.equal(drawn(needsYou(CHORES.part(), clock)[0]!).detail, `The agent's words: ${QUOTE}`);
+});
+
+
+test("Home search highlights the visible words in place", () => {
+  const w = CHORES.finishQueued();
+  const model = buildHome({ rows: [], tracked: [w], paseo: [], now: clock });
+  const results = homeSearchResults(indexDocs(homeSearchDocs({ model, paseo: [], tracked: [w] })), "can check and confirm", { now: clock });
+  const entry = listEntries({ model, closed: new Set(), openProjects: new Set(), pages: {}, results, briefLine: null, hits: null, filter: null, overseer: false, touch: false, afterNeeds: false }).find(e => e.type === "result");
+  assert.ok(entry?.hit.lineRanges?.length);
+  assert.equal(entry.hit.via, null);
 });

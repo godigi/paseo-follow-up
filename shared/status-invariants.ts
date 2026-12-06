@@ -11,7 +11,7 @@ import { briefAnswer, briefAnswers, briefAsks, briefStep, reviewersBriefPr, shou
 import { workspaceHeadline, sayNew, repeatsRow, flagHeadline, HEADLINE_WORD, FYI_KEYS, isAsk } from "./headline";
 import { finishOutlived, flagFate, newEntry, prEndEvent, REASONS, reduce, type InboxRow } from "./inbox";
 import { blockedOnDeveloper, completionCheck, liveWorkingTask, summary } from "./model";
-import { liveLine, needsYou, reviewersAskStands, type NeedItem } from "./attention";
+import { dismissPrint, needKey, liveLine, needsYou, reviewersAskStands, type NeedItem } from "./attention";
 import { HOME_GROUPS, homeCounts, prChip, trackedGroup, type HomeModel } from "./home";
 import { freshPriorities, type Priority } from "./priorities";
 import { agentCard, automaticHold, batchView, holdSuperseded } from "./status";
@@ -28,9 +28,7 @@ import { agentMerges } from "./pr-workflow";
 import { mergeScope } from "./merge-click";
 import { reviewersScope } from "./reviewers-click";
 import { drawn } from "./plain-words";
-import { dismissPrint, needKey } from "./attention";
 import { GONE_REASON } from "./queue";
-import { drawn } from "./plain-words";
 import { taskSchedule } from "./task-trigger";
 import { taskDue } from "./task-due";
 import { taskViewRows } from "./task-view";

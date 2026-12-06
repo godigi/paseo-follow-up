@@ -80,7 +80,7 @@ export function cardTitle(card: DeckCard, w: ListWorkspace | undefined): string 
 /** "4m ago", or "just now" (never "now ago"); empty when there's no time. */
 const agoText = (a: string) => !a ? "" : a === "now" ? "just now" : `${a} ago`;
 
-export function cardWord(card: DeckCard): string {
+function cardWord(card: DeckCard): string {
   if (card.kind === "permission") return "Permission";
   if (card.kind === "question") return card.item?.kind === "question" && card.item.state === "stopped" ? "Agent stopped" : "Question";
   if (card.kind === "finished") return "Finished";
@@ -474,7 +474,7 @@ function CardViewBody({ card, w, theme, compact, deps, navigation, gone, more, s
     </View>
     : card.kind === "item" && card.item && full
     ? <View style={{ borderRadius: 10, borderWidth: 1, borderColor: withAlpha(c.statusWarning, 0.45), overflow: "hidden" }}>
-      <NeedsYouList workspace={full} theme={theme} compact={compact} rows={[card.item]} flush actions={{ after: onDone, openAgent: id => navigation?.openAgent({ agentId: id }) }} />
+      <NeedsYouList workspace={full} theme={theme} compact={compact} rows={[card.item]} flush actions={{ after: onDone, openAgent: navigation ? id => navigation.openAgent({ agentId: id }) : undefined }} />
     </View>
     : card.kind === "permission" ? <PermissionCard s={s} theme={theme} compact={compact} onDone={onDone} />
     : card.kind === "brief" ? <BriefAsk s={s} theme={theme} compact={compact} deps={deps} onDismissed={onDone} />

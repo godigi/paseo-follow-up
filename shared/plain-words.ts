@@ -1,10 +1,12 @@
 import { completionCheck } from "./model";
 import { recoveryBatch } from "./follow-up";
 import { answeredByAgent, refusedAcknowledgment, conditionId, MAIN_WAIT, NO_PROGRESS_CAP, personPart } from "./send-decision";
-import { agentCard, automaticHold, batchView, DONE_CHECK_DECLARED, FINISH_ASK, FINISH_LINE, MAIN_GONE_REASON, type BatchView } from "./status";
+import { automaticHold, batchView, DONE_CHECK_DECLARED, FINISH_ASK, FINISH_LINE, MAIN_GONE_REASON, type BatchView } from "./status";
 import type { ListBatch as Batch, ListWorkspace as Workspace } from "./list";
 import type { NeedItem } from "./attention";
 import type { Sending } from "./sending";
+import { sentence } from "./errors";
+import { deliveryStatus } from "./queue";
 
 /**
  * Plain words on Follow-up's chore cards (plain-words-are-drawn-never-stored, invariant 252): the Done check, stuck and
@@ -41,7 +43,7 @@ const SENTENCES: [string, string][] = [
   [MAIN_GONE_REASON, "This agent's chat is gone, so Follow-up can't send to it. Start a new agent in this workspace to continue."],
   ...WAITS,
   ["Another batch is still open", "Another message is still open"],
-  ["Resolve this batch with the main agent.", "Resolve this message with the agent."],
+  ["Three delivery attempts were made. Resolve this batch with the main agent.", "Three delivery attempts were made. Open the agent’s chat to check what happened."],
   ["A message is already queued or with the main agent.", "A message is already queued or with the agent."],
   ["Resolve the outstanding batch before sending another", "Resolve the outstanding message before sending another"],
   ["This batch has changed or resolved; refresh the queue", "This message has changed or resolved; refresh the queue"],
@@ -143,7 +145,21 @@ export function plainNeed(i: NeedItem, w: Workspace): ItemPlain | null {
         ? "Paused: an agent stopped with an error. Check its chat before resuming."
         : "Paused: you stopped an agent. Resume when you're ready." };
       break;
-    case "message": case "answer": out = { detail: plainDelivery(i.detail) }; break;
+    case "message": {
+      const delivery = w.undelivered?.find(m => m.id === i.itemId);
+      if (delivery?.reason) {
+        const reason = plainText(delivery.reason);
+        if (reason !== delivery.reason) out = { detail: delivery.state === "failed"
+          ? deliveryStatus({ state: "failed", reason }).detail
+          : `${sentence(reason)} Follow-up keeps retrying; Retry tries now, Cancel drops it.` };
+      }
+      break;
+    }
+    case "answer": {
+      const suffix = " Check the agent's chat, then Retry.";
+      if (i.detail.endsWith(suffix)) out = { detail: plainText(i.detail.slice(0, -suffix.length)) + suffix };
+      break;
+    }
     case "retry": { const b = w.batches.find(b => b.id === i.batchId); if (b && !recoveryBatch(b)) out = stuck(b); break; }
     case "capped": out = { detail: `Still open after ${COUNT[NO_PROGRESS_CAP] ?? NO_PROGRESS_CAP} messages. Check the chat, then retry.` }; break;
     case "person": {
@@ -193,7 +209,7 @@ export type FinishWords = { line: string; verbatim?: true };
 
 /** A recorded declaration must corroborate the reserved result before the timeline can call it a confirmation. */
 export const recordedConfirmation = (b: Batch, w: Workspace) =>
-  completionCheck(b) && b.state === "completed" && !!w.completion && b.settledAt === w.completion.declaredAt && b.result === DONE_CHECK_DECLARED;
+  completionCheck(b) && b.state === "completed" && !b.unacknowledged && !b.movedOn && !!w.completion && b.settledAt === w.completion.declaredAt && b.result === DONE_CHECK_DECLARED;
 
 /** Released records have no separate outcome marker. An ambiguous legacy reason is shown exactly as stored. */
 export function plainDoneLine(w: Workspace): FinishWords | null {
@@ -213,19 +229,14 @@ export function plainFinishLine(w: Workspace, now: number): FinishWords | null {
   return view ? null : plainDoneLine(w);
 }
 
-/** The agent card (shared/status.ts agentCard) as drawn. */
-export function plainAgentCardLine(w: Workspace, now = Date.now()): { title: string; line: string } | null {
-  const card = agentCard(w, now);
-  if (!card) return null;
-  const title = card.view.recipient === "recovery" ? card.title : card.view.phase === "sent" ? "The agent is on it" : "Queued for the agent";
-  return { title, line: plainViewLine(card.view) };
-}
-
 /** Home's Sending row (shared/sending.ts) as drawn. */
 export function plainSending<S extends Sending>(s: S, w: Workspace, now = Date.now()): S {
   const view = batchView(w, now);
-  const line = view?.kind === "finish" && view.batch.id === s.batchId ? plainViewLine(view) : plainText(s.line);
-  return { ...s, line, why: plainBlocker(s.why, w) };
+  const why = plainBlocker(s.why, w);
+  const suffix = ` · ${s.why}`;
+  const line = view?.phase === "sent" && view.batch.id === s.batchId ? plainViewLine(view)
+    : s.line.endsWith(suffix) ? s.line.slice(0, -s.why.length) + why : s.line;
+  return { ...s, line, why };
 }
 
 export type SendToast = { text: string; variant: "success" | "info" | "warning" | "error" };

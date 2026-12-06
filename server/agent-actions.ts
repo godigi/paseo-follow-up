@@ -1,5 +1,4 @@
 import { rowFlagHeadline } from "../shared/home";
-import { drawnHead } from "../shared/headline";
 import { plainSending } from "../shared/plain-words";
 import type { OutsideRunsStatus } from "./outside-runs";
 import { outsideQuestions, runOpen, runWork } from "../shared/outside-run";
@@ -15,7 +14,7 @@ import type { ActionPlan } from "../shared/pr-actions";
 import { mergeBlockers } from "../shared/pr-actions";
 import { recoveryBatch } from "../shared/follow-up";
 import { prLink, type PrLink } from "../shared/presentation";
-import { flagHeadline } from "../shared/headline";
+import { drawnHead, flagHeadline } from "../shared/headline";
 import { resolveUntil, sectionOf, type InboxRow } from "../shared/inbox";
 import { needKey, needsYou } from "../shared/attention";
 import type { Pr, State, Workspace } from "../shared/model";
@@ -614,8 +613,7 @@ export class AgentActions {
     const plan = args.agentIds.map(agentId => {
       const r = rows.find(r => r.agentId === agentId);
       const blockers = !r ? ["Not in the inbox."] : tool === "sign_off" && !r.needs ? ["Nothing to sign off."] : tool === "snooze" && !r.needs ? ["Not flagged."] : [];
-      const flag = r ? flagHeadline(r, this.now()) : null;
-      return { agentId, title: r?.title ?? null, workspace: r?.workspaceTitle ?? null, headline: flag ? drawnHead(flag).label : null, seq: (r as { seq?: number } | undefined)?.seq, blockers };
+      return { agentId, title: r?.title ?? null, workspace: r?.workspaceTitle ?? null, headline: r ? flagHeadline(r, this.now())?.label ?? null : null, seq: (r as { seq?: number } | undefined)?.seq, blockers };
     });
     const ready = plan.filter(p => !p.blockers.length);
     const planId = ready.length ? this.plan(caller, tool, async () => {

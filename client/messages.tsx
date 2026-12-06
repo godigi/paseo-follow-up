@@ -39,14 +39,19 @@ export function stripLine(s: MessageStrip, sending = false): { lead: string; res
 }
 
 /** The strip as drawn: who it goes to and why it waits, in plain words (shared/plain-words.ts). */
-const drawnStrip = (s: MessageStrip | null, w: Workspace): MessageStrip | null => s && { ...s, to: plainAgentName(w), reason: plainText(s.reason) };
+type DrawnStrip = MessageStrip & { sending: boolean };
+const drawnStrip = (s: MessageStrip | null, w: Workspace): DrawnStrip | null => {
+  if (!s) return null;
+  const sending = w.batches.some(b => b.id === s.batchId && b.state === "sending");
+  return { ...s, to: plainAgentName(w), reason: sending ? "delivery in progress" : plainText(s.reason), sending };
+};
 
 /** Always the first row of Tasks while a message is queued or out. Preview and Send now are quiet; the normal case needs no click. */
-function StripRow({ strip, w, theme, compact, onPreview, openAgent }: { strip: MessageStrip; w: Workspace; theme: Theme; compact: boolean; onPreview: () => void; openAgent?: (agentId: string) => void }) {
+function StripRow({ strip, w, theme, compact, onPreview, openAgent }: { strip: DrawnStrip; w: Workspace; theme: Theme; compact: boolean; onPreview: () => void; openAgent?: (agentId: string) => void }) {
   const c = theme.colors; const t = text(c, compact);
   const send = useRpc(sendRpc); const cache = useQueryClient(); const toast = useToast();
   const [busy, setBusy] = useState(false);
-  const line = stripLine(strip, w.batches.some(b => b.id === strip.batchId && b.state === "sending"));
+  const line = stripLine(strip, strip.sending);
   const sendNow = async () => {
     setBusy(true);
     try {
@@ -78,11 +83,11 @@ function MessageText({ text: body, highlight, theme }: { text: string; highlight
   </View>;
 }
 
-function PreviewSheet({ open, w, strip, theme, compact, onClose }: { open: boolean; w: Workspace; strip: MessageStrip | null; theme: Theme; compact: boolean; onClose: () => void }) {
+function PreviewSheet({ open, w, strip, theme, compact, onClose }: { open: boolean; w: Workspace; strip: DrawnStrip | null; theme: Theme; compact: boolean; onClose: () => void }) {
   const t = text(theme.colors, compact);
   return <Modal title="Next message" icon={<Icon name="Send" size={18} color={theme.colors.foreground} />} open={open} onOpenChange={next => { if (!next) onClose(); }}>
     <Modal.Content contentContainerStyle={{ padding: compact ? 16 : 20, gap: 12 }}>
-      {strip && <Text style={t.meta}>{stripLine(strip, w.batches.some(b => b.id === strip.batchId && b.state === "sending")).lead}{stripLine(strip, w.batches.some(b => b.id === strip.batchId && b.state === "sending")).rest}</Text>}
+      {strip && <Text style={t.meta}>{stripLine(strip, strip.sending).lead}{stripLine(strip, strip.sending).rest}</Text>}
       <MessageText text={w.nextMessage ?? ""} theme={theme} />
     </Modal.Content>
   </Modal>;
@@ -119,7 +124,7 @@ function RepairTaskRow({ row, w, theme, compact, onOpen }: { row: RepairRow; w: 
 /** The task's title without the PR it names: the chip carries the PR. */
 const repairTitle = (row: RepairRow) => shortTitle(row.task);
 
-function RepairSheet({ row, w, strip, theme, compact, onClose }: { row: RepairRow | null; w: Workspace; strip: MessageStrip | null; theme: Theme; compact: boolean; onClose: () => void }) {
+function RepairSheet({ row, w, strip, theme, compact, onClose }: { row: RepairRow | null; w: Workspace; strip: DrawnStrip | null; theme: Theme; compact: boolean; onClose: () => void }) {
   const c = theme.colors; const t = text(c, compact);
   const control = useRpc(controlRpc); const cache = useQueryClient(); const toast = useToast();
   const [saving, setSaving] = useState(false);
@@ -131,7 +136,7 @@ function RepairSheet({ row, w, strip, theme, compact, onClose }: { row: RepairRo
     catch (error) { toast.error(error instanceof Error ? error.message : "Couldn't change Auto-send for this repair."); }
     finally { setSaving(false); void cache.invalidateQueries(); }
   };
-  const where = row?.state === "queued" && strip?.phase === "queued" ? ` · in the next message to ${strip.to}${strip.reason === SETTLE_REASON && strip.at ? `, at ${clock(strip.at)}` : ""}` : row?.state === "sent" && strip?.phase === "sent" ? ` · ${stripLine(strip, w.batches.some(b => b.id === strip.batchId && b.state === "sending")).lead.toLowerCase()}${strip.at ? ` at ${clock(strip.at)}` : ""}` : "";
+  const where = row?.state === "queued" && strip?.phase === "queued" ? ` · in the next message to ${strip.to}${strip.reason === SETTLE_REASON && strip.at ? `, at ${clock(strip.at)}` : ""}` : row?.state === "sent" && strip?.phase === "sent" ? ` · ${stripLine(strip, strip.sending).lead.toLowerCase()}${strip.at ? ` at ${clock(strip.at)}` : ""}` : "";
   return <Modal title="Repair" icon={<Icon name="Wrench" size={18} color={c.foreground} />} open={!!row} onOpenChange={next => { if (!next) onClose(); }}>
     <Modal.Content contentContainerStyle={{ padding: compact ? 16 : 20, gap: 14 }}>
       {row && <>
@@ -170,7 +175,7 @@ export function MessagesCard({ workspace: w, theme, compact, openAgent, now = Da
   const repairRow = repairs.open.find(r => r.task.key === repair) ?? null;
   // The card's title and icon say what it is; the strip under it says to whom, how many, when and why.
   // Folded, the header says what is in the next message and where it stands ("2 repairs queued").
-  const folded = strip ? `${strip.what} ${strip.phase}` : `${repairs.open.length} repair${repairs.open.length === 1 ? "" : "s"} open`;
+  const folded = strip ? `${strip.what} ${strip.sending ? "sending" : strip.phase}` : `${repairs.open.length} repair${repairs.open.length === 1 ? "" : "s"} open`;
   return <Card theme={theme} compact={compact} icon="Send" title="Messages to the agent" fold={{ id: "messages", summary: folded, label: folded }}>
     {strip && <StripRow strip={strip} w={w} theme={theme} compact={compact} onPreview={() => setPreview(true)} openAgent={openAgent} />}
     {held && <StripRow strip={held} w={w} theme={theme} compact={compact} onPreview={() => setPreview(true)} openAgent={openAgent} />}
