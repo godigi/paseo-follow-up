@@ -61,7 +61,7 @@ test("no dialog primary action awaits its RPC before closing (quick actions clos
 
 test("Send, Copy and Put in chat on a question close the dialog before the server answers", async () => {
   const source = await readFile(join(import.meta.dirname, "..", "client", "questions.tsx"), "utf8");
-  const quick = /const quick = \(action: "send" \| "copy" \| "chat", pick\?: \{ choice: string; words\?: string \}\) => \{([\s\S]*?)\n  \};/.exec(source);
+  const quick = /const quick = \(action: "send" \| "copy" \| "chat", pick\?: \{ choice: string; words\?: string \}, accepted = false\) => \{([\s\S]*?)\n  \};/.exec(source);
   assert.ok(quick, "QuestionBody has its quick send");
   assert.match(quick[1], /setPendingAnswer\([\s\S]*void runAction\([\s\S]*\}\);\s*onClose\?\.\(\); onAnswered\?\.\(\);$/, "the answer is kept, the work starts, and the dialog closes without awaiting it");
   assert.match(source, /onPress=\{\(\) => quick\("send"\)\}/);

@@ -303,8 +303,10 @@ Catch up deals Needs you one card at a time: act, next, act, next. Design and To
   agent's own brief ask when nothing above speaks for it; a finished turn with nothing to decide is one card. Cards of
   one workstream sit together, so its context is read once. The client deals it from Home's model (no read of its
   own). `catch_up_deck` deals the same deck for an agent and leaves out the Overseer's workspace. Workspace asks and
-  unread replies are dealt once. A contributor keeps its permission and its own unrelated brief. Parked questions and
-  answers never come through a contributor's row.
+  unread replies are dealt once. An agent keeps its independent permission and unrelated briefs. A brief linked to
+  any current question or actionable answer stays out of the deck, even when it also contains independent options.
+  The linked item has its own card when eligible and stays out while parked or dismissed. Catch up checks the live
+  brief and inbox generation before allowing brief-wide actions, including a Done waiting on its Undo window.
 - **The session** (`Session`, `startSession`, `settle`, `park`, `sync`, `nextPos`): pure, so the screen and the tests
   agree. A card that leaves Needs you elsewhere is `gone`, never pulled from under the developer; a new one joins at
   the end. Next leaves a gone card without marking it skipped, and a gone card has no actions. A returned card

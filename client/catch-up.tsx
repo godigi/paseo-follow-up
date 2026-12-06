@@ -15,14 +15,15 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
 import { ImageField, useImageAttachments } from "./image-attach";
 import type { ImageUpload } from "../shared/images";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { inboxBriefRpc } from "../shared/contracts";
-import { activeNeeds } from "../shared/attention";
-import { liveBrief } from "../shared/brief";
+import { activeNeeds, isWorkspaceAsk } from "../shared/attention";
+import { BRIEF_KIND, BRIEF_VERSION, liveBrief, validPick, type Brief } from "../shared/brief";
+import { liveBriefKey, LIVE_BRIEF_POLL_MS, workspaceKey } from "./keys";
 import { age, snoozeUntil } from "../shared/inbox";
 import { laterChoices } from "../shared/row-menu";
 import { CATCH_UP_RAIL_DEFAULT, CATCH_UP_RAIL_MAX, CATCH_UP_RAIL_MIN } from "../shared/display";
-import { CATCH_UP_KEYS, MODE, catchUpKey, contextFor, keyLabel, advance, cardMoved, deckCards, displayedOutcome, groupOf, openInWorkspace, park, prevPos, applySwipe, skipWorkspace, swipeLock, swipeOutcome, settle as settleCard, startSession, statsOf, sync, type ContextRequest, type DeckCard, type Outcome, type Session, type SessionStats } from "../shared/catch-up";
+import { CATCH_UP_KEYS, MODE, catchUpKey, contextFor, currentQuestionLinks, keyLabel, advance, cardMoved, deckCards, displayedOutcome, groupOf, openInWorkspace, park, prevPos, applySwipe, skipWorkspace, swipeLock, swipeOutcome, settle as settleCard, startSession, statsOf, sync, type ContextRequest, type DeckCard, type Outcome, type Session, type SessionStats } from "../shared/catch-up";
 import type { Workspace } from "../shared/model";
 import type { ListWorkspace } from "../shared/list";
 import { bottomInset, Button, errorText, focusSoon, IconButton, SubmitScope, text, type Theme } from "./kit";
@@ -32,10 +33,10 @@ import { useInbox } from "./inbox";
 import { QuestionBody, QuestionDismissX, type SendReady } from "./questions";
 import { DismissReveal, useDismiss } from "./dismiss";
 import { NeedsYouList } from "./needs-you";
-import { BriefCard, type BriefDeps } from "./brief";
+import { BriefCard, type BriefDeps, type DecisionPick } from "./brief";
 import { SummaryLine } from "./about";
 import { ReferencesLine } from "./linked";
-import { useWorkspace } from "./workspace-data";
+import { openRowCopy, useWorkspace } from "./workspace-data";
 import { mergedColor, withAlpha, tint } from "./theme";
 import { RichText } from "./rich-text";
 import { DisplaySplit, PermissionBlock, useAgentLive } from "./home";
@@ -114,7 +115,7 @@ export function CatchUp({ theme, compact, deps, navigation, onExit }: { theme: T
   const unread = useMemo(() => questionsByWorkspace(context), [context]);
   const liveCards = useMemo(() => deckCards({ model, rows, main: id => live.get(id)?.mainAgentId ?? null,
     items: id => { const w = live.get(id); return w ? activeNeeds(w as unknown as Workspace) : []; },
-    questions: id => live.get(id)?.questions ?? [],
+    workspace: id => live.get(id),
     occurrences: id => { const w = live.get(id); return new Map(w ? allQuestions(w).filter(q => q.outside).map(q => [q.id, q.askedAt]) : []); },
     answers: id => unread.get(id)?.unread ?? [] }),
     [model, rows, version, live, unread]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -140,7 +141,8 @@ export function CatchUp({ theme, compact, deps, navigation, onExit }: { theme: T
   current.current = { key, byKey };
   const isActive = (target: DeckCard) => {
     const liveCard = current.current.byKey.get(target.key);
-    return current.current.key === target.key && !!liveCard && liveCard.occurrence === target.occurrence;
+    return current.current.key === target.key && !!liveCard && liveCard.occurrence === target.occurrence
+      && liveCard.brief?.seq === target.brief?.seq && liveCard.brief?.at === target.brief?.at;
   };
   const flaggedAgent = (target: DeckCard) => {
     const { agentId, key } = target.s;
@@ -150,6 +152,8 @@ export function CatchUp({ theme, compact, deps, navigation, onExit }: { theme: T
   const settle = (outcome: Outcome, target: DeckCard) => {
     if (isActive(target)) setMore(false);
     setSession(s => {
+      const currentBrief = current.current.byKey.get(target.key)?.brief;
+      if (currentBrief && (currentBrief.seq !== target.brief?.seq || currentBrief.at !== target.brief.at)) return s;
       if (s.occurrences.get(target.key) !== target.occurrence) return s;
       return settleCard(s, outcome, target.key);
     });
@@ -351,7 +355,7 @@ export function CatchUp({ theme, compact, deps, navigation, onExit }: { theme: T
       })}
       onSkipped={() => setSession(s => ({ ...s, pos: s.order.findIndex(k => outcomes.get(k) === "skipped"), lapped: true }))} />
     // The card on screen is the selected one: its x shows without hover (dismissing-anything-in-needs-you-sends-the-agent-nothing).
-    : <DismissReveal.Provider value="always"><CardView key={JSON.stringify([card.key, card.occurrence])} card={card} w={w} theme={theme} compact={compact} deps={deps} navigation={navigation} gone={gone} moved={gone && cardMoved(card, liveCards)} more={!gone && more} setMore={setMore} flaggedAgent={() => flaggedAgent(card)} isActive={() => isActive(card)}
+    : <DismissReveal.Provider value="always"><CardView key={JSON.stringify([card.key, card.occurrence, card.brief?.seq, card.brief?.at])} card={card} w={w} theme={theme} compact={compact} deps={deps} navigation={navigation} gone={gone} moved={gone && cardMoved(card, liveCards)} more={!gone && more} setMore={setMore} flaggedAgent={() => flaggedAgent(card)} isActive={() => isActive(card)}
       request={askFor(context, card)} answer={card.requestId ? context.find(r => r.id === card.requestId) ?? null : null} waiting={!!session.parked[card.s.key]} onAsk={ask}
       sameWorkspace={session.order.filter(k => cardOf(k)?.s.key === card.s.key)}
       onDone={() => settle("done", card)} onSkip={skip} onSkipWorkspace={!gone && wsLeft > 1 ? skipWs : undefined} wsLeft={wsLeft} onBack={session.pos > 0 ? back : undefined} onLater={() => settle("later", card)} /></DismissReveal.Provider>;
@@ -423,12 +427,67 @@ function CardViewBody({ card, w, theme, compact, deps, navigation, gone, moved, 
   const c = theme.colors; const t = text(c, compact);
   const s = card.s;
   const { workspace: full, failure } = useWorkspace(deps.sources.live, s.workspaceId ?? "", { enabled: !gone });
-  const ws = full ?? w;
+  const ws = openRowCopy<ListWorkspace>(w, full);
+  const { inbox, live } = deps.sources;
+  const cache = useQueryClient();
+  const readBrief = useRpc(inboxBriefRpc);
+  const binding = card.brief;
+  const briefQuery = {
+    queryKey: [...liveBriefKey(s.agentId ?? ""), "catch-up", s.workspaceId, binding?.seq, binding?.at],
+    queryFn: () => readBrief({ agentId: s.agentId! }),
+  };
+  const detail = useQuery({ ...briefQuery, enabled: !gone && !!s.agentId && !!binding, staleTime: 5_000, refetchInterval: LIVE_BRIEF_POLL_MS });
+  const fullNow = () => s.workspaceId ? cache.getQueryData<{ workspace: Workspace | null }>(workspaceKey(s.workspaceId))?.workspace : undefined;
+  const listNow = () => s.workspaceId ? live.get(s.workspaceId) : undefined;
+  const matchesBrief = (b: Brief | null | undefined) => {
+    if (!binding || !b || b.state !== "open" || b.at !== binding.at || b.kind !== binding.kind || b.source !== binding.source
+      || b.seq > binding.seq || (b.workspaceId !== null && b.workspaceId !== s.workspaceId)) return false;
+    const row = inbox.rows().find(r => r.agentId === s.agentId);
+    if (!row || !!row.needs !== binding.flagged || (row.needs && row.snooze) || row.workspaceId !== s.workspaceId || row.seq !== binding.seq || row.brief?.state !== "open"
+      || row.brief.at !== binding.at || row.brief.kind !== binding.kind || row.brief.source !== binding.source) return false;
+    if (!b.questionIds.length && !row.brief.questionIds?.length) return true;
+    if (b.workspaceId !== s.workspaceId) return false;
+    const listed = listNow(), read = fullNow();
+    const target = openRowCopy<ListWorkspace>(listed, read);
+    const linked = { at: b.at, questionIds: [...b.questionIds, ...(row.brief.questionIds ?? [])] };
+    return !!read && !!target && !currentQuestionLinks(target)(linked)
+      && !(listed && listed !== target && listed.updatedAt === target.updatedAt && currentQuestionLinks(listed)(linked));
+  };
+  const brief = liveBrief(detail.data?.brief);
+  const briefReady = !gone && !detail.isError && matchesBrief(brief);
+  useEffect(() => {
+    if (binding && detail.data && !briefReady && !gone) { inbox.refresh(); live.refresh(); }
+  }, [binding?.seq, detail.dataUpdatedAt, briefReady, gone]); // eslint-disable-line react-hooks/exhaustive-deps
+  const resolvedBrief = (selected: boolean) => {
+    const current = cache.getQueryData<{ brief: Brief | null }>(briefQuery.queryKey)?.brief;
+    return (!selected || isActive()) && cache.getQueryState(briefQuery.queryKey)?.status === "success"
+      && !!brief && brief.id === current?.id && brief.seq === current.seq && matchesBrief(current) ? current : null;
+  };
+  const acceptsPicks = (picks?: readonly DecisionPick[]) => {
+    const current = resolvedBrief(false);
+    return !!current && (!picks || picks.length > 0 && picks.every(pick => {
+      const old = brief?.decisions.find(d => d.id === pick.decisionId);
+      const next = current.decisions.find(d => d.id === pick.decisionId);
+      return !!old && !!next && old.question === next.question && old.chosen === next.chosen && validPick(next, pick.choice, pick.words)
+        && old.options.find(o => o.letter === pick.choice)?.label === next.options.find(o => o.letter === pick.choice)?.label;
+    }));
+  };
+  const laterAgent = () => (!binding || resolvedBrief(true)) ? flaggedAgent() : null;
   const [laterOpen, setLaterOpen] = useKept(`catch-up:${card.key}:later`, false);
-  const canLater = !!flaggedAgent();
+  const canLater = !!laterAgent();
   useEffect(() => { if (!canLater) setLaterOpen(false); }, [canLater]);
   const [sendReady, setReady] = useState<SendReady | null>(null);
-  const item = !gone && full && card.item ? activeNeeds(full).find(i => i.key === card.item?.key) : undefined;
+  const item = !gone && ws && card.item ? activeNeeds(ws).find(i => i.key === card.item?.key) : undefined;
+  const mayActOnItem = () => {
+    const read = fullNow(), listed = listNow();
+    const target = card.item;
+    if (!isActive() || !read || !listed || !target) return false;
+    const parked = inbox.rows().some(row => row.agentId === listed.mainAgentId && row.needs && row.snooze);
+    const eligible = (w: ListWorkspace) => activeNeeds(w).some(i => i.key === target.key)
+      && (card.occurrence === undefined || "questionId" in target &&
+        allQuestions(w).some(q => q.id === target.questionId && q.askedAt === card.occurrence));
+    return !parked && eligible(read) && eligible(listed);
+  };
   const dismiss = useDismiss();
   const openChat = () => { if (!navigation) return; if (s.agentId) navigation.openAgent({ agentId: s.agentId }); else if (s.workspaceId) navigation.openWorkspace({ workspaceId: s.workspaceId }); };
   const word = cardWord(card);
@@ -502,17 +561,26 @@ function CardViewBody({ card, w, theme, compact, deps, navigation, gone, moved, 
     ? <View style={{ gap: 8 }}>
       <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
         <RichText plain style={[compact ? t.ask : [t.body, { fontSize: 15, lineHeight: 21, fontWeight: "600" }], { flex: 1, minWidth: 0 }]}>{`${q.id} · ${q.title}`}</RichText>
-        <View style={{ marginTop: compact ? -4 : -1, marginRight: -5 }}><QuestionDismissX workspaceId={ws.id} questionId={q.id} theme={theme} compact={compact} onDismissed={onDone} dismiss={dismiss} /></View>
+        <View style={{ marginTop: compact ? -4 : -1, marginRight: -5 }}><QuestionDismissX workspaceId={ws.id} questionId={q.id} theme={theme} compact={compact} onDismissed={onDone} dismiss={(target, options) => { if (mayActOnItem()) dismiss(target, options); }} /></View>
       </View>
       <QuestionBody key={q.id} workspace={ws} question={q} theme={theme} compact={compact} inline={false} dismissAt="host"
-        openAgent={id => navigation?.openAgent({ agentId: id })} onAnswered={onDone} onSendReady={setReady} dictate moreContext={false} />
+        openAgent={id => navigation?.openAgent({ agentId: id })} onAnswered={onDone} onSendReady={setReady} canAct={mayActOnItem} dictate moreContext={false} />
     </View>
     : card.kind === "item" && item && full
     ? <View style={{ borderRadius: 10, borderWidth: 1, borderColor: withAlpha(c.statusWarning, 0.45), overflow: "hidden" }}>
-      <NeedsYouList workspace={full} theme={theme} compact={compact} rows={[item]} flush actions={{ after: onDone, openAgent: openChat } as never} />
+      <NeedsYouList workspace={full} theme={theme} compact={compact} rows={[item]} flush actions={{ after: onDone, openAgent: openChat, canActOnAnswer: mayActOnItem }} />
     </View>
     : card.kind === "permission" ? <PermissionCard s={s} theme={theme} compact={compact} onDone={onDone} />
-    : card.kind === "brief" ? <BriefAsk s={s} theme={theme} compact={compact} deps={deps} onDismissed={onDone} />
+    : card.kind === "brief" ? briefReady && brief && s.agentId
+      ? <BriefCard key={brief.id} embedded item={{ type: "plugin", kind: BRIEF_KIND, version: BRIEF_VERSION, data: brief }} theme={theme}
+          layout={{ compact, platform: Platform.OS === "web" ? "web" : Platform.OS === "ios" ? "ios" : "android" }}
+          host={{ id: "", label: "" }} timestamp={new Date(brief.at)} agentId={s.agentId} deps={deps.briefDeps} onDismissed={onDone}
+          catchUp={{ canStart: () => !!resolvedBrief(true), canContinue: acceptsPicks,
+            canSendDeferred: async () => {
+              await cache.fetchQuery(briefQuery);
+              return !!resolvedBrief(false)?.moves.some(m => m.kind === "done");
+            } }} />
+      : <Text style={t.body}>{detail.isPending ? "Loading…" : "This brief is unavailable. Open the chat or skip it."}</Text>
     : card.kind === "finished" && canLater ? <View style={{ gap: 10 }}>
       <Text style={compact ? t.ask : [t.body, { fontSize: 15, lineHeight: 21, fontWeight: "600" }]}>{s.line || "The agent finished its turn."}</Text>
       <Text style={t.meta}>Nothing to decide. Sign it off once you've read it, or reply.</Text>
@@ -521,16 +589,17 @@ function CardViewBody({ card, w, theme, compact, deps, navigation, gone, moved, 
       : full || card.kind === "finished" ? "This item is unavailable. Open the chat or skip it." : "Loading…"}</Text>;
 
   // Add context without answering: every card that isn't a question has the agent's reply box (a question has its note).
-  const reply = card.kind !== "question" && !isAnswer && s.agentId && <NoteRow theme={theme} compact={compact} agentId={s.agentId} />;
+  const canDiscuss = !binding || briefReady;
+  const reply = canDiscuss && card.kind !== "question" && !isAnswer && s.agentId && <NoteRow theme={theme} compact={compact} agentId={s.agentId} />;
   const contextBlock = request && <ContextAnswer theme={theme} compact={compact} request={request} waiting={waiting} agent={agentName} openChat={openChat} openAgent={navigation ? id => navigation.openAgent({ agentId: id }) : undefined} />;
   // a-move-bar-action-opens-in-view (MOVE_OPENS): More context and Later open where the eye is, a sheet above the
   // phone's bar or a popover on their button on desktop, never appended below the card.
   const closeMore = () => { setMore(false); if (!compact) focusSoon("catch-up-more"); };
-  const moreBlock = more && <MorePanel theme={theme} compact={compact} onClose={closeMore} onAsk={onAsk} target={s.workspaceId ? { kind: "workspace", workspaceId: s.workspaceId } : s.agentId ? { kind: "agent", agentId: s.agentId } : null} />;
+  const moreBlock = canDiscuss && more && <MorePanel theme={theme} compact={compact} onClose={closeMore} onAsk={onAsk} target={s.workspaceId ? { kind: "workspace", workspaceId: s.workspaceId } : s.agentId ? { kind: "agent", agentId: s.agentId } : null} />;
   const later = (until: string) => {
     setLaterOpen(false);
-    const id = flaggedAgent();
-    if (id) void deps.sources.inbox.snooze([id], until).then(onLater, () => deps.sources.inbox.refresh());
+    const id = laterAgent();
+    if (id && (!card.item || !isWorkspaceAsk(card.item) || mayActOnItem())) void deps.sources.inbox.snooze([id], until).then(onLater, () => deps.sources.inbox.refresh());
   };
   const laterBlock = canLater && laterOpen && <View {...({ dataSet: { catchUpLater: "1" } } as object)} accessibilityRole="menu" accessibilityLabel="Later" style={{ gap: 8 }}>
     <Text style={[t.small, { fontWeight: "600" }]}>Back in your Needs you</Text>
@@ -539,7 +608,7 @@ function CardViewBody({ card, w, theme, compact, deps, navigation, gone, moved, 
     </View>
   </View>;
   const toggleMore = () => { setLaterOpen(false); setMore(v => !v); };
-  const toggleLater = () => { if (!flaggedAgent()) return; setMore(false); setLaterOpen(v => !v); };
+  const toggleLater = () => { if (!laterAgent()) return; setMore(false); setLaterOpen(v => !v); };
   const popover = (open: ReactNode, label: string, width: number) => open && <MoveResult place="popover" theme={theme} label={label} width={width} onClose={() => { setMore(false); setLaterOpen(false); }}>{open}</MoveResult>;
 
   // The deck's moves: in thumb reach on phones, under the card on desktop. Once the card has an answer to send, Send to
@@ -554,7 +623,7 @@ function CardViewBody({ card, w, theme, compact, deps, navigation, gone, moved, 
     {/* Phones (P2-7): each icon move carries its name under it, as the labelled Skip beside it does. */}
     {compact ? <DockMove theme={theme} icon="ChevronLeft" caption="Back" label="Back" disabled={!onBack} onPress={() => onBack?.()} />
       : <IconButton theme={theme} icon="ChevronLeft" label="Back (K or ←)" tooltip disabled={!onBack} onPress={() => onBack?.()} />}
-    {isAnswer ? null : compact ? <DockMove theme={theme} icon="Sparkles" caption="Context" label="More context" onPress={toggleMore} />
+    {isAnswer || !canDiscuss ? null : compact ? <DockMove theme={theme} icon="Sparkles" caption="Context" label="More context" onPress={toggleMore} />
       : <View>{popover(moreBlock, "More context", 560)}<Tip label="More context (M)"><Button theme={theme} icon="Sparkles" title="More context" accessibilityHint="M" nativeID="catch-up-more" onPress={toggleMore} /></Tip></View>}
     {compact ? <DockMove theme={theme} icon="AlarmClock" caption="Later" label="Later" disabled={!canLater} onPress={toggleLater} />
       : <View>{popover(laterBlock, "Later", 380)}<IconButton theme={theme} icon="AlarmClock" label="Later (L)" tooltip disabled={!canLater} onPress={toggleLater} /></View>}
@@ -600,14 +669,6 @@ function PermissionCard({ s, theme, compact, onDone }: { s: DeckCard["s"]; theme
   if (!agent.permissions.length) return <Text style={t.ask}>{s.line || "Permission"}</Text>;
   return <View style={{ gap: 10 }}>{agent.permissions.map(p => <PermissionBlock key={p.id} p={p} theme={theme} compact={compact} busy={false} primary
     onRespond={r => { void agent.handle?.respondToPermission({ requestId: p.id, response: r as never }); onDone(); }} />)}</View>;
-}
-
-function BriefAsk({ s, theme, compact, deps, onDismissed }: { s: DeckCard["s"]; theme: Theme; compact: boolean; deps: CatchUpDeps; onDismissed?: () => void }) {
-  const read = useRpc(inboxBriefRpc);
-  const brief = useQuery({ queryKey: ["follow-up", "home-brief", s.agentId, "catch-up"], queryFn: () => read({ agentId: s.agentId! }), enabled: !!s.agentId });
-  const b = liveBrief(brief.data?.brief);
-  if (!b) return <Text style={text(theme.colors, compact).ask}>{s.line}</Text>;
-  return <BriefCard {...({ embedded: true, item: { data: b }, theme, layout: { compact }, agentId: s.agentId, deps: deps.briefDeps, onDismissed } as unknown as Parameters<typeof BriefCard>[0])} />;
 }
 
 export function Finished({ theme, compact, stats, liveCount, remaining, empty, onHome, onSkipped, onRemaining }: {

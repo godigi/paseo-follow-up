@@ -5,8 +5,8 @@
 import { z } from "zod";
 import type { HomeModel, Workstream } from "./home";
 import type { InboxRow } from "./inbox";
-import { isWorkspaceAsk, type NeedItem } from "./attention";
-import { isOpen, type Question } from "./questions";
+import { allNeeds, isWorkspaceAsk, type NeedItem } from "./attention";
+import type { ListWorkspace } from "./list";
 
 export type CardKind = "permission" | "question" | "item" | "brief" | "finished" | "answer";
 /**
@@ -16,23 +16,35 @@ export type CardKind = "permission" | "question" | "item" | "brief" | "finished"
 export type DeckCard = { key: string; kind: CardKind; s: Workstream; questionId?: string; item?: NeedItem;
   /** Source occurrence for a question whose owner can reuse its ID. Used only in the open client session. */
   occurrence?: string;
+  /** The inbox observation that dealt a brief. Full detail must resolve against this generation. */
+  brief?: { seq: number; flagged: boolean; at?: string; kind: string; source: string };
   /** An `answer` card: the developer's question (Your questions) whose answer they haven't read. */
   requestId?: string; /** An `answer` card: the question's words, its label in the rail and its fallback line. */ ask?: string };
 
 type Source = {
   model: Pick<HomeModel, "groups">;
-  rows: readonly Pick<InboxRow, "agentId" | "needs" | "brief">[];
+  rows: readonly Pick<InboxRow, "agentId" | "needs" | "brief" | "seq">[];
   main: (workspaceId: string) => string | null;
   /** The workspace's unparked items in block order (stopped questions first). */
   items: (workspaceId: string) => readonly NeedItem[];
-  /** Stored workspace questions, including those in Later. Contributor briefs can link to them. */
-  questions: (workspaceId: string) => readonly Pick<Question, "id" | "answer" | "closed">[];
+  workspace: (workspaceId: string) => ListWorkspace | undefined;
+  now?: number;
   occurrences?: (workspaceId: string) => ReadonlyMap<string, string>;
   /** The workspace's unread answers to the developer's questions, newest first: one card each, last in the workstream. */
   answers?: (workspaceId: string) => readonly { id: string; ask?: string }[];
 };
 
 const BRIEF_CARD_KINDS = ["decision", "action", "review"];
+type BriefLinks = { at?: string; questionIds?: readonly string[] };
+
+/** Match by workspace and typed ID before Later or dismissal filters remove the item from the deck. */
+export function currentQuestionLinks(w: ListWorkspace, now = Date.now()): (brief: BriefLinks) => boolean {
+  const current = new Set(allNeeds(w, now).filter(isWorkspaceAsk).map(item => item.questionId));
+  // A native Remove closes the question. While its original brief still reads open, keep Remove effective.
+  const dismissed = new Map(w.questions.flatMap(q => q.closed?.dismissed ? [[q.id, q.closed.at]] : []));
+  return ({ at, questionIds }) => !!questionIds?.some(id => current.has(id) ||
+    (dismissed.has(id) && (!at || dismissed.get(id)! >= at)));
+}
 /** Needs you's lowest tier: an answer to one of the developer's own questions (Your questions), to read. */
 export const ANSWER_TIER = 3 as const;
 
@@ -41,7 +53,7 @@ export const ANSWER_TIER = 3 as const;
  * decisions, then finished turns; inside a tier the chosen sort, AI priority included). Inside a workstream: a pending
  * permission, then each open question, then every other item, then the agent's own ask when nothing above speaks for it.
  */
-export function deckCards({ model, rows, main, items, questions, occurrences, answers }: Source): DeckCard[] {
+export function deckCards({ model, rows, main, items, workspace, now, occurrences, answers }: Source): DeckCard[] {
   const needs = model.groups.find(g => g.id === "needs")?.items ?? [];
   const owners = new Map<string, { key: string; rank: number }>();
   const byAgent = new Map(rows.map(r => [r.agentId, r]));
@@ -51,12 +63,14 @@ export function deckCards({ model, rows, main, items, questions, occurrences, an
     if ((owners.get(s.workspaceId)?.rank ?? Infinity) > rank) owners.set(s.workspaceId, { key: s.key, rank });
   }
   const dealt = new Map([...owners].map(([id, owner]) => [id, items(id).filter(i => owner.rank < 2 || !isWorkspaceAsk(i))]));
-  const dealtQuestions = new Map([...dealt].map(([id, asks]) => [id, new Set(asks.filter(isWorkspaceAsk).map(i => i.questionId))]));
-  const openQuestions = new Map<string, Set<string>>();
-  const linksOpenQuestion = (id: string, linked: readonly string[]) => {
-    let open = openQuestions.get(id);
-    if (!open) openQuestions.set(id, open = new Set(questions(id).filter(isOpen).map(q => q.id)));
-    return linked.some(q => open.has(q));
+  const linksByWorkspace = new Map<string, (brief: BriefLinks) => boolean>();
+  const linksCurrentQuestion = (id: string, brief: BriefLinks) => {
+    let links = linksByWorkspace.get(id);
+    if (!links) {
+      const w = workspace(id);
+      linksByWorkspace.set(id, links = w ? currentQuestionLinks(w, now) : () => false);
+    }
+    return links(brief);
   };
   const out: DeckCard[] = [];
   for (const s of needs) {
@@ -73,11 +87,11 @@ export function deckCards({ model, rows, main, items, questions, occurrences, an
       else out.push({ key: `${s.key}|${item.key}`, kind: "item", s, item, occurrence });
     }
     const brief = row?.brief?.state === "open" ? row.brief : null;
-    const linked = brief?.questionIds ?? [];
-    const workspaceId = s.workspaceId;
-    const pointsAtQuestion = !!workspaceId && (linked.some(id => dealtQuestions.get(workspaceId)?.has(id)) ||
-      brief?.kind === "decision" && linked.length > 0 && s.agentId !== main(workspaceId) && linksOpenQuestion(workspaceId, linked));
-    if (brief && !pointsAtQuestion && BRIEF_CARD_KINDS.includes(brief.kind)) out.push({ key: `${s.key}|brief`, kind: "brief", s });
+    const pointsAtQuestion = !!brief?.questionIds?.length && !!s.workspaceId && linksCurrentQuestion(s.workspaceId, brief);
+    if (brief && !pointsAtQuestion && BRIEF_CARD_KINDS.includes(brief.kind)) out.push({
+      key: `${s.key}|brief`, kind: "brief", s,
+      brief: { seq: row!.seq, flagged: !!row!.needs, at: brief.at, kind: brief.kind, source: brief.source },
+    });
     // An answer to read: the lowest tier (Q172 C=a), after everything else the workstream asks.
     const read = owns ? answers?.(s.workspaceId!) ?? [] : [];
     if (out.length === before && row?.needs && !pointsAtQuestion && s.tier !== ANSWER_TIER) out.push({ key: `${s.key}|finished`, kind: "finished", s });

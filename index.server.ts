@@ -1461,7 +1461,7 @@ export default function contribute(server: PluginServerContext) {
     const hidden = overseerState?.workspaceId ? [overseerState.workspaceId] : [];
     const model = buildHome({ rows: list.rows, tracked, paseo: paseoList, now, sort: (settings as { home_sort?: SortMode }).home_sort, priorities, questions: context, hidden });
     const unread = questionsByWorkspace(context);
-    const cards = deckCards({ model, rows: list.rows, main: id => byId.get(id)?.mainAgentId ?? null, items: id => { const w = byId.get(id); return w ? activeNeeds(w, now) : []; }, questions: id => byId.get(id)?.questions ?? [], answers: id => unread.get(id)?.unread ?? [] });
+    const cards = deckCards({ model, rows: list.rows, main: id => byId.get(id)?.mainAgentId ?? null, items: id => { const w = byId.get(id); return w ? activeNeeds(w, now) : []; }, workspace: id => byId.get(id), now, answers: id => unread.get(id)?.unread ?? [] });
     return { cards: cards.map(c => {
       const r = contextFor(context, { workspaceId: c.s.workspaceId, cardKey: c.key });
       return { key: c.key, kind: c.kind, workspaceId: c.s.workspaceId, agentId: c.s.agentId, title: c.s.title, line: c.s.line, questionId: c.questionId ?? null,

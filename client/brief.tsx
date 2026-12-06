@@ -17,7 +17,7 @@ import { briefKey, HEADLINE_WORD } from "../shared/headline";
 const word = (kind: Brief["kind"]) => HEADLINE_WORD[briefKey(kind)];
 import { answerQuestionRpc, briefActionRpc, browserStatusRpc, inboxBriefRpc } from "../shared/contracts";
 import { ImageField, useImageAttachments, type ImageAttachments } from "./image-attach";
-import { errorText, mootNote } from "../shared/errors";
+import { errorText, mootNote, STALE_BRIEF } from "../shared/errors";
 import { PRIMARY_FORM } from "./dock";
 import { QuestionContextBlock } from "./question-context";
 import { OTHER, OTHER_LABEL, OWN_ANSWER_HINT, briefAnswerStatus, isDoneOnly, isOpen, isOther, TASK_DONE, type Question } from "../shared/questions";
@@ -391,7 +391,11 @@ function Past({ b, c, now, compact, height, pending = false, onResend, resending
 /** `embedded`: inside Home's detail pane, which has its own reply box and action bar, so the card drops its moves. */
 /** `snoozed`: the row is in Later, so the card wears the row's muted tone and says "Later" instead of "Needs you". */
 /** `bare`: a section of the Needs you block (client/needs-you.tsx), whose frame says "Needs you": no border, margin or second label. */
-type BriefCardProps = PluginTimelineItemProps<Brief> & { deps: BriefDeps; embedded?: boolean; snoozed?: boolean; bare?: boolean; /** After its x is pressed (Catch up moves on). */ onDismissed?: () => void };
+export type DecisionPick = { decisionId: string; choice: string; words?: string };
+type BriefCardProps = PluginTimelineItemProps<Brief> & { deps: BriefDeps; embedded?: boolean; snoozed?: boolean; bare?: boolean; /** After its x is pressed (Catch up moves on). */ onDismissed?: () => void;
+  /** Catch up has already resolved this payload against the deck and owns its live read. */
+  catchUp?: { canStart(): boolean; canContinue(picks?: readonly DecisionPick[]): boolean; canSendDeferred(): Promise<boolean> };
+};
 /** A brief names its PRs ("#240 is merged"): each "#N" its workspace tracks opens that PR (a-row-that-names-a-pr-opens-it-in-one-click). */
 export function BriefCard(props: BriefCardProps) {
   const workspace = props.item.data.workspaceId ? props.deps.workspace(props.item.data.workspaceId) : undefined;
@@ -399,17 +403,17 @@ export function BriefCard(props: BriefCardProps) {
   return <LinkWorkspaceProvider workspaceId={props.item.data.workspaceId}><PrLinksProvider prs={prs}><BriefCardBody {...props} /></PrLinksProvider></LinkWorkspaceProvider>;
 }
 
-function BriefCardBody({ item, theme, layout, agentId, deps, embedded = false, snoozed = false, bare = false, onDismissed }: BriefCardProps) {
+function BriefCardBody({ item, theme, layout, agentId, deps, embedded = false, snoozed = false, bare = false, onDismissed, catchUp }: BriefCardProps) {
   const c = theme.colors; const row = item.data; const compact = layout.compact;
   // The row is a snapshot; the live brief decides (shownBrief). Only a row that still looks open asks, one query per
   // agent for every card in its chat. A card is actionable only when the server says this exact brief is open.
   const readBrief = useRpc(inboxBriefRpc);
   const cache = useQueryClient();
-  const live = useQuery({ queryKey: liveBriefKey(agentId), queryFn: () => readBrief({ agentId }), enabled: row.state === "open" && !!agentId, refetchInterval: LIVE_BRIEF_POLL_MS, staleTime: 5_000 });
+  const live = useQuery({ queryKey: liveBriefKey(agentId), queryFn: () => readBrief({ agentId }), enabled: !catchUp && row.state === "open" && !!agentId, refetchInterval: LIVE_BRIEF_POLL_MS, staleTime: 5_000 });
   const workspace = row.workspaceId ? deps.workspace(row.workspaceId) : undefined;
   const merges = useMergeButtons(workspace);
   const asks = useReviewerButtons(workspace);
-  const checked = shownBrief(row, live.data, workspace?.questions ?? []);
+  const checked = shownBrief(row, catchUp ? { brief: row } : live.data, workspace?.questions ?? []);
   // The check itself failed (or there's no agent to ask): don't leave a dead card. The server still validates every
   // action against the stored brief, and a moot refusal reconciles, so acting on the row is safe.
   const unverifiable = live.isError || !agentId;
@@ -455,8 +459,11 @@ function BriefCardBody({ item, theme, layout, agentId, deps, embedded = false, s
   // Send again on an undelivered answer: the same answerId, so the server resends that answer and never a second one.
   const resend = () => {
     // Only a send in flight blocks it: a resolved card is never "actionable", but its undelivered answer can go again.
-    if (sending || !b.answerId) return; setBusy("resend");
-    void runAction({ label: "Answer", toast, run: () => act({ agentId, briefId: b.id, answerId: b.answerId! }), success: () => null, reconcile, failure: "Your answer wasn't sent again" }).finally(() => setBusy(null));
+    if (sending || !b.answerId || catchUp && !catchUp.canStart()) return; setBusy("resend");
+    void runAction({ label: "Answer", toast, run: () => {
+      if (catchUp && !catchUp.canContinue()) throw new Error(STALE_BRIEF.replaced);
+      return act({ agentId, briefId: b.id, answerId: b.answerId! });
+    }, success: () => null, reconcile, failure: "Your answer wasn't sent again" }).finally(() => setBusy(null));
   };
   // An add-reviewers card for a PR the agent merges itself isn't an ask: gone the moment the repository flips to No
   // review, back on Undo (invariant a-no-review-repo-never-asks-for-review-or-merge).
@@ -475,16 +482,19 @@ function BriefCardBody({ item, theme, layout, agentId, deps, embedded = false, s
   // dismissing-anything-in-needs-you-sends-the-agent-nothing: an ask still in Needs you (or in Later) has the small x
   // beside its age. It signs the row off as dismissed: the agent is sent nothing, and a restated ask isn't flagged again.
   const x = flaggedAct && shown.actionable && agentId ? <View style={{ marginVertical: compact ? -8 : -5, marginRight: compact ? -8 : -6 }}>
-    <DismissX theme={theme} compact={compact} label="Remove the agent's ask" disabled={!!sending} onPress={() => dismiss({ agentId }, { onDismissed })} />
+    <DismissX theme={theme} compact={compact} label="Remove the agent's ask" disabled={!!sending} onPress={() => { if (!catchUp || catchUp.canStart()) dismiss({ agentId }, { onDismissed }); }} />
   </View> : null;
   const border = acts ? withAlpha(attention, isLight(c) ? 0.5 : 0.45) : c.border;
   // Every send from the card (a pick, Something else, Send answers, the keyboard's Send) goes through runAction: the
   // card keeps the picks and words and says what failed, and the toast offers Retry. Success is the card itself.
   // One answerId per Send: the toast's Retry runs the same closure, so it repeats this answer instead of sending a second.
   const run = async (key: string, work: (answerId: string) => Promise<unknown>, failure = "Your answer wasn't sent") => {
-    if (busy) return; setBusy(key); setError(null);
+    if (busy || catchUp && !catchUp.canStart()) return; setBusy(key); setError(null);
     const answerId = newAnswerId();
-    await runAction({ label: "Brief", toast, run: () => work(answerId), success: () => null, onError: e => setError(errorText(e)), reconcile, failure });
+    await runAction({ label: "Brief", toast, run: () => {
+      if (catchUp && !catchUp.canContinue()) throw new Error(STALE_BRIEF.replaced);
+      return work(answerId);
+    }, success: () => null, onError: e => setError(errorText(e)), reconcile, failure });
     setBusy(null);
   };
   // Done: "Done: <ask>" can't be unsent, so it goes out when the toast's Undo window ends (runUndoable). A failure
@@ -493,7 +503,7 @@ function BriefCardBody({ item, theme, layout, agentId, deps, embedded = false, s
   // (a-question-is-answered-once); "Done: <ask>" goes out only for an action brief with no card behind it.
   const doneQ = b.decisions.length === 1 && workspace ? workspace.questions.find(q => q.id === b.decisions[0].id && b.questionIds.includes(q.id) && isOpen(q) && isDoneOnly(q)) ?? null : null;
   const markDone = () => {
-    if (busy || marked) return;
+    if (busy || marked || catchUp && !catchUp.canStart()) return;
     setError(null); setSent(false); setMarked(new Date().toISOString());
     const doneId = newAnswerId();
     // answering-is-optimistic: the action card it answers reads as answered everywhere from the click; Undo (nothing
@@ -502,8 +512,11 @@ function BriefCardBody({ item, theme, layout, agentId, deps, embedded = false, s
     const card = doneQ && workspace ? { wid: workspace.id, qid: doneQ.id } : null;
     if (card) { setPendingAnswer(card.wid, card.qid, { choice: TASK_DONE.letter, words }); markSentHere(card.wid, card.qid); }
     const undone = () => { setMarked(null); if (card) clearPendingAnswer(card.wid, card.qid); };
-    const id = runUndoable("Telling the agent it's done", { label: "Done", toast, run: async (): Promise<unknown> => card ? answerQuestion({ workspaceId: card.wid, questionId: card.qid, choice: TASK_DONE.letter, ...(words ? { words } : {}), ...withImages(), action: "send" })
-      : act({ agentId, briefId: b.id, move: "done", answerId: doneId }), success: "Marked done. The agent has it.",
+    const id = runUndoable("Telling the agent it's done", { label: "Done", toast, run: async (): Promise<unknown> => {
+      if (catchUp && !await catchUp.canSendDeferred()) throw new Error(STALE_BRIEF.replaced);
+      return card ? answerQuestion({ workspaceId: card.wid, questionId: card.qid, choice: TASK_DONE.letter, ...(words ? { words } : {}), ...withImages(), action: "send" })
+        : act({ agentId, briefId: b.id, move: "done", answerId: doneId });
+    }, success: "Marked done. The agent has it.",
       failure: "Done not sent", open: () => deps.openAgent(agentId), onSuccess: () => { setSent(true); if (card) confirmPendingAnswer(card.wid, card.qid); }, onError: e => { undone(); setError(errorText(e)); }, reconcile: e => { undone(); reconcile(e); } }, undone, `done:${b.id}`, () => deps.endDone?.(agentId));
     // The pill's Undo is this toast's Undo: it closes the toast (so nothing is sent) and reopens the card.
     if (id !== null) deps.noteDone?.(agentId, () => { dismissToast(id); undone(); });
@@ -518,6 +531,7 @@ function BriefCardBody({ item, theme, layout, agentId, deps, embedded = false, s
   const moveOff = (m: BriefMove) => !!busy || !!oneClick(m)?.running || moveDone(m);
   const mergeWhy = b.moves.map(m => oneClick(m)?.why).find(Boolean) ?? null;
   const press = (m: BriefMove) => {
+    if (catchUp && !catchUp.canStart()) return;
     // Merge is one click (a-click-on-merge-merges); the sheet's confirm only for a PR whose scope can't be known.
     // Add reviewers is one click too when there is someone to ask; the sheet's picker only when nobody is set.
     const one = oneClick(m);
@@ -572,7 +586,6 @@ function BriefCardBody({ item, theme, layout, agentId, deps, embedded = false, s
   // One answer path: a decision stored as an open question (the brief points at it) is answered as that question
   // (follow.answer-question), like the panel's, Home's and the pill's; the brief resolves once its questions settle
   // (briefQuestionsEvent). Only a decision with no tracked question goes through the brief's own action.
-  type DecisionPick = { decisionId: string; choice: string; words?: string };
   const asQuestions = (list: DecisionPick[]) => !!workspace && list.length > 0 && list.every(x => b.questionIds.includes(x.decisionId) && workspace.questions.some(q => q.id === x.decisionId && !q.answer && !q.closed));
   /**
    * answering-is-optimistic: the card reads as answered the moment Send is pressed, and so does every other surface. A
@@ -584,6 +597,7 @@ function BriefCardBody({ item, theme, layout, agentId, deps, embedded = false, s
   const answer = async (list: DecisionPick[], answerId: string) => {
     // The field already says why (before Send); a key or a bar's Send can't get past it either.
     if (img.blocked) throw new Error(img.blocked);
+    if (catchUp && !catchUp.canContinue(list)) throw new Error(STALE_BRIEF.replaced);
     const images = withImages();
     if (!asQuestions(list)) {
       const chosen = new Map(list.map(x => [x.decisionId, x]));

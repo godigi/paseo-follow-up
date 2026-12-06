@@ -42,9 +42,12 @@ test("the worker deck hides the Overseer's workspace and parked linked decisions
   const permission = (id: string) => reduce(newEntry(id), { type: "permission", requestId: "acme-permission", detail: "Read example export?" }, now);
   inbox.entries[contributor] = permission(contributor);
   for (const { kind, workspace, mainId, linkedId, unrelatedId } of parked) {
+    const linked = briefSchema.parse({ id: linkedId, source: "agent", kind: "decision", at: now,
+      workspaceId: workspace.id, ask: workspace.questions[0].title, questionIds: [workspace.questions[0].id],
+      decisions: [{ id: workspace.questions[0].id, question: "Keep both exports?" }, { id: "D1", question: "Name the archive?" }] });
     if (kind === "flag") inbox.entries[mainId] = reduce(permission(mainId), { type: "snooze", until: parkedUntil }, now);
-    inbox.entries[linkedId] = { ...permission(linkedId), brief: briefSchema.parse({ id: linkedId, source: "agent", kind: "decision", at: now,
-      workspaceId: workspace.id, ask: workspace.questions[0].title, questionIds: [workspace.questions[0].id] }) };
+    else inbox.entries[mainId] = { ...permission(mainId), brief: linked };
+    inbox.entries[linkedId] = { ...permission(linkedId), brief: linked };
     inbox.entries[unrelatedId] = { ...permission(unrelatedId), brief: briefSchema.parse({ id: unrelatedId, source: "agent", kind: "decision", at: now,
       workspaceId: workspace.id, ask: "Name the archive?" }) };
   }
@@ -56,7 +59,7 @@ test("the worker deck hides the Overseer's workspace and parked linked decisions
   });
   const agents = [agent(contributor, initial.id, "idle"), agent(main, initial.id, "running"),
     ...parked.flatMap(({ kind, mainFirst, workspace, mainId, linkedId, unrelatedId }) => {
-      const owner = agent(mainId, workspace.id, kind === "flag" ? "idle" : "running");
+      const owner = agent(mainId, workspace.id, "idle");
       const contributors = [agent(linkedId, workspace.id, "idle"), agent(unrelatedId, workspace.id, "idle")];
       return mainFirst ? [owner, ...contributors] : [...contributors, owner];
     })];
@@ -68,7 +71,8 @@ test("the worker deck hides the Overseer's workspace and parked linked decisions
   const result = await rpc.run(await rpc.input.parseAsync({}), { paseo: {} });
   const { cards } = catchUpDeckRpc.output.parse(result);
   assert.deepEqual(cards.filter(c => c.kind === "question").map(c => [c.workspaceId, c.key]), [[initial.id, `ws:${initial.id}|${initial.questions[0].id}`]]);
-  assert.deepEqual(cards.filter(c => c.kind === "permission").map(c => c.agentId).sort(), [contributor, ...parked.flatMap(p => [p.linkedId, p.unrelatedId])].sort());
+  assert.deepEqual(cards.filter(c => c.kind === "permission").map(c => c.agentId).sort(),
+    [contributor, ...parked.flatMap(p => [p.linkedId, p.unrelatedId, ...(p.kind === "workspace" ? [p.mainId] : [])])].sort());
   assert.deepEqual(cards.filter(c => c.kind === "brief").map(c => c.agentId).sort(), parked.map(p => p.unrelatedId).sort());
   assert.equal(cards.some(c => c.workspaceId === overseerWorkspace), false);
 });

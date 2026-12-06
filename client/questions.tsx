@@ -125,7 +125,7 @@ const notSentId = (workspaceId: string, questionId: string) => `fu-not-sent-${wo
 export function QuestionBody(props: Parameters<typeof QuestionBodyBody>[0]) {
   return <LinkWorkspaceProvider workspaceId={props.workspace.id}><QuestionBodyBody {...props} /></LinkWorkspaceProvider>;
 }
-function QuestionBodyBody({ workspace: w, question: q, theme, compact, now = Date.now(), dense = false, bodyMaxHeight, openAgent, onAnswered, onDetails, onClose, inline = false, onSendReady, dictate = false, moreContext = true, dismissAt = inline ? "host" : "top", afterAsk }: {
+function QuestionBodyBody({ workspace: w, question: q, theme, compact, now = Date.now(), dense = false, bodyMaxHeight, openAgent, onAnswered, onDetails, onClose, inline = false, onSendReady, dictate = false, moreContext = true, dismissAt = inline ? "host" : "top", afterAsk, canAct }: {
   /** What the host card says about the ask (the brief's context, what the agent does meanwhile), right under the ask: the ask reads first on every surface. */
   afterAsk?: ReactNode;
   workspace: ListWorkspace; question: ListQuestion; theme: Theme; compact: boolean; now?: number; dense?: boolean; bodyMaxHeight?: number; openAgent?: (agentId: string) => void; onAnswered?: () => void; onDetails?: () => void;
@@ -144,6 +144,7 @@ function QuestionBodyBody({ workspace: w, question: q, theme, compact, now = Dat
    * Send outside the card runs exactly this flow (`one-answer-flow-for-every-question`), never a copy of it.
    */
   onSendReady?: (send: SendReady | null) => void;
+  canAct?: () => boolean;
   /** Catch up: a mic beside the field (DictationField), when the host has Paseo's dictation. */
   dictate?: boolean;
   /**
@@ -215,16 +216,17 @@ function QuestionBodyBody({ workspace: w, question: q, theme, compact, now = Dat
    * as in-chat once it is there. When the composer can't be reached nothing was inserted, so it falls back to Copy.
    */
   const putIn = () => {
-    if (!answer || !composer) return;
+    if (!answer || !composer || canAct && !canAct()) return;
     const message = answerTextOf(q, answer, sentWords);
     if (!message) return;
     onClose?.();
     void putInChatOrCopy(composer, message, {
-      inChat: () => quick("chat"),
-      copy: () => { toast.show("Couldn't open the agent's chat, so your answer was copied instead.", { variant: "info" }); quick("copy"); },
+      inChat: () => quick("chat", undefined, true),
+      copy: () => { toast.show("Couldn't open the agent's chat, so your answer was copied instead.", { variant: "info" }); quick("copy", undefined, true); },
     });
   };
-  const quick = (action: "send" | "copy" | "chat", pick?: { choice: string; words?: string }) => {
+  const quick = (action: "send" | "copy" | "chat", pick?: { choice: string; words?: string }, accepted = false) => {
+    if (!accepted && canAct && !canAct()) return;
     const chosen = pick?.choice ?? answer; const said = pick ? pick.words : sentWords;
     if (!chosen) return;
     const images = action === "send" ? img.uploads() : undefined;

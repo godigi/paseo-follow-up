@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { activeNeeds, isWorkspaceAsk, needKey, needsYou } from "../shared/attention";
-import { advance, cardMoved, deckCards, displayedOutcome, park, settle, startSession, sync } from "../shared/catch-up";
+import { advance, cardMoved, currentQuestionLinks, deckCards, displayedOutcome, park, settle, startSession, sync } from "../shared/catch-up";
 import { buildHome, homeCounts } from "../shared/home";
 import { newEntry, reduce, type InboxRow, type Reason } from "../shared/inbox";
 import type { State, Workspace } from "../shared/model";
@@ -31,7 +31,7 @@ const ws = (patch: Partial<Workspace> = {}) => workspace({
 });
 const inboxRows = (w: Workspace, entries: InboxRow[], hidden: string[] = []) => {
   const model = buildHome({ tracked: [w], rows: entries, paseo: [], now, hidden });
-  const cards = deckCards({ model, rows: entries, main: () => w.mainAgentId, items: () => activeNeeds(w, now), questions: () => w.questions,
+  const cards = deckCards({ model, rows: entries, main: () => w.mainAgentId, items: () => activeNeeds(w, now), workspace: () => w, now,
     answers: () => [{ id: "acme-unread" }] });
   assert.deepEqual(openAskViolations(model, cards, [w], hidden, now), []);
   return { cards, model };
@@ -99,6 +99,42 @@ test("both kinds of Later keep parked asks out of a contributor deck and preserv
   assert.deepEqual(asks(inboxRows(workspaceLater, [mainRunning]).cards), [], "workspace Later can resume after the new need goes");
 });
 
+test("a main-owned mixed brief follows workspace Later, even beside the main agent's active permission", () => {
+  const w = ws();
+  const parked = { ...w, snooze: { ...snooze, keys: needsYou(w, now).map(needKey) } };
+  const main = row("acme-main", { needs: flag("permission"), brief: {
+    state: "open", kind: "decision", source: "agent", ask: "Choose an export and an archive", questionIds: ["Q1", "D1"], at: at(-3),
+  } });
+  for (const order of [[main, contributor], [contributor, main]]) {
+    const { cards } = inboxRows(parked, order);
+    assert.deepEqual(cards.map(c => c.kind).sort(), ["answer", "permission", "permission"]);
+    assert.deepEqual(asks(inboxRows(w, order).cards), [["agent:acme-main", "question:Q1"]]);
+  }
+});
+
+test("the typed link inventory includes actionable and dismissed asks but excludes settled history and other workspaces", () => {
+  const linked = { at: at(-5), questionIds: ["Q1"] };
+  for (const delivery of ["copied", "in-chat", "failed", "sent", "queued", "sending"] as const) {
+    const w = ws({ questions: [question("Q1", { answer: answer(delivery) })] });
+    assert.equal(currentQuestionLinks(w, now)(linked), ["copied", "in-chat", "failed"].includes(delivery), delivery);
+  }
+  const closed = { at: at(-1), reason: "Removed", by: "developer", dismissed: true };
+  const origin = ws({ questions: [question("Q1", { closed })] });
+  assert.equal(currentQuestionLinks(origin, now)(linked), true);
+  assert.equal(currentQuestionLinks(origin, now)({ ...linked, at: at() }), false, "an older dismissal is history");
+  const other = ws({ id: "acme-other", mainAgentId: "acme-other-main", questions: [question("Q1", { answer: answer("sent") })] });
+  assert.equal(currentQuestionLinks(other, now)(linked), false, "Q1 is local to the brief's workspace");
+  const rows = [
+    row("acme-main", { needs: flag("finished"), brief: { ...linked, state: "open", kind: "decision", source: "agent", ask: "Export?" } }),
+    row("acme-other-reviewer", { workspaceId: other.id, needs: flag("finished"), brief: { ...linked, questionIds: ["Q1", "Q9"], state: "open", kind: "decision", source: "agent", ask: "Archive?" } }),
+  ];
+  const workspaces = [origin, other];
+  const get = (id: string) => workspaces.find(w => w.id === id);
+  const model = buildHome({ tracked: workspaces, rows, paseo: [], now });
+  const cards = deckCards({ model, rows, workspace: get, now, main: id => get(id)?.mainAgentId ?? null, items: id => activeNeeds(get(id)!, now) });
+  assert.deepEqual(cards.filter(c => c.kind === "brief").map(c => c.s.agentId), ["acme-other-reviewer"]);
+});
+
 test("outside dismissal is occurrence-specific, an answer there is absent, and a comeback stays in Needs you", () => {
   const outsideRun = outsideRunSchema.parse({
     plugin: "Progress", title: "Acme exports", done: 0, total: 3, startedAt: at(-20), updatedAt: at(),
@@ -113,6 +149,9 @@ test("outside dismissal is occurrence-specific, an answer there is absent, and a
     outsideAnswers: [{ questionId: "Progress Q3", askedAt: at(-3), answer: answer("sent"), comeback: "acme-message" }],
   });
   assert.deepEqual(asks(inboxRows(w, [mainRunning]).cards), [["ws:acme-export", "answer:Progress Q3"]]);
+  assert.equal(currentQuestionLinks(w, now)({ questionIds: ["Progress Q1"] }), true, "an outside dismissal cannot revive from a brief");
+  assert.equal(currentQuestionLinks(w, now)({ questionIds: ["Progress Q2"] }), false, "answered in the owner UI");
+  assert.equal(currentQuestionLinks(w, now)({ questionIds: ["Progress Q3"] }), true, "a comeback still belongs to the question");
   const returns = ws({ ...w, outsideRun: { ...outsideRun, asks: outsideRun.asks.map(q => q.id === "Q1" ? { ...q, askedAt: at(-1) } : q) } });
   assert.deepEqual(asks(inboxRows(returns, [mainRunning]).cards), [["ws:acme-export", "answer:Progress Q3"], ["ws:acme-export", "question:Progress Q1"]]);
   assert.deepEqual(asks(inboxRows(returns, [mainRunning], [w.id]).cards), []);

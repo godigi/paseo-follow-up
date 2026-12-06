@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { CATCH_UP_KEYS, CONTEXT_ASKS, MODE, askHeadline, plainAnswer, agentContextPrompt, contextRequestSchema, deckCards, groupOf, nextPos, openInWorkspace, applySwipe, park, prevPos, pruneContext, settle, skipWorkspace, swipeLock, swipeOutcome, startSession, statsOf, sync, type ContextRequest, type DeckCard, type Session } from "../shared/catch-up";
 import type { NeedItem } from "../shared/attention";
+import { workspace } from "./fixtures";
+import { questionSchema } from "../shared/questions";
 import type { Workstream } from "../shared/home";
 
 const s = (key: string, patch: Partial<Workstream> = {}) => ({ key, agentId: key.replace(/^\w+:/, ""), workspaceId: `w-${key.replace(/^\w+:/, "")}`, title: key, line: "", ...patch }) as Workstream;
@@ -23,7 +25,7 @@ test("the deck deals Home's Needs-you order, one card per ask, a workstream's ca
     { agentId: "d", needs: { reasons: [{ reason: "finished" }] }, brief: { kind: "done" } },
   ] as never;
   const items = (id: string): NeedItem[] => id === "w-a" ? [q("Q1")] : id === "w-b" ? [q("Q2"), merge] : [];
-  const deck = deckCards({ model, rows, main: id => id.slice(2), items, questions: () => [] });
+  const deck = deckCards({ model, rows, main: id => id.slice(2), items, workspace: id => id === "w-b" ? workspace({ questions: [questionSchema.parse({ id: "Q2", title: "Keep both exports?", question: "Keep CSV?", askedAt: new Date().toISOString(), askedBy: "b", mode: "work-around" })] }) : undefined });
   assert.deepEqual(deck.map(c => c.key), ["agent:a|permission", "agent:a|Q1", "agent:b|Q2", "agent:b|merge:example/app#1", "agent:c|brief", "agent:d|finished"]);
   assert.deepEqual(deck.map(c => c.kind), ["permission", "question", "question", "item", "brief", "finished"]);
   assert.ok(!deck.some(c => c.s.key === "agent:e"), "only Needs you is dealt");
