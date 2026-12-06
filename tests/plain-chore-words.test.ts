@@ -178,7 +178,9 @@ test("stuck check UI offers only actions that survive reconciliation", async t =
   assert.equal(oldBlockedRetry.batches[0].state, "blocked");
   assert.equal(oldBlockedRetry.batches[1].state, "cancelled");
   assert.equal(sendItem(oldBlockedRetry), undefined);
-  for (const w of [blocked, uncertain]) {
+  // An acknowledgment can settle a blocked check before the delivery callback records its send time.
+  const earlyBlock = { ...full, batches: [answered(task, "blocked", "Waiting on the release note.", { sentAt: null })] };
+  for (const w of [blocked, earlyBlock, uncertain]) {
     const copy = provisionalWorkspace(listed(w));
     const items = needsYou(copy, clock);
     const menu = flatItems(rowMenu({ s: buildHome({ rows: [], tracked: [copy], paseo: [], now: clock }).byKey.get("ws:workspace")!,

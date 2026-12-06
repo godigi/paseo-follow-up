@@ -166,7 +166,8 @@ export function plainNeed(i: NeedItem, w: Workspace, now: number): ItemPlain | n
       out = stuck(b);
       // A sent blocked check remains in the delivered set after Retry and can cancel the replacement.
       // Other delivered checks can also cover the current condition. Offer the chat when history is ambiguous.
-      if (out.check && !i.exhausted && !keepsOriginalOnRetry(b) && canPlanFinishCheck({ ...w, runtimeBusy: false }, now)
+      const settledBlock = b.state === "blocked" && !!b.settledAt;
+      if (out.check && !i.exhausted && !settledBlock && !keepsOriginalOnRetry(b) && canPlanFinishCheck({ ...w, runtimeBusy: false }, now)
         && !w.batches.some(other => other !== b && completionCheck(other) && countsAsDelivery(w, other, now))) out.queueCheck = true;
       break;
     }
